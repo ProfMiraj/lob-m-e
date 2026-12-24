@@ -137,7 +137,7 @@ Invariants:
 - Limit order crossing: fills at resting prices level by level until limit reached or quantity exhausted; remainder rests (GTC) or cancels (IOC).
 - Execution price: resting order price, aggressor receives price improvement.
 - STP cancel-newest: incoming order that would match own resting order is cancelled/rejected with STP reason, resting order remains. Partial self-cross handling must be specified in tests before implementation.
-- Time-in-force: GTC and IOC in week one, FOK only if time. Until FOK is built, the core rejects it (`UnsupportedTimeInForce`, T06; pending the decider: reject, or build FOK).
+- Time-in-force: GTC and IOC in week one, FOK only if time. Until FOK is built, the core rejects it (`UnsupportedTimeInForce`, T06; decided 2026-12-24 over building FOK now).
 - Partial fills supported at order and level granularity.
 
 In code (`lob::match`, `core/include/lob/matching.hpp`, T04): one template over `lob::OrderBook`. It accepts the order, fills while the best opposite price crosses, then rests a GTC limit remainder or cancels (`OrderCancelled`) the remainder of a market order, whatever its time in force, or of an IOC limit. All of one command's events carry its sequence, in emission order: accepted, trades, cancelled. The risk checks (T06) run before it; STP is checked inside its fill loop (`lob::execute`), before each fill; FOK is rejected by the risk checks.
