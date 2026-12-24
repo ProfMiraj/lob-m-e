@@ -1,8 +1,8 @@
 # Benchmarks
 
 The harness (T18) is `lob_bench`. The Book A baseline report (T19) is
-`docs/benchmarks/2026-12-24-book-a-baseline.md`. Quote its numbers only with its limits. The A/B
-report comes with T21, in the same folder.
+`docs/benchmarks/2026-12-24-book-a-baseline.md`. The report that compares Book A and Book B (T21) is
+`docs/benchmarks/2026-12-24-book-a-vs-book-b.md`. Quote the numbers of a report only with its limits.
 
 There are two binaries from the same sources: `lob_bench` runs Book A (`MapBook`), and
 `lob_bench_b` runs Book B (`ArrayBook`). The book is fixed at compile time (`engine::Book` in
