@@ -48,7 +48,10 @@ Sequence sequence_of(const Event& e) {
 }
 // The gateway uses a sequence only for a command that reaches the core (T14), and each such
 // command emits at least one event: a record repeats the previous sequence or takes the next.
-bool follows(Sequence previous, Sequence s) { return s == previous || s == previous + 1; }
+// A new log starts at 1, so 0 (no stamp) never follows.
+bool follows(Sequence previous, Sequence s) {
+  return (s == previous && s != 0) || s == previous + 1;
+}
 
 // Event structs are copied as their bytes, padding included: compare records by value.
 void encode(std::vector<unsigned char>& b, std::uint64_t number, const Symbol& symbol,
@@ -102,9 +105,17 @@ Scan scan(const std::filesystem::path& file,
   if (!in) throw std::runtime_error("cannot open event log " + file.string());
   Scan s{Status::Clean, 0, 0, 0};
   std::array<unsigned char, kFrameHead + kMaxPayload> buf;
+  const std::uintmax_t size = std::filesystem::file_size(file);  // throws if not a regular file
+  std::uintmax_t pos = 0;
   const auto read = [&](std::size_t at, std::size_t n) {
     in.read(reinterpret_cast<char*>(buf.data() + at), static_cast<std::streamsize>(n));
-    return static_cast<std::size_t>(in.gcount());
+    const auto got = static_cast<std::size_t>(in.gcount());
+    pos += got;
+    // Stopping short of the size is a read error, not a clean or torn tail.
+    if (got < n && pos < size)
+      throw std::runtime_error("read error in event log " + file.string() + " at byte " +
+                               std::to_string(pos));
+    return got;
   };
   const auto stop = [&](Status why) {
     s.status = why;

@@ -1,7 +1,7 @@
 # T25: proves the deploy/README.md steps: compose config validates, resource
 # caps fit 2 OCPU / 12 GiB, the stack builds, starts and turns healthy, and
 # Caddy serves the built frontend over HTTPS on localhost with its local CA.
-# No secrets used.
+# T26: restore drill on Arm (the Oracle VM's architecture). No secrets used.
 name: compose
 
 on:
@@ -14,7 +14,11 @@ permissions:
 
 concurrency:
   group: compose-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # never cancel a run on main
+
+env:
+  # Caddy on 8080/8443 in CI: 80/443 are sometimes taken on the runner (T26).
+  COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
 
 jobs:
   stack:
@@ -33,6 +37,7 @@ jobs:
       - name: docker compose config validates
         run: |
           docker compose version
+          docker compose -f docker-compose.yml config --quiet  # production file alone
           docker compose config --quiet
           docker compose --profile kafka config --quiet
           docker compose --env-file .env.example config --quiet
@@ -55,17 +60,89 @@ jobs:
             sleep 2
           done
           get() { curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 --cacert "$RUNNER_TEMP/caddy-root.crt" "$@"; }
-          get -o "$RUNNER_TEMP/index.html" -w 'https://localhost/ -> HTTP %{http_code}\n' https://localhost/
-          get -o /dev/null -w 'https://localhost/book -> HTTP %{http_code}\n' https://localhost/book
+          get -o "$RUNNER_TEMP/index.html" -w 'https://localhost:8443/ -> HTTP %{http_code}\n' https://localhost:8443/
+          get -o /dev/null -w 'https://localhost:8443/book -> HTTP %{http_code}\n' https://localhost:8443/book
           js=$(grep -o '/assets/[^"]*\.js' "$RUNNER_TEMP/index.html" | head -n1)
           test -n "$js"
-          get -o "$RUNNER_TEMP/app.js" "https://localhost$js"
+          get -o "$RUNNER_TEMP/app.js" "https://localhost:8443$js"
           grep -q 'FEED NOT CONNECTED' "$RUNNER_TEMP/app.js"
-          echo "FEED NOT CONNECTED found in https://localhost$js"
+          echo "FEED NOT CONNECTED found in https://localhost:8443$js"
 
       - name: docker compose ps
         if: always()
         run: docker compose ps --all
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  restore-drill:
+    # T26: back up to a stand-in off-box directory outside the compose project,
+    # destroy the containers and the volumes, restore, and prove the data and
+    # the health came back. The live-VM drill is in deploy/ORACLE.md.
+    name: restore drill (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash  # adds -o pipefail
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Write a marker into the event-log, snapshots and ops volumes
+        run: |
+          echo "restore drill $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/marker"
+          docker compose exec -T core sh -c 'cat > /data/event-log/drill-marker && cp /data/event-log/drill-marker /data/snapshots/' < "$RUNNER_TEMP/marker"
+          docker compose exec -T ops sh -c 'cat > /data/drill-marker' < "$RUNNER_TEMP/marker"
+
+      - name: Back up (stack running)
+        run: |
+          ./backup.sh "$RUNNER_TEMP/offbox"
+          ls -l "$RUNNER_TEMP"/offbox/*
+          test "$(stat -c %a "$RUNNER_TEMP"/offbox/*/core.tar.gz)" = 600   # umask 077
+
+      - name: Destroy containers and volumes
+        run: |
+          docker compose down -v
+          test -z "$(docker volume ls -q --filter label=com.docker.compose.project=deploy)"
+
+      - name: Restore refuses a corrupted set
+        run: |
+          cp -r "$RUNNER_TEMP"/offbox/* "$RUNNER_TEMP/corrupted"
+          echo x >> "$RUNNER_TEMP/corrupted/core.tar.gz"
+          if ./restore.sh "$RUNNER_TEMP/corrupted"; then echo "restore accepted a corrupted archive"; exit 1; fi
+          cp -r "$RUNNER_TEMP"/offbox/* "$RUNNER_TEMP/unlisted"
+          sed -i '/  ops\.tar\.gz$/d' "$RUNNER_TEMP/unlisted/SHA256SUMS"
+          if ./restore.sh "$RUNNER_TEMP/unlisted"; then echo "restore accepted an archive with no checksum line"; exit 1; fi
+
+      - name: Restore and start
+        run: |
+          ./restore.sh "$RUNNER_TEMP"/offbox/*
+          docker compose up -d --wait --wait-timeout 300
+
+      - name: Markers restored, every service healthy
+        run: |
+          want=$(cat "$RUNNER_TEMP/marker")
+          test "$(docker compose exec -T core cat /data/event-log/drill-marker)" = "$want"
+          test "$(docker compose exec -T core cat /data/snapshots/drill-marker)" = "$want"
+          test "$(docker compose exec -T ops cat /data/drill-marker)" = "$want"
+          docker compose ps
+          echo "markers restored in event-log, snapshots and ops-data: $want"
+
+      - name: Restore refuses volumes that hold data
+        run: |
+          docker compose down  # keeps the volumes
+          if ./restore.sh "$RUNNER_TEMP"/offbox/*; then echo "restore overwrote live volumes"; exit 1; fi
 
       - name: Logs on failure
         if: failure()

@@ -27,14 +27,15 @@ struct TempDir {
 } tmp;
 
 // Commands through the real matching loop: odd sequences rest a sell (1 event), even ones buy
-// it out (OrderAccepted, Trade). Each order has its own account, so STP (T06) never stops a fill.
+// it out (OrderAccepted, Trade). Buyer and seller are different accounts, so STP stays out.
 struct Venue {
   MapBook book;
   Sequence seq = 0;
   std::vector<Event> next() {
     ++seq;
     const Side s = seq % 2 ? Side::Sell : Side::Buy;
-    const NewOrder c{seq, 1000 + static_cast<TimestampNs>(seq), seq, seq, s, OrderType::Limit,
+    const AccountId account = seq % 2 ? 7 : 8;
+    const NewOrder c{seq, 1000 + static_cast<TimestampNs>(seq), seq, account, s, OrderType::Limit,
                      TimeInForce::GoodTillCancelled, 100, 5};
     std::vector<Event> out;
     match(book, c, seq, out);
@@ -148,6 +149,8 @@ void tail_damage_detected() {
   // A zero-filled tail, as a file system can leave after a crash.
   const auto zeros = damaged([&] { fs::resize_file(f, size + 16); }, eventlog::Status::Corrupt);
   CHECK(zeros.records == 6 && zeros.valid_bytes == size);
+  // A read error is not an end of file: a directory reads as 0 bytes on libc++ (EISDIR).
+  CHECK(throws<std::runtime_error>([&] { eventlog::scan(tmp.path); }));
 }
 
 // Clause: ack semantics match the documented policy (design-doc/02 6.1, group commit). Nothing
@@ -248,6 +251,9 @@ void sequence_gap_free() {
   CHECK(throws<std::invalid_argument>([&] { w.append(other_kinds(v.seq - 1)); }));
   CHECK(throws<std::invalid_argument>([&] { w.append(other_kinds(v.seq + 2)); }));
   CHECK(w.commit() == 9);
+  // A new log starts at sequence 1: an event with no sequence stamp (0) is refused.
+  eventlog::Writer z(tmp.path / "zero.log", "XYZ");
+  CHECK(throws<std::invalid_argument>([&] { z.append(one(0)); }));
 }
 }  // namespace
 

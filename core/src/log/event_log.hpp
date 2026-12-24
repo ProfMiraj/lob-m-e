@@ -34,7 +34,8 @@ struct Scan {
   Sequence last_sequence;     // of the last valid record, 0 if none
 };
 // Reads the file from the start, calls on_record for each valid record in order, and stops at
-// the first bad one. Throws std::runtime_error if the file cannot be opened.
+// the first bad one. Throws std::runtime_error (std::filesystem_error included) if the file
+// cannot be opened, is not a regular file, or a read fails before its end.
 Scan scan(const std::filesystem::path& file,
           const std::function<void(const Record&)>& on_record = {});
 
