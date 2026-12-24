@@ -7,6 +7,8 @@
 #include "lob/invariants.hpp"
 #include "lob/matching.hpp"
 using namespace lob;
+// The checker runs after every command here: without the switch it would check nothing.
+static_assert(kInvariants, "core test targets build with LOB_INVARIANTS=1");
 namespace {
 constexpr auto kBuy = Side::Buy;
 constexpr auto kSell = Side::Sell;

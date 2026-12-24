@@ -14,6 +14,8 @@
 #include "lob/risk.hpp"
 #include "stream.hpp"
 using namespace lob;
+// The checker is this test's oracle: without the switch it would check nothing and still pass.
+static_assert(kInvariants, "core test targets build with LOB_INVARIANTS=1");
 namespace {
 constexpr std::int64_t kNoLimit = std::numeric_limits<std::int64_t>::max();
 
