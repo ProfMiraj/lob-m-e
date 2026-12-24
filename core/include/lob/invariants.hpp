@@ -41,7 +41,7 @@ class InvariantChecker {
           if (!live_.emplace(o.id, l).second) return kIndex;
           touched.push_back(o.id);
         } else if (const auto* t = std::get_if<Trade>(&e)) {
-          for (const auto [id, left] : {std::pair{t->aggressor_id, t->aggressor_remaining},
+          for (const auto& [id, left] : {std::pair{t->aggressor_id, t->aggressor_remaining},
                                         std::pair{t->resting_id, t->resting_remaining}}) {
             const auto it = live_.find(id);
             if (it == live_.end()) return kIndex;
