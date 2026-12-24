@@ -27,14 +27,15 @@ struct TempDir {
 } tmp;
 
 // Commands through the real matching loop: odd sequences rest a sell (1 event), even ones buy
-// it out (OrderAccepted, Trade).
+// it out (OrderAccepted, Trade). Buyer and seller are different accounts, so STP stays out.
 struct Venue {
   MapBook book;
   Sequence seq = 0;
   std::vector<Event> next() {
     ++seq;
     const Side s = seq % 2 ? Side::Sell : Side::Buy;
-    const NewOrder c{seq, 1000 + static_cast<TimestampNs>(seq), seq, 7, s, OrderType::Limit,
+    const AccountId account = seq % 2 ? 7 : 8;
+    const NewOrder c{seq, 1000 + static_cast<TimestampNs>(seq), seq, account, s, OrderType::Limit,
                      TimeInForce::GoodTillCancelled, 100, 5};
     std::vector<Event> out;
     match(book, c, seq, out);
