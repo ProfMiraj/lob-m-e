@@ -7,6 +7,8 @@
 #include "lob/invariants.hpp"
 #include "lob/matching.hpp"
 using namespace lob;
+// The checker runs after every command here: without the switch it would check nothing.
+static_assert(kInvariants, "core test targets build with LOB_INVARIANTS=1");
 namespace {
 constexpr auto kBuy = Side::Buy;
 constexpr auto kSell = Side::Sell;
@@ -55,6 +57,8 @@ struct Venue {
     const OrderId id = c.sequence;
     const bool buy = c.side == kBuy;
     CHECK(std::holds_alternative<OrderAccepted>(out.front()));
+    // Ties the checker's conservation (traded + cancelled + resting) to the command's quantity.
+    CHECK(std::get<OrderAccepted>(out.front()).order.quantity == c.quantity);
     const Trade* last = nullptr;
     Quantity filled = 0;
     for (const Event& e : out) {
