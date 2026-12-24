@@ -22,6 +22,12 @@ struct AccountRisk {
   std::int64_t orders_in_second{0};
   bool operator==(const AccountRisk&) const = default;
 };
+// Calls f on every field of a in declaration order (as order_fields, model.hpp).
+template <class A, class F>
+constexpr void account_fields(A& a, F&& f) {
+  f(a.position); f(a.open_buy); f(a.open_sell); f(a.second); f(a.orders_in_second);
+}
+static_assert(sizeof(AccountRisk) == 40);
 
 struct RiskState {
   struct Live {  // Trade, OrderCancelled and the rest carry only the order id

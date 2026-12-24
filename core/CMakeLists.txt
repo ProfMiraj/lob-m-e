@@ -20,10 +20,21 @@ target_compile_features(lob_headers INTERFACE cxx_std_20)
 add_library(lob_gateway STATIC src/gateway/price_convert.cpp src/gateway/gateway.cpp)
 target_include_directories(lob_gateway PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_gateway PUBLIC lob_headers)
-# Event log (T09) and snapshot (T10): file I/O, so outside core/include like the gateway.
-add_library(lob_log STATIC src/log/event_log.cpp src/log/snapshot.cpp)
+# Event log (T09), snapshot (T10) and replay (T11): file I/O, so outside core/include like the
+# gateway.
+add_library(lob_log STATIC src/log/event_log.cpp src/log/snapshot.cpp src/log/replay.cpp)
 target_include_directories(lob_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_log PUBLIC lob_headers)
+# Replay report CLI (T11). The report's git SHA is HEAD when CMake configured the build.
+# shortcut: a rebuild without a reconfigure keeps the old SHA; CI configures each run.
+execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE LOB_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT LOB_GIT_SHA)
+  set(LOB_GIT_SHA unknown)
+endif()
+add_executable(lob_replay src/replay_main.cpp)
+target_link_libraries(lob_replay PRIVATE lob_log)
+target_compile_definitions(lob_replay PRIVATE LOB_GIT_SHA="${LOB_GIT_SHA}")
 find_package(Threads REQUIRED)
 # Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
 add_library(lob_engine STATIC src/engine/engine.cpp)
@@ -73,10 +84,16 @@ foreach(src ${LOB_TEST_SOURCES})
 endforeach()
 target_link_libraries(test_event_log PRIVATE lob_log)
 target_link_libraries(test_snapshot PRIVATE lob_log)
+# T11 clause 2 runs the CLI; its report stays in the build directory as the artefact.
+target_link_libraries(test_replay PRIVATE lob_log)
+add_dependencies(test_replay lob_replay)
+target_compile_definitions(test_replay PRIVATE LOB_REPLAY_EXE="$<TARGET_FILE:lob_replay>"
+                           LOB_REPLAY_REPORT="${CMAKE_BINARY_DIR}/replay-report.json")
 target_link_libraries(test_engine PRIVATE lob_engine)
 target_link_libraries(test_bench PRIVATE lob_bench_lib)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine lob_bench_lib lob_bench ${LOB_TEST_TARGETS})
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_replay lob_bench_lib lob_bench
+            ${LOB_TEST_TARGETS})
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()
@@ -88,3 +105,12 @@ add_test(NAME no_float_audit_catches_fixture
          COMMAND sh ${audit} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/float_header)
 set_tests_properties(no_float_audit_catches_fixture PROPERTIES
                      PASS_REGULAR_EXPRESSION "floating point found \\(6 lines\\)")
+# Determinism (T11): core/include reads no clock, random source, environment or file. The audit
+# must pass there and catch every violation in the fixture (10 lines), with no false positives.
+set(det_audit ${CMAKE_CURRENT_SOURCE_DIR}/tests/determinism_audit.sh)
+add_test(NAME core_reads_no_clock_random_env_or_files
+         COMMAND sh ${det_audit} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_test(NAME determinism_audit_catches_fixture
+         COMMAND sh ${det_audit} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/nondeterministic_header)
+set_tests_properties(determinism_audit_catches_fixture PROPERTIES
+                     PASS_REGULAR_EXPRESSION "nondeterminism found \\(10 lines\\)")
