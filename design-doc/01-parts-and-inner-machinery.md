@@ -59,7 +59,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 - Matching loop: cross check, fill generation, level depletion, remainder handling.
 - Risk/STP checks before mutation.
 - Event emission: accepted, rejected, trade, cancelled, amended, expired.
-- Invariant checker (debug/test builds): uncrossed book, quantity conservation, no over-fill, FIFO order, index/book correspondence.
+- Invariant checker (test builds, switch `LOB_INVARIANTS`, T07): uncrossed book, quantity conservation, no over-fill, FIFO order, index/book correspondence, level totals.
 
 ### 4.2 Gateway
 - Network/API ingress, format validation, decimal-to-tick conversion, on-tick check.
@@ -79,7 +79,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
   - A rejected `NewOrder` cannot be rebuilt. `OrderRejected` keeps only the ids, account, reason, sequence and ingress time; side, type, time in force, price and quantity are lost.
   - Cancel and amend commands cannot be rebuilt in full. `OrderCancelled` and `OrderAmended` carry no requester account, and a refused amend loses the price and quantity that were asked for.
   - State replay from events does not need these fields. T11 decides whether re-running commands needs them.
-- Snapshot: book/position/risk state at log record N (and its sequence), validated before use (design-doc/02 6.2, T10).
+- Snapshot: book/position/risk state at log record N (and its sequence), validated before use (design-doc/02 6.3, T10).
 - Recovery: load snapshot, replay events after N; or full replay from genesis.
 - Determinism proof: replay hash equals live hash for same log.
 - Group commit: commands queued together share one flush; a command is acknowledged only after the flush that covers it (design-doc/02 6.1).
@@ -133,6 +133,12 @@ Invariants:
 - Sequence strictly increasing, gap-free for accepted commands, every decision produces event(s).
 - Replay produces bit-identical state/hash.
 
+Checked in code (`lob::InvariantChecker`, `core/include/lob/invariants.hpp`, T07). After each command the checker compares the book, read only through `lob::OrderBook`, with the events of every command so far. It checks that: each command has at least one event, and all of them carry its sequence; each order conserves quantity (traded + cancelled + resting = its current quantity, amendments included), so nothing is over-filled, and each trade's, amend's and cancel's remaining agrees; the book, its index (`find`, `front`, `best`, `size`) and the accepted, still-live orders agree; orders within a level are in time priority (accept order; an amend that moves an order puts it last); each level's total and count match its orders, and levels are in price order; the book is uncrossed. Price-time priority between levels during a sweep, and STP, are checked by the scenario tests (T04, T06), not by the checker.
+
+The checker has a compile-time switch, `LOB_INVARIANTS`. It is off unless a target defines it to 1. CMake defines it on every core test target only, so `lob_core` and the release benchmark build (T18) compile `check` to `return nullptr` and keep no state (`core/tests/test_invariants_off.cpp` shows this).
+
+The property test (`core/tests/test_property.cpp`) sends seeded random command streams through `lob::submit` and runs the checker after every command. The streams mix new limit and market orders (GTC, IOC, and FOK, which is rejected), cancels and amends of resting, terminal and unknown ids, prices just outside the band, and four accounts, so STP fires often. ctest runs 3000 commands for each of seeds 1, 2 and 3. CI's `property-long` job runs 100000 commands for each of seeds 101 to 105 and logs one line per seed. A failure prints its seed and command index, and `test_property <commands> <seed>` replays it. The generator uses only the raw output of `std::mt19937_64`, never a `std::` distribution (those differ between standard libraries), so a stream depends only on the seed and the code.
+
 ## 6. Matching semantics (locked)
 
 - Amend price change or quantity increase: loses queue position, goes to back of relevant level.
@@ -154,7 +160,7 @@ Risk checks in code (`lob::RiskState`, `lob::submit`, `core/include/lob/risk.hpp
 
 Order lifecycle states: received -> validated/risk-checked -> accepted/resting or partially filled -> filled / cancelled / rejected / expired. Amend creates amended event and possible re-queue. Terminal states never transition. In code (`lob::OrderState`, T02): Received -> Accepted | Rejected; Accepted/PartiallyFilled -> PartiallyFilled | Filled | Cancelled | Expired; Filled, Cancelled, Rejected, Expired are terminal. Validation and risk checks happen before `accept`/`reject` and are not stored states. Every lifecycle operation returns the event it emits; a refused one returns OrderRejected (`AlreadyTerminal` from a terminal state; `InvalidQuantity` for an over-fill, a fill of zero or fewer lots, or an amend to the filled quantity or below; `InvalidState` otherwise) and changes nothing.
 
-Reject reasons (event with reason code, no book mutation): invalid tick/quantity/instrument, duplicate client ID, unknown order for cancel/amend, already terminal, risk limit, price collar/fat-finger, STP, market halted, overload/ring full, sequence/session error. In code: `lob::RejectReason` (T02), one value per reason above plus `InvalidState`, the engine guard for an operation that is not allowed from a non-terminal state (for example a fill on a Received order), and `UnsupportedTimeInForce` (T06), for FOK while it is not built. Core rejects (risk, collar, halt, STP) are `OrderRejected` events with the command's sequence; gateway rejects (T14) are responses without a sequence.
+Reject reasons (event with reason code, no book mutation): invalid tick/quantity/instrument, duplicate client ID, unknown order for cancel/amend, already terminal, risk limit, price collar/fat-finger, STP, market halted, overload/ring full, sequence/session error. In code: `lob::RejectReason` (T02), one value per reason above plus `InvalidState`, the engine guard for an operation that is not allowed from a non-terminal state (for example a fill on a Received order), and `UnsupportedTimeInForce` (T06), for FOK while it is not built. Core rejects (risk, collar, halt) are `OrderRejected` events with the command's sequence. STP is not a reject: the incoming order is accepted, then its remainder is cancelled (`OrderCancelled`, reason `SelfTradePrevention`; STP paragraph above); gateway rejects (T14) are responses without a sequence.
 
 ## 7. Book structures A and B
 
@@ -168,7 +174,7 @@ B tick-indexed array: vector of levels indexed by tick offset from base price.
 
 Same interface, differential tests against reference/simple model, benchmark identical workloads, report before/after. Hash-map order index in both.
 
-In code (`core/include/lob/book.hpp`, T03): the shared interface is the C++20 concept `lob::OrderBook` (add, remove, find, best, depth, orders in priority order, size), so matching (T04) is one template over it with no virtual calls, and B (T20) must satisfy the same concept. A is `lob::MapBook`: `std::map` levels per side, a `std::list` FIFO per level (not intrusive; an intrusive queue is a candidate for measured optimisation, not assumed), each level keeping its aggregate quantity, and an `std::unordered_map` index from order ID to the order's list node. The book stores only live orders with quantity remaining; validation, risk, crossing and events stay with the engine. Fill joins the concept with T04: `fill(aggressor, header)` is one match of the incoming order against the first resting order in priority on the other side, for the smaller of the two remaining quantities, through `lob::fill`; the book keeps the level total and removes a filled order. Amend joins with T05: `amend(id, price, quantity, header)` applies `lob::amend` to the resting order under the queue-position rule of section 6, keeps the level total, and never crosses; crossing is the caller's check. Front joins with T06: `front(side)` is the first resting order in priority on that side, the one `fill` would match next, so the matching loop can check STP before each fill without copying the side.
+In code (`core/include/lob/book.hpp`, T03): the shared interface is the C++20 concept `lob::OrderBook` (add, remove, find, best, depth, orders in priority order, size), so matching (T04) is one template over it with no virtual calls, and B (T20) must satisfy the same concept. A is `lob::MapBook`: `std::map` levels per side, a `std::list` FIFO per level (not intrusive; an intrusive queue is a candidate for measured optimisation, not assumed), each level keeping its aggregate quantity, and an `std::unordered_map` index from order ID to the order's list node. The book stores only live orders with quantity remaining; validation, risk, crossing and events stay with the engine. Fill joins the concept with T04: `fill(aggressor, header)` is one match of the incoming order against the first resting order in priority on the other side, for the smaller of the two remaining quantities, through `lob::fill`; the book keeps the level total and removes a filled order. Amend joins with T05: `amend(id, price, quantity, header)` applies `lob::amend` to the resting order under the queue-position rule of section 6, keeps the level total, and does not match: a moved order can leave the book crossed until `amend_order` matches it through `execute` (section 6). Front joins with T06: `front(side)` is the first resting order in priority on that side, the one `fill` would match next, so the matching loop can check STP before each fill without copying the side.
 
 ## 8. Performance and measurement contract
 

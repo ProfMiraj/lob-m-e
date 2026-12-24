@@ -31,6 +31,8 @@ services:
     build:
       context: ../frontend
       dockerfile: Dockerfile
+      additional_contexts:
+        design-doc: ../design-doc  # /design renders the design record (T24); nothing else of the repo
     image: lob-m-e/frontend:local
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
