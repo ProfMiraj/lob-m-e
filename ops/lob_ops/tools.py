@@ -1,2 +1,203 @@
-"""MCP read-tool placeholders (T30). Allowlisted, audited, no book mutation."""
-ALLOWED_TOOLS=("get_book","explain_reject","search_events","replay_status","benchmark_summary")
+"""MCP read-only investigation tools (T30). Allowlisted, audited, no book mutation.
+
+Tools call a read-only Backend. The Backend interface has no write method, and
+HttpBackend can only send GET, so no tool has a path to mutate book or risk
+state. Every call, including denied and failed ones, is appended to the audit
+log before the result is returned; if the audit write fails, the call fails.
+Tools are plain functions: call() works without any LLM or MCP client. Edge
+only, never in the matching path.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+ALLOWED_TOOLS = ("get_book", "explain_reject", "search_events", "replay_status", "benchmark_summary")
+
+# Mirrors lob::RejectReason (core/include/lob/model.hpp). A test checks that every C++ reason has an entry.
+REJECT_EXPLANATIONS = {
+    "InvalidTick": "Price is not a whole multiple of the instrument's tick size; rejected before the book.",
+    "InvalidQuantity": "Quantity is zero, negative or not a whole multiple of the lot size.",
+    "InvalidInstrument": "The symbol is not a configured instrument.",
+    "DuplicateClientOrderId": "The account already used this client order ID; the gateway rejects repeats.",
+    "UnknownOrder": "Cancel or amend named an order ID the engine never issued.",
+    "AlreadyTerminal": "Cancel or amend targeted an order that is already filled, cancelled, rejected or expired.",
+    "RiskLimit": "The order would breach a position, notional or rate limit; checked before any book change.",
+    "PriceCollar": "The price is outside the instrument's allowed band (fat-finger check).",
+    "SelfTradePrevention": "The order would trade with the same account's resting order; STP cancel-newest rejects the incoming order.",
+    "MarketHalted": "The instrument is halted; new orders and amends are refused, cancels still go through.",
+    "Overload": "The gateway's ring to the matching thread was full; the order never reached the core.",
+    "SequenceError": "The command's sequence was out of order for the core.",
+    "InvalidState": "The operation is not allowed from the order's current state.",
+    "UnsupportedTimeInForce": "The time-in-force is not supported (FOK is not built); rejected before matching.",
+}
+
+
+class Backend(Protocol):
+    """Read-only view of the core. Add no write method here: T30 promises none exists."""
+
+    def book(self, symbol: str, depth: int) -> dict: ...
+    def events(self, **filters: Any) -> list[dict]: ...
+    def replay_status(self) -> dict: ...
+    def benchmark_summary(self) -> dict: ...
+
+
+class HttpBackend:
+    """Backend over the core API (T17). GET only.
+
+    shortcut: route paths are provisional until T17 documents the API contract; align them then.
+    """
+
+    def __init__(self, base_url: str, timeout: float = 2.0):
+        if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
+            raise ValueError(f"core URL must be http(s): {base_url!r}")
+        self.base_url, self.timeout = base_url.rstrip("/"), timeout
+
+    def _get(self, path: str, params: dict | None = None) -> Any:
+        q = {k: v for k, v in (params or {}).items() if v is not None}
+        url = f"{self.base_url}{path}" + (f"?{urllib.parse.urlencode(q)}" if q else "")
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def book(self, symbol: str, depth: int) -> dict:
+        return self._get("/api/book", {"symbol": symbol, "depth": depth})
+
+    def events(self, **filters: Any) -> list[dict]:
+        return self._get("/api/events", filters)
+
+    def replay_status(self) -> dict:
+        return self._get("/api/replay")
+
+    def benchmark_summary(self) -> dict:
+        return self._get("/api/benchmarks")
+
+
+class ToolError(Exception):
+    pass
+
+
+def _int(args: dict, name: str, default: int | None = None, lo: int = 0, hi: int = 1 << 62) -> int | None:
+    v = args.get(name, default)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+        raise ToolError(f"{name} must be an integer in [{lo}, {hi}]")
+    return v
+
+
+def _str(args: dict, name: str, required: bool = False) -> str | None:
+    v = args.get(name)
+    if v is None and not required:
+        return None
+    if not isinstance(v, str) or not v or len(v) > 64:
+        raise ToolError(f"{name} must be a non-empty string of at most 64 characters")
+    return v
+
+
+def get_book(be: Backend, args: dict) -> dict:
+    """Current depth of one instrument's book (read-only)."""
+    return be.book(_str(args, "symbol", True), _int(args, "depth", 10, 1, 100))
+
+
+def search_events(be: Backend, args: dict) -> list[dict]:
+    """Events from the log filtered by order, account, type or sequence range (read-only)."""
+    return be.events(
+        order_id=_int(args, "order_id"), account=_int(args, "account"), type=_str(args, "type"),
+        from_seq=_int(args, "from_seq"), to_seq=_int(args, "to_seq"),
+        limit=_int(args, "limit", 100, 1, 1000),
+    )
+
+
+def explain_reject(be: Backend, args: dict) -> dict:
+    """Why an order was rejected: its reason code and a plain explanation."""
+    order_id = _int(args, "order_id")
+    reason = _str(args, "reason")
+    if (order_id is None) == (reason is None):
+        raise ToolError("give exactly one of order_id or reason")
+    if order_id is not None:
+        rejects = be.events(order_id=order_id, type="OrderRejected", limit=10)
+        if not rejects:
+            return {"order_id": order_id, "rejected": False}
+        reason = rejects[-1].get("reason")
+    return {"order_id": order_id, "rejected": True, "reason": reason,
+            "explanation": REJECT_EXPLANATIONS.get(reason, "Unknown reason code; check core/include/lob/model.hpp.")}
+
+
+def replay_status(be: Backend, args: dict) -> dict:
+    """Latest replay run and whether its hash matched the live hash."""
+    return be.replay_status()
+
+
+def benchmark_summary(be: Backend, args: dict) -> dict:
+    """Latest published benchmark results, with hardware and method."""
+    return be.benchmark_summary()
+
+
+TOOLS: dict[str, Callable[[Backend, dict], Any]] = {
+    "get_book": get_book, "explain_reject": explain_reject, "search_events": search_events,
+    "replay_status": replay_status, "benchmark_summary": benchmark_summary,
+}
+assert tuple(TOOLS) == ALLOWED_TOOLS
+
+SCHEMAS = {
+    "get_book": {"symbol": "string, required", "depth": "integer 1-100, default 10"},
+    "explain_reject": {"order_id": "integer", "reason": "string reject reason name; give exactly one"},
+    "search_events": {"order_id": "integer", "account": "integer", "type": "event type name",
+                      "from_seq": "integer", "to_seq": "integer", "limit": "integer 1-1000, default 100"},
+    "replay_status": {},
+    "benchmark_summary": {},
+}
+
+
+def audit_path() -> Path:
+    return Path(os.environ.get("LOB_OPS_AUDIT_LOG", "ops-audit.log"))
+
+
+AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
+_BULKY = ("tool", "args", "error")  # caller-controlled fields that can be large
+
+
+def _audit(record: dict) -> None:
+    line = json.dumps(record, sort_keys=True, default=str)
+    if len(line) > AUDIT_MAX_BYTES:
+        record = dict(record)
+        for k in _BULKY:
+            if k in record:
+                v = json.dumps(record[k], default=str)
+                record[k] = {"truncated_bytes": len(v), "head": v[:512]}
+        line = json.dumps(record, sort_keys=True, default=str)
+    with audit_path().open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def call(backend: Backend, tool: str, args: dict | None = None, actor: str = "unknown") -> Any:
+    """Run one allowlisted tool and audit it. Raises ToolError for denied or invalid calls."""
+    args = {} if args is None else args
+    rec = {"ts": time.time(), "actor": actor, "tool": tool, "args": args}
+    if not isinstance(tool, str) or tool not in TOOLS:
+        _audit({**rec, "outcome": "denied"})
+        raise ToolError(f"tool {tool!r} is not allowlisted")
+    if not isinstance(args, dict):
+        _audit({**rec, "outcome": "invalid"})
+        raise ToolError(f"arguments for {tool} must be an object")
+    if set(args) - set(SCHEMAS[tool]):
+        _audit({**rec, "outcome": "invalid"})
+        raise ToolError(f"unexpected arguments for {tool}: {sorted(map(str, set(args) - set(SCHEMAS[tool])))}")
+    try:
+        result = TOOLS[tool](backend, args)
+    except ToolError as e:
+        _audit({**rec, "outcome": "invalid", "error": str(e)})
+        raise
+    except Exception as e:
+        _audit({**rec, "outcome": "error", "error": f"{type(e).__name__}: {e}"})
+        raise
+    _audit({**rec, "outcome": "ok", "result_bytes": len(json.dumps(result, default=str))})
+    return result
