@@ -26,25 +26,9 @@ add_library(lob_log STATIC src/log/event_log.cpp src/log/snapshot.cpp src/log/re
             src/log/recovery.cpp)
 target_include_directories(lob_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_log PUBLIC lob_headers)
-# Replay report CLI (T11). The report's git SHA is HEAD when CMake configured the build.
-# shortcut: a rebuild without a reconfigure keeps the old SHA; CI configures each run.
-execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                OUTPUT_VARIABLE LOB_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-if(NOT LOB_GIT_SHA)
-  set(LOB_GIT_SHA unknown)
-endif()
-add_executable(lob_replay src/replay_main.cpp)
-target_link_libraries(lob_replay PRIVATE lob_log)
-target_compile_definitions(lob_replay PRIVATE LOB_GIT_SHA="${LOB_GIT_SHA}")
-find_package(Threads REQUIRED)
-# Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
-add_library(lob_engine STATIC src/engine/engine.cpp)
-target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
-add_executable(lob_core src/main.cpp)
-target_link_libraries(lob_core PRIVATE lob_engine)
-# Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
-# The method fields come from here. The commit is read at configure time: configure a fresh
-# build directory before a recorded run (core/bench/README.md).
+# The commit that lob_replay and lob_bench record with their results, "-dirty" if a tracked file has
+# changes. shortcut: read at configure time, so a rebuild without a reconfigure keeps the old one; CI
+# configures each run, and a recorded benchmark needs a fresh build directory (bench/README.md).
 execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                 OUTPUT_VARIABLE LOB_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE
                 RESULT_VARIABLE git_failed ERROR_QUIET)
@@ -56,6 +40,18 @@ if(git_failed OR NOT LOB_GIT_SHA)
 elseif(git_changes)
   string(APPEND LOB_GIT_SHA "-dirty")
 endif()
+# Replay report CLI (T11).
+add_executable(lob_replay src/replay_main.cpp)
+target_link_libraries(lob_replay PRIVATE lob_log)
+target_compile_definitions(lob_replay PRIVATE LOB_GIT_SHA="${LOB_GIT_SHA}")
+find_package(Threads REQUIRED)
+# Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
+add_library(lob_engine STATIC src/engine/engine.cpp)
+target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
+add_executable(lob_core src/main.cpp)
+target_link_libraries(lob_core PRIVATE lob_engine)
+# Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
+# The method fields come from here.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
 string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type_upper}}" bench_flags)
 if(LOB_SANITIZE)
