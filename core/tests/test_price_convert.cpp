@@ -37,7 +37,7 @@ int main() {
   }
   CHECK(fails(to_ticks("99999999999999999999", kPenny), PriceError::OutOfRange));
 
-  // An invalid tick size is a config error, not a silent default (D4).
+  // An invalid tick size is a config error, not a silent default.
   bool threw = false;
   try {
     to_ticks("1", TickSize{0, 2});
