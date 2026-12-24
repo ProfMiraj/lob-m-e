@@ -1,5 +1,6 @@
-# Scaffold routing (T25). Replace example domain via deploy/.env process;
-# Caddy automatic HTTPS requires a real domain pointing at the VM.
+# Routing (T25). LOB_DOMAIN reaches Caddy from deploy/.env via docker-compose.yml.
+# localhost (the default): Caddy signs the certificate with its own local CA.
+# A real domain whose DNS points at the VM, ports 80 and 443 open: Let's Encrypt.
 {$LOB_DOMAIN:localhost} {
     handle /api/* {
         reverse_proxy core:8080
