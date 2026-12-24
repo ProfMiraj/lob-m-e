@@ -28,8 +28,11 @@ find_package(Threads REQUIRED)
 # Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
 add_library(lob_engine STATIC src/engine/engine.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
+# Observability (T28): metrics text and JSON log lines; fed by the report sink, not the book.
+add_library(lob_metrics STATIC src/metrics/metrics.cpp src/metrics/log.cpp)
+target_link_libraries(lob_metrics PUBLIC lob_engine)
 add_executable(lob_core src/main.cpp)
-target_link_libraries(lob_core PRIVATE lob_engine)
+target_link_libraries(lob_core PRIVATE lob_engine lob_metrics)
 enable_testing()
 # New tests need no CMake edit: just add core/tests/test_<name>.cpp (ctest name <name>).
 file(GLOB LOB_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
@@ -45,8 +48,12 @@ foreach(src ${LOB_TEST_SOURCES})
 endforeach()
 target_link_libraries(test_event_log PRIVATE lob_log)
 target_link_libraries(test_engine PRIVATE lob_engine)
+target_link_libraries(test_metrics PRIVATE lob_metrics)
+# The binary itself: metrics scrape, ops health check and log inspection (T28).
+add_test(NAME metrics_scrape COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics_scrape.sh
+         $<TARGET_FILE:lob_core> ${CMAKE_CURRENT_SOURCE_DIR}/../ops)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine ${LOB_TEST_TARGETS})
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_metrics ${LOB_TEST_TARGETS})
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()

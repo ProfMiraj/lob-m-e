@@ -1,12 +1,91 @@
 // lob_core: runs the matching engine for one instrument until SIGINT or SIGTERM, then stops it
 // cleanly (design-doc/02 6.2). Requests reach its ring through the API edge (T17); until then
-// nothing feeds it.
+// nothing feeds it. Logs are JSON lines on stdout (T28). With LOB_METRICS_FILE set, a metrics
+// snapshot is written there every second.
 #include <pthread.h>
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
+#include <cstdint>
+#include <cstdlib>
 #include <exception>
-#include <iostream>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
 #include "engine/engine.hpp"
+#include "metrics/log.hpp"
+#include "metrics/metrics.hpp"
+namespace {
+using lob::logjson::Field;
+namespace fs = std::filesystem;
+
+// Writes the snapshot every second (tmp file, then rename: a reader never sees half of one) and
+// logs overload as it starts and clears, at most once a second.
+// shortcut: metrics reach ops through this file until T17 serves GET /metrics from render().
+class MetricsWriter {
+ public:
+  MetricsWriter(const lob::metrics::Metrics& m, const lob::gateway::CommandRing& ring, fs::path file)
+      : m_(m), ring_(ring), file_(std::move(file)), thread_([this] { run(); }) {}
+  ~MetricsWriter() {
+    {
+      const std::lock_guard<std::mutex> lock(mu_);
+      stop_ = true;
+    }
+    cv_.notify_one();
+    thread_.join();
+  }
+
+ private:
+  void run() {
+    std::uint64_t overloads = m_.overloads();
+    bool overloaded = false, failing = false;
+    std::unique_lock<std::mutex> lock(mu_);
+    while (!cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; })) {
+      const auto now = lob::logjson::now_ns();
+      const std::uint64_t seen = m_.overloads();
+      if ((seen > overloads) != overloaded) {
+        overloaded = !overloaded;
+        lob::logjson::write(overloaded ? "warn" : "info", overloaded ? "overload" : "overload_cleared",
+                            {{"overload_rejects", static_cast<std::int64_t>(seen)},
+                             {"ring_depth", static_cast<std::int64_t>(ring_.size())},
+                             {"last_sequence", static_cast<std::int64_t>(m_.last_sequence())}});
+      }
+      overloads = seen;
+      const bool ok = write(m_.render(ring_.size(), ring_.capacity(), now));
+      if (ok == failing) {
+        failing = !ok;
+        lob::logjson::write(ok ? "info" : "error", ok ? "metrics_write_ok" : "metrics_write_failed",
+                            {{"file", file_.string()}});
+      }
+    }
+  }
+  bool write(const std::string& text) const {
+    fs::path tmp = file_;
+    tmp += ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::trunc);
+      out << text;
+      if (!out.flush()) return false;
+    }
+    std::error_code ec;
+    fs::rename(tmp, file_, ec);
+    return !ec;
+  }
+
+  const lob::metrics::Metrics& m_;
+  const lob::gateway::CommandRing& ring_;
+  const fs::path file_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  bool stop_ = false;
+  std::thread thread_;  // last: starts after every member it reads
+};
+}  // namespace
+
 int main() {
   // Blocked before any thread starts, so every thread inherits the mask and only sigwait gets them.
   sigset_t stop;
@@ -21,17 +100,30 @@ int main() {
   try {
     auto ring = std::make_unique<lob::gateway::CommandRing>();  // slots are inline: heap
     const auto log = lob::eventlog::default_dir() / (ins.symbol + ".log");
-    // T17 routes the reports to the requesters.
-    lob::engine::Engine engine(ins, *ring, log, [](const lob::engine::ExecutionReport&) {});
-    std::cout << "lob-m-e core " << lob::kVersion << ": " << ins.symbol
-              << " matching thread running, event log " << log.string() << std::endl;
+    lob::metrics::Metrics metrics(lob::logjson::now_ns());
+    // T17 routes the reports to the requesters, and counts gateway rejects in metrics.
+    lob::engine::Engine engine(ins, *ring, log, [&metrics](const lob::engine::ExecutionReport& r) {
+      metrics.on_report(r, lob::logjson::now_ns());
+    });
+    const char* metrics_file = std::getenv("LOB_METRICS_FILE");
+    std::unique_ptr<MetricsWriter> writer;
+    if (metrics_file && *metrics_file)
+      writer = std::make_unique<MetricsWriter>(metrics, *ring, metrics_file);
+    lob::logjson::write("info", "started",
+                        {{"version", lob::kVersion},
+                         {"symbol", ins.symbol},
+                         {"event_log", log.string()},
+                         {"metrics_file", metrics_file ? metrics_file : ""}});
     int sig = 0;
     sigwait(&stop, &sig);
+    writer.reset();
     engine.stop();
-    std::cout << "signal " << sig << ": ring drained, log committed, matching thread stopped"
-              << " (last order id " << engine.last_id() << ")" << std::endl;
+    lob::logjson::write("info", "stopped",
+                        {{"signal", sig},
+                         {"last_order_id", static_cast<std::int64_t>(engine.last_id())},
+                         {"last_sequence", static_cast<std::int64_t>(metrics.last_sequence())}});
   } catch (const std::exception& e) {
-    std::cerr << "lob-m-e core: " << e.what() << std::endl;
+    lob::logjson::write("error", "fatal", {{"what", e.what()}});
     return 1;
   }
   return 0;

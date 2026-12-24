@@ -129,7 +129,7 @@ Code `core/src/engine/engine.{hpp,cpp}` (namespace `lob::engine`); tests `core/t
 - **Shutdown (drain).** Stop the producer first (the gateway or API). Then `stop()` sets a flag and joins the thread. The thread reads the flag before it pops. After it sees the flag, it keeps taking batches until a pop finds the ring empty. So every command pushed before `stop()` is matched, logged, committed and reported before `stop()` returns, and the ring is left empty. A second `stop()` does nothing. The destructor calls `stop()`. `lob_core` blocks SIGINT and SIGTERM, waits for one, calls `stop()` and exits with 0. Tested in `stop_drains_the_ring`; the end-to-end path is tested in `order_trade_report_end_to_end`.
 - **Failure (fail-stop).** A log write or `fsync` failure, or a broken invariant (an exception on the matching thread), ends the process. No command after the last commit was acknowledged. Recovery from the log is T12.
 - **No restart yet.** `Engine` refuses a log that already holds records. Taking up order ids and gateway sequences from the log is recovery (T12). Until then, a restart on a non-empty `$LOB_LOG_DIR` fails with a message, and the operator moves the old log away.
-- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), account ownership checks on cancel and amend (decision pending), market data (T16), the HTTP and WebSocket edge, the container entry point and health (T17), and metrics (T28).
+- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), account ownership checks on cancel and amend (decision pending), market data (T16), the HTTP and WebSocket edge, the container entry point and health (T17). Metrics and logs: section 10 (T28).
 
 ## 7. API and frontend wiring
 
@@ -185,6 +185,19 @@ Metrics: commands/sec, trades/sec, rejects by reason, ring depth, core latency h
 Logs: structured, sequence-correlated, no secrets, sampled under load.
 Alerts/demo checks: health, stale market data, replay hash mismatch, overload rejects, disk pressure, backup failure.
 Benchmarks separate from live metrics: controlled seeded workloads, known hardware, method recorded.
+
+Built in T28:
+- **Metrics** (`core/src/metrics/metrics.*`). `lob::metrics::Metrics` holds relaxed atomic counters. The engine's report sink bumps them after the log commit (`on_report`), and the API edge bumps them on a gateway refusal (`on_gateway_reject`, T17 wires it). Nothing runs inside `lob::submit` or the book. `render()` gives Prometheus text: `lob_reports_total{kind}`, `lob_trades_total`, `lob_rejects_total{source="core"|"gateway",reason}` with every reason listed at 0, `lob_ring_depth`, `lob_ring_capacity`, `lob_last_sequence`, and the timestamps of the last report, the last Overload and the snapshot. `SpscRing::size()` reads the ring depth from any thread.
+- **Exposure.** With `$LOB_METRICS_FILE` set, `lob_core` writes the snapshot there every second (tmp file, then rename). T17 serves the same `render()` at `GET /metrics`.
+- **Logs.** `lob_core` logs JSON lines on stdout (`core/src/metrics/log.*`): `ts`, `level`, `event`, then typed fields. Fields are numbers or strings the core chooses (symbol, paths, version). Request payloads, accounts and environment values are never logged. Overload is logged when it starts and when it clears, with `last_sequence`, at most once a second.
+- **States** (`ops/lob_ops/health.py`). From a snapshot it reports:
+  - `stale`: the snapshot is over 10 s old, or commands wait and nothing was reported for 10 s.
+  - `overload`: the ring is 90% full, or there was an Overload reject in the last 60 s.
+  - `disk`: the filesystem is 90% full.
+  - `backup`: the last good backup is over 26 h old.
+  It prints one JSON line and exits 1 when any state is raised.
+- **Proof.** `test_metrics` covers every reason, the counts, overload through the real gateway and ring, and the escaping of log lines. `metrics_scrape` runs the real `lob_core`. It scrapes the file, runs the health check, stops the binary with SIGTERM, and checks that every log line is JSON with known keys and no planted secret.
+- **Not yet:** latency histograms (end to end needs the edge's request time, T17), log flush latency, book depth/spread (T16 feed), snapshot/replay status (T10/T12), and alert routing. Market-data staleness on screen is the frontend's (T23).
 
 ## 11. Testing wiring
 
