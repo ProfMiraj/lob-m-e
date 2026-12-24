@@ -154,3 +154,15 @@ def test_oversized_args_audit_line_is_capped(audit):
 def test_http_backend_refuses_non_http_scheme():
     with pytest.raises(ValueError):
         tools.HttpBackend("file:///etc/passwd")
+
+
+def test_cap_replaces_only_oversized_fields(audit):
+    with pytest.raises(tools.ToolError):
+        tools.call(FakeBackend(), "get_book", {"symbol": "X" * 50_000}, actor="tester")
+    rec = audit()[-1]
+    assert rec["tool"] == "get_book" and rec["actor"] == "tester"  # short fields kept as-is
+    assert rec["args"]["truncated_bytes"] > 50_000
+    with pytest.raises(tools.ToolError):
+        tools.call(FakeBackend(), "nope", {}, actor="a" * 5_000_000)
+    rec = audit()[-1]
+    assert rec["actor"]["truncated_bytes"] > 5_000_000 and len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
