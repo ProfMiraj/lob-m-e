@@ -30,6 +30,34 @@ add_library(lob_engine STATIC src/engine/engine.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
 add_executable(lob_core src/main.cpp)
 target_link_libraries(lob_core PRIVATE lob_engine)
+# Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
+# The method fields come from here. The commit is read at configure time: configure a fresh
+# build directory before a recorded run (core/bench/README.md).
+execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE LOB_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE git_failed ERROR_QUIET)
+execute_process(COMMAND git status --porcelain --untracked-files=no
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE git_changes ERROR_QUIET)
+if(git_failed OR NOT LOB_GIT_SHA)
+  set(LOB_GIT_SHA unknown)
+elseif(git_changes)
+  string(APPEND LOB_GIT_SHA "-dirty")
+endif()
+string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
+string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type_upper}}" bench_flags)
+if(LOB_SANITIZE)
+  string(APPEND bench_flags " -fsanitize=${LOB_SANITIZE}")
+endif()
+add_library(lob_bench_lib STATIC bench/workload.cpp bench/bench.cpp)
+target_include_directories(lob_bench_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(lob_bench_lib PUBLIC lob_engine)
+target_compile_definitions(lob_bench_lib PRIVATE
+  "LOB_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
+  "LOB_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"" "LOB_FLAGS=\"${bench_flags}\""
+  "LOB_GIT_SHA=\"${LOB_GIT_SHA}\"")
+add_executable(lob_bench bench/main.cpp)
+target_link_libraries(lob_bench PRIVATE lob_bench_lib)
 enable_testing()
 # New tests need no CMake edit: just add core/tests/test_<name>.cpp (ctest name <name>).
 file(GLOB LOB_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
@@ -46,8 +74,9 @@ endforeach()
 target_link_libraries(test_event_log PRIVATE lob_log)
 target_link_libraries(test_snapshot PRIVATE lob_log)
 target_link_libraries(test_engine PRIVATE lob_engine)
+target_link_libraries(test_bench PRIVATE lob_bench_lib)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine ${LOB_TEST_TARGETS})
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_bench_lib lob_bench ${LOB_TEST_TARGETS})
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()
