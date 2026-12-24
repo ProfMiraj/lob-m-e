@@ -1,0 +1,126 @@
+# CI for every PR and every push to main (T27). Needs no secrets: the token is
+# read-only and nothing is pushed anywhere. Third-party actions are pinned to
+# full commit SHAs; the tag each SHA came from is in the trailing comment.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: core (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Release is the shipped build. Its NDEBUG turns assert() into a no-op,
+          # so assert-based tests only really run in the Debug sanitizer rows.
+          - name: release
+            build_type: Release
+            sanitize: ""
+          - name: asan-ubsan
+            build_type: Debug
+            sanitize: address,undefined
+          # TSan proof for T13's SPSC ring tests (same LOB_SANITIZE variable).
+          - name: tsan
+            build_type: Debug
+            sanitize: thread
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner kernel's high mmap ASLR entropy makes TSan abort with
+      # "unexpected memory mapping"; 28 bits is the value TSan supports.
+      - name: Lower mmap ASLR entropy for TSan
+        if: matrix.sanitize == 'thread'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Configure
+        run: cmake -S core -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DLOB_SANITIZE="$SANITIZE"
+        env:
+          BUILD_TYPE: ${{ matrix.build_type }}
+          SANITIZE: ${{ matrix.sanitize }}
+      - name: Build
+        run: cmake --build build --parallel
+      - name: CTest
+        run: ctest --test-dir build --output-on-failure
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # 22 LTS (resolves to >=22.12) keeps the vite 8 / vitest 5 upgrade open.
+          # Node 22 end of life: 2027-04-30.
+          node-version: "22"
+      - run: npm ci --no-audit --no-fund
+      # --if-present: passes with a note until a "test" script (vitest run) exists.
+      - run: npm run --if-present test
+      - run: npm run build
+
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Compile ops and research
+        run: python -m compileall -q ops research
+      - name: pytest where tests exist
+        run: |
+          for d in ops research; do
+            if find "$d" -name 'test_*.py' -o -name '*_test.py' | grep -q .; then
+              python -m pip install --quiet pytest==9.2.0
+              (cd "$d" && python -m pytest -q)
+            else
+              echo "$d: no tests yet, pytest skipped"
+            fi
+          done
+
+  images:
+    name: image (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [core, frontend, ops]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker build (no push)
+        run: docker build --pull -t "lob-m-e/$SERVICE:ci" "$SERVICE"
+        env:
+          SERVICE: ${{ matrix.service }}
+
+  property-long:
+    # PLACEHOLDER, disabled until T07 (invariant checker and property tests).
+    # T07 replaces the step below with the long seeded property run (100k
+    # commands) and logs the seed, so any failure can be replayed.
+    if: false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "long property run lands with T07"
+
+  bench-smoke:
+    # PLACEHOLDER, disabled until T18 (benchmark harness and workload generator).
+    # T18 replaces the step below with a short seeded run that fails only on a
+    # harness error. No latency numbers are claimed from shared CI runners.
+    if: false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "benchmark smoke lands with T18"
