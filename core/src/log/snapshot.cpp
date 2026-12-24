@@ -193,10 +193,13 @@ void State::apply(const eventlog::Record& rec) {
   sequence = h.sequence;
 }
 
-void write(const std::filesystem::path& file, const State& s, std::uint64_t config_version) {
-  if (!s.between_commands())
-    throw std::logic_error("snapshot at record " + std::to_string(s.record) +
-                           " is inside a command");
+void write(const std::filesystem::path& file, const State& s, const eventlog::Writer& log,
+           std::uint64_t config_version) {
+  const std::string at = "snapshot at record " + std::to_string(s.record);
+  if (!s.between_commands()) throw std::logic_error(at + " is inside a command");
+  if (s.record > log.committed())
+    throw std::logic_error(at + " is past the log's committed record " +
+                           std::to_string(log.committed()));
   const Bytes b = encode(s, config_version);
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
   std::filesystem::create_directories(dir);
