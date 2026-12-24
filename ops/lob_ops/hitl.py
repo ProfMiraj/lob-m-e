@@ -17,6 +17,7 @@ import copy
 import hashlib
 import itertools
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -25,6 +26,7 @@ from lob_ops import retrieval, tools
 # Actions a proposal may carry, with their argument names. None = incident note, nothing to execute.
 ACTIONS = {"cancel_order": ("order_id", "account")}
 MACHINE_ACTORS = frozenset({"llm", "drafter", "system", "mcp-client", "unknown"})
+APPROVAL_TTL = 15 * 60  # seconds an approval stays good for; past it, the proposal is drafted again
 
 
 class Gateway(Protocol):
@@ -66,19 +68,30 @@ class Proposal:
     result: dict | None = None
     editors: list = field(default_factory=list)  # humans who changed the action; they cannot approve it
 
+    def digest(self) -> str:
+        """What an approver passes to decide: binds the decision to the action they read."""
+        return _digest(self.action)
+
 
 def _digest(action: dict | None) -> str:
     return hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def _check_action(action: dict | None) -> None:
+def _who(actor: Any) -> str:
+    """Actor names compare without case or outer spaces ("LLM " is "llm"); a non-name is a machine."""
+    return actor.strip().casefold() if isinstance(actor, str) and actor.strip() else "unknown"
+
+
+def _check_action(action: Any) -> None:
     if action is None:
         return
-    name = action.get("name")
-    if name not in ACTIONS:
+    if not isinstance(action, dict) or set(action) != {"name", "args"}:
+        raise HitlError("an action is an object with exactly name and args")
+    name, args = action["name"], action["args"]
+    if not isinstance(name, str) or name not in ACTIONS:
         raise HitlError(f"action {name!r} is not allowlisted")
-    args = action.get("args") or {}
-    if set(args) != set(ACTIONS[name]) or not all(isinstance(v, int) and not isinstance(v, bool) for v in args.values()):
+    if (not isinstance(args, dict) or set(args) != set(ACTIONS[name])
+            or not all(isinstance(v, int) and not isinstance(v, bool) for v in args.values())):
         raise HitlError(f"{name} needs integer args {ACTIONS[name]}")
 
 
@@ -88,28 +101,46 @@ class Queue:
         self.backend, self.gateway = backend, gateway
         self.index, self.drafter = index, drafter or TemplateDrafter()
         self.proposals: dict[str, Proposal] = {}
-        # Approval binds to the action as approved: pid -> (approver, frozen action, digest). Single use.
-        self._approved: dict[str, tuple[str, dict | None, str]] = {}
+        # Approval binds to the action as approved: pid -> (frozen action, digest, approved at). Single use.
+        self._approved: dict[str, tuple[dict | None, str, float]] = {}
         self._ids = itertools.count(1)
 
-    def _audit(self, event: str, actor: str, p: Proposal | None, pid: str | None = None, **extra: Any) -> None:
+    def _audit(self, event: str, actor: str, p: Proposal | None, pid: Any = None, **extra: Any) -> None:
         tools._audit({"kind": "hitl", "event": event, "actor": actor, "proposal": p.id if p else pid,
                       "action": p.action if p else None, "approver": p.approver if p else None,
                       "state": p.state if p else None, **extra})
 
+    def _commit(self, event: str, actor: str, p: Proposal, changes: dict, **extra: Any) -> None:
+        """Audit first, then keep the change: if the audit line cannot be written, nothing changed."""
+        old = {k: getattr(p, k) for k in changes}
+        for k, v in changes.items():
+            setattr(p, k, v)
+        try:
+            self._audit(event, actor, p, outcome="ok", **extra)
+        except BaseException:
+            for k, v in old.items():
+                setattr(p, k, v)
+            raise
+
     def _get(self, pid: str, actor: str, event: str) -> Proposal:
-        if pid not in self.proposals:
+        if not isinstance(pid, str) or pid not in self.proposals:
             self._audit(event, actor, None, pid, outcome="denied", error="unknown proposal")
-            raise HitlError(f"unknown proposal {pid}")
+            raise HitlError("unknown proposal")
         return self.proposals[pid]
 
-    def _deny(self, event: str, actor: str, p: Proposal, why: str) -> None:
-        self._audit(event, actor, p, outcome="denied", error=why)
+    def _deny(self, event: str, actor: str, p: Proposal, why: str, **extra: Any) -> None:
+        self._audit(event, actor, p, outcome="denied", error=why, **extra)
         raise HitlError(why)
 
     def draft(self, trigger: dict, proposer: str = "drafter") -> Proposal:
         """trigger: title, summary, optional query (docs), order_id (events), action."""
-        _check_action(trigger.get("action"))
+        proposer = _who(proposer)
+        action = copy.deepcopy(trigger.get("action"))  # checked here; the drafter never holds it
+        try:
+            _check_action(action)
+        except HitlError as e:
+            self._audit("drafted", proposer, None, outcome="denied", error=str(e), action=action)
+            raise
         evidence: dict = {"citations": [], "low_confidence": True, "events": []}
         if self.index and trigger.get("query"):
             res = self.index.search(trigger["query"])
@@ -117,23 +148,30 @@ class Queue:
         if trigger.get("order_id") is not None:
             evidence["events"] = tools.call(self.backend, "search_events",
                                             {"order_id": trigger["order_id"]}, actor=proposer)
-        title, summary = self.drafter.write(trigger, evidence)
-        p = Proposal(f"P{next(self._ids)}", proposer, title, summary, copy.deepcopy(trigger.get("action")), evidence)
+        title, summary = self.drafter.write(copy.deepcopy(trigger), copy.deepcopy(evidence))
+        p = Proposal(f"P{next(self._ids)}", proposer, title, summary, action, evidence)
+        self._audit("drafted", proposer, p, outcome="ok", citations=evidence["citations"], digest=_digest(action))
         self.proposals[p.id] = p
-        self._audit("drafted", proposer, p, outcome="ok", citations=evidence["citations"])
         return p
 
     def edit(self, pid: str, actor: str, action: dict | None) -> Proposal:
+        actor = _who(actor)
         p = self._get(pid, actor, "edited")
+        if actor in MACHINE_ACTORS:
+            self._deny("edited", actor, p, "an edit needs a human")
         if p.state != "drafted":
             self._deny("edited", actor, p, f"cannot edit a {p.state} proposal")
-        _check_action(action)
-        p.action = copy.deepcopy(action)
-        p.editors.append(actor)
-        self._audit("edited", actor, p, outcome="ok", digest=_digest(p.action))
+        action = copy.deepcopy(action)
+        try:
+            _check_action(action)
+        except HitlError as e:
+            self._deny("edited", actor, p, str(e), attempted=action)
+        self._commit("edited", actor, p, {"action": action, "editors": p.editors + [actor]}, digest=_digest(action))
         return p
 
-    def decide(self, pid: str, approver: str, approve: bool) -> Proposal:
+    def decide(self, pid: str, approver: str, approve: bool, digest: str) -> Proposal:
+        """digest: Proposal.digest() as the approver read it; a proposal changed since then is refused."""
+        approver = _who(approver)
         event = "approved" if approve else "rejected"
         p = self._get(pid, approver, event)
         if p.state != "drafted":
@@ -142,27 +180,43 @@ class Queue:
             self._deny(event, approver, p, "a decision needs a human")
         if approve and (approver == p.proposer or approver in p.editors):
             self._deny(event, approver, p, "approval needs a human who neither proposed nor edited it")
-        p.state, p.approver = event, approver
+        if digest != p.digest():
+            self._deny(event, approver, p, "the proposal changed since it was read; read it again", seen=digest)
+        self._commit(event, approver, p, {"state": event, "approver": approver}, digest=digest)
         if approve:
-            self._approved[p.id] = (approver, copy.deepcopy(p.action), _digest(p.action))
-        self._audit(event, approver, p, outcome="ok", digest=_digest(p.action))
+            self._approved[p.id] = (copy.deepcopy(p.action), digest, time.monotonic())
         return p
 
     def execute(self, pid: str, actor: str) -> dict:
+        actor = _who(actor)
         p = self._get(pid, actor, "executed")
-        if p.state != "approved" or p.id not in self._approved:
+        held = self._approved.get(p.id)
+        if p.state != "approved" or held is None:
             self._deny("executed", actor, p, f"only an approved proposal executes; this one is {p.state}")
-        approver, action, digest = self._approved.pop(p.id)  # single use: no replay
-        if _digest(p.action) != digest:
-            self._deny("executed", actor, p, "the action changed after approval; it needs a new review")
+        action, digest, at = held
+        why = None
+        if p.digest() != digest:
+            why = "the action changed after approval; it needs a new review"
+        elif time.monotonic() - at > APPROVAL_TTL:
+            why = "the approval expired; draft it again"
+        else:
+            try:
+                _check_action(action)  # again at the point of use
+            except HitlError as e:
+                why = str(e)
+        if why:
+            del self._approved[p.id]
+            self._deny("executed", actor, p, why)
+        self._audit("executing", actor, p, outcome="ok", digest=digest)  # before submit: no line, no command
+        del self._approved[p.id]  # single use: no replay
         if action is None:
-            p.result = {"status": "noted"}
+            result = {"status": "noted"}
         else:
             cmd = {"type": action["name"], **action["args"]}  # the approved action, exactly as a client sends it
             try:
-                p.result = self.gateway.submit(cmd)
+                result = self.gateway.submit(cmd)
             except Exception as e:
-                p.result = {"status": "error", "error": f"{type(e).__name__}: {e}"}
-        p.state = "executed"
-        self._audit("executed", actor, p, outcome="ok", result=p.result)
-        return p.result
+                result = {"status": "error", "error": f"{type(e).__name__}: {e}"}
+        p.state, p.result = "executed", result
+        self._audit("executed", actor, p, outcome="ok", result=result)
+        return result
