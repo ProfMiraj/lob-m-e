@@ -1,11 +1,5 @@
 # Book A against Book B, 2026-12-24 (T21)
 
-> **Preliminary.** The measured Book B is commit `df1e21f` of
-> [PR #63](https://github.com/ProfMiraj/lob-m-e/pull/63), and that PR is still in review. The numbers
-> stand only if the review does not change `core/include/lob/array_book.hpp`. The measured file has the
-> git blob id `f1c2fb06aa29d1515e220357a68941274db928ab`. To check another commit, run
-> `git rev-parse <commit>:core/include/lob/array_book.hpp` and compare the id.
-
 Book B, the array book, needs less time per command than Book A, the sorted-map book, **in the core
 path only**. The core time goes from 175.2 to 156.0 ns in `balanced` (-10.9%), from 166.7 to 147.7 ns in
 `aggressive` (-11.4%) and from 150.8 to 120.7 ns in `cancel-heavy` (-19.9%). **End to end, through the
@@ -67,6 +61,8 @@ If one point fails, the words are "no difference shown". That does not mean that
   were not read and are not used.
 - **Programs**: `lob_bench` holds Book A and `lob_bench_b` holds Book B. Both come from one build of
   commit `ac105756e9b6f5f32580cd30756de9a21885d7f5`. The compiler fixes the book.
+- **Engine**: the end-to-end path ran the engine of that commit, from before crash recovery (T12)
+  changed the engine's state. This report did not measure the engine after that change.
 - **Same work**: for each mix, the stream hash and all counts are the same in all 8 runs.
 - **Hardware and OS**: Apple M2, 8 cores, Darwin 24.5.0 arm64.
 - **Compiler**: AppleClang 17.0.0.17000013, `Release`, flags `-O3 -DNDEBUG`, invariant checker off.
