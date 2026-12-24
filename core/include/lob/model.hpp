@@ -104,10 +104,12 @@ struct EventHeader {
   std::uint16_t schema_version{kEventSchemaVersion};
   Sequence sequence;
   TimestampNs ingress_ns;
+  bool operator==(const EventHeader&) const = default;
 };
 struct OrderAccepted {
   EventHeader header;
   Order order;
+  bool operator==(const OrderAccepted&) const = default;
 };
 struct OrderRejected {
   EventHeader header;
@@ -115,6 +117,7 @@ struct OrderRejected {
   ClientOrderId client_id;
   AccountId account;
   RejectReason reason;
+  bool operator==(const OrderRejected&) const = default;
 };
 struct Trade {
   EventHeader header;
@@ -125,11 +128,13 @@ struct Trade {
   Quantity quantity;
   Quantity aggressor_remaining;
   Quantity resting_remaining;
+  bool operator==(const Trade&) const = default;
 };
 struct OrderCancelled {
   EventHeader header;
   OrderId order_id;
   Quantity remaining;  // taken off the book
+  bool operator==(const OrderCancelled&) const = default;
 };
 struct OrderAmended {
   EventHeader header;
@@ -137,11 +142,13 @@ struct OrderAmended {
   PriceTicks price;
   Quantity quantity;
   Quantity remaining;
+  bool operator==(const OrderAmended&) const = default;
 };
 struct OrderExpired {
   EventHeader header;
   OrderId order_id;
   Quantity remaining;  // taken off the book
+  bool operator==(const OrderExpired&) const = default;
 };
 using Event =
     std::variant<OrderAccepted, OrderRejected, Trade, OrderCancelled, OrderAmended, OrderExpired>;

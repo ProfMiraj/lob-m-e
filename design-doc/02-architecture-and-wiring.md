@@ -97,6 +97,21 @@ Acknowledgement policy options to lock at implementation:
 - Group commit: batch flush, ack after batch durable, documented latency/throughput trade-off.
 - Ack before flush: fastest, possible acknowledged loss on crash, not acceptable for production-ready claim unless explicitly labelled demo mode.
 
+### 6.1 Event log as built (T09)
+
+Code `core/src/log/event_log.{hpp,cpp}` (namespace `lob::eventlog`); tests `core/tests/test_event_log.cpp`.
+
+- **What is logged:** every `lob::Event` the matching thread emits (accepts, core rejects, trades, cancels, amends, expiries), in emission order. Commands are not logged as such: an `OrderAccepted` carries the whole `Order`, so its `NewOrder` can be rebuilt. Gateway rejects never reach the core and are not logged (recommended; pending the decider).
+- **Files:** one log file per instrument book. The directory is `eventlog::default_dir()`: `$LOB_LOG_DIR` (compose sets `/data/event-log`), else `./event-log`.
+- **Frame:** `u32 payload length | u32 CRC-32 of the payload | payload`. The CRC is CRC-32/IEEE, the one zlib computes. Payload: `u16 format version | u8 event type (index in lob::Event) | u64 record number | 16-byte symbol, NUL-padded | the event struct's bytes`. The event bytes start with `EventHeader` (schema version, gateway sequence, ingress time).
+- **Byte layout:** little-endian host order; the build refuses a big-endian target. Event structs are written as the compiler lays them out, padding included. A log is read by a build with the same struct layout; reading it on another platform is not tested. Compare records by value (`operator==`), never by file bytes.
+- **Versions:** `eventlog::kFormatVersion` (now 1) changes when the frame, the payload prefix or the order of `lob::Event` alternatives changes. `lob::kEventSchemaVersion` changes when an event's fields change. The reader refuses any other version as `Corrupt`; there is no migration yet.
+- **Identity and gap-free:** each record has a record number: 1 for the first, +1 per event, continued when a log is reopened. That number is the dense, unique identity; gap-free means no record number is missing. The gateway sequence in `EventHeader` is shared by every event of one command and never goes down. It may skip numbers that the gateway used for its own rejects. The writer refuses an event whose sequence is below the previous one.
+- **Reader:** `eventlog::scan(file, on_record)` reads from the start, hands over each valid record in order, and stops at the first bad one. It returns `Clean`, `Truncated` (the file ends inside a frame), `Corrupt` (bad length, CRC, type or version) or `OutOfOrder` (record number not previous + 1), with the count of valid records and the byte where the valid prefix ends.
+- **Writer:** the matching thread is the only writer. The file is opened with `O_APPEND`; the writer never truncates or rewrites it. Opening an existing log scans it first; a log that is not `Clean` is refused. Recovery (T12) decides whether to cut it back to the valid prefix.
+- **Acknowledgement policy: group commit.** `append(events)` takes one command's events, buffers them in memory and returns the number of its last record. `commit()` writes the buffer, calls `fsync`, and returns `committed()`. The matching thread (T15) appends each command of a batch, commits once, then releases the execution reports of every command whose last record number is at most `committed()`. A batch of one command is "ack after log flush". Nothing is acknowledged before it is durable. A crash loses only commands that were never committed, so never acknowledged. The writer's destructor does not commit. A failed write or fsync makes every later call throw: a retried fsync can report success for data the kernel already dropped, so the shard stops and recovers from the log. Ack before flush is not built. No latency or throughput figure is claimed; batch size is T15's choice, measured in T18.
+- **Durability scope:** on Linux (the deploy target) `fsync` flushes the file and, when the file is new, its directory entry. On macOS `fsync` does not flush the drive cache, so local runs make no durability claim.
+
 ## 7. API and frontend wiring
 
 HTTP API (edge, not hot path):
@@ -198,7 +213,7 @@ Cut first if time squeezes: frontend polish, strategy complexity, post-trade LLM
 
 ## 14. Open implementation spikes (not design locks)
 
-- Event log format/flush/group-commit exact policy.
+- ~~Event log format/flush/group-commit exact policy.~~ Locked by T09: section 6.1.
 - Binary vs text command protocol for simulator/gateway.
 - Array book band size/rebasing thresholds from measured workloads.
 - Retrieval store choice within £0/resource budget.

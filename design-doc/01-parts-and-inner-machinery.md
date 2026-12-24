@@ -74,11 +74,11 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 - Bounded: full means backpressure/reject, never unbounded queue or silent drop.
 
 ### 4.4 Event log, snapshot, replay
-- Append-only log: every accepted command and resulting event, strictly increasing sequence, CRC/framing, flush policy documented.
+- Append-only log: every event the core emits (a command is rebuilt from its `OrderAccepted`), a dense record number, never-decreasing sequence, CRC/framing, flush policy documented (design-doc/02 6.1, T09).
 - Snapshot: book/position/risk state at sequence N.
 - Recovery: load snapshot, replay events after N; or full replay from genesis.
 - Determinism proof: replay hash equals live hash for same log.
-- Group commit option: commands queued together share one flush; acknowledgement semantics documented explicitly.
+- Group commit: commands queued together share one flush; a command is acknowledged only after the flush that covers it (design-doc/02 6.1).
 
 ### 4.5 Market data / reporting
 - Depth snapshot + incremental diffs, sequence numbers, gap detection and resnapshot.

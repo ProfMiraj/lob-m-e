@@ -1,0 +1,77 @@
+#pragma once
+// Event log (T09, design-doc/02 6): append-only, CRC-framed, one file per instrument. The
+// matching thread is its only writer. Format, ack policy and recovery: design-doc/02 6.1.
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <span>
+#include <string_view>
+#include <vector>
+#include "lob/model.hpp"
+namespace lob::eventlog {
+// Bump when the frame or record layout changes; every record carries it.
+inline constexpr std::uint16_t kFormatVersion = 1;
+using Symbol = std::array<char, 16>;  // NUL-padded
+
+struct Record {
+  std::uint64_t number;  // 1, 2, 3...: the log's own dense identity, one per event
+  Symbol symbol;         // the instrument whose book wrote the event
+  Event event;           // its header carries the command's gateway sequence
+};
+
+enum class Status {
+  Clean,      // the file ends on a frame boundary
+  Truncated,  // the file ends inside a frame (a torn write)
+  Corrupt,    // bad length, CRC, type, format or schema version
+  OutOfOrder  // record number not previous + 1: a record missing, repeated or moved
+};
+struct Scan {
+  Status status;
+  std::uint64_t records;      // valid records before the first bad one
+  std::uint64_t valid_bytes;  // where the valid prefix ends
+  Sequence last_sequence;     // of the last valid record, 0 if none
+};
+// Reads the file from the start, calls on_record for each valid record in order, and stops at
+// the first bad one. Throws std::runtime_error if the file cannot be opened.
+Scan scan(const std::filesystem::path& file,
+          const std::function<void(const Record&)>& on_record = {});
+
+// CRC-32/IEEE (the zlib one) over the payload of each frame.
+std::uint32_t crc32(const void* data, std::size_t size);
+
+// $LOB_LOG_DIR, or ./event-log when it is not set.
+std::filesystem::path default_dir();
+
+// Group commit: append buffers a command's events, commit writes and fsyncs everything buffered.
+// A command may be acknowledged only once committed() reaches the number append returned for it.
+class Writer {
+ public:
+  // Opens or creates file for append. Throws std::invalid_argument for an empty symbol or one
+  // over 16 bytes, std::runtime_error if the file does not scan Clean (recovery decides, T12),
+  // std::system_error if it cannot be opened.
+  Writer(const std::filesystem::path& file, std::string_view symbol);
+  // No commit here: what was not committed is lost, as in a crash, and was never acknowledged.
+  ~Writer();
+  Writer(const Writer&) = delete;
+  Writer& operator=(const Writer&) = delete;
+
+  // Buffers one command's events in order; returns the number of the last record appended.
+  // Throws std::invalid_argument, buffering none of them, if a sequence is below the last one.
+  std::uint64_t append(std::span<const Event> events);
+  // Writes and fsyncs the buffer; returns committed(). Throws std::system_error; after that
+  // append and commit throw std::logic_error, as the file tail is unknown: recover (T12).
+  std::uint64_t commit();
+  std::uint64_t committed() const { return committed_; }
+
+ private:
+  int fd_{-1};
+  bool failed_{false};
+  Symbol symbol_{};
+  std::uint64_t committed_{0};
+  std::uint64_t last_{0};  // number of the last record appended
+  Sequence last_sequence_{0};
+  std::vector<unsigned char> buffer_;
+};
+}  // namespace lob::eventlog
