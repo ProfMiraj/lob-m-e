@@ -81,7 +81,7 @@ def test_every_call_audited(audit):
         tools.call(be, "get_book", {"symbol": "VOD", "depth": 0}, actor="tester")  # invalid arg
     recs = audit()
     assert [r["tool"] for r in recs] == list(ARGS) + ["cancel_order", "get_book"]
-    assert [r["outcome"] for r in recs][-2:] == ["denied", "error"]
+    assert [r["outcome"] for r in recs][-2:] == ["denied", "invalid"]
     assert all(r["actor"] == "tester" and "ts" in r for r in recs)
 
 
@@ -114,3 +114,37 @@ def test_every_core_reject_reason_explained():
     body = re.search(r"enum class RejectReason[^{]*\{(.*?)\};", hdr.read_text(), re.S).group(1)
     names = re.findall(r"^\s*([A-Z]\w*)", body, re.M)
     assert names and set(names) <= set(tools.REJECT_EXPLANATIONS)
+
+
+def test_malformed_calls_each_write_one_denied_or_invalid_line(audit):
+    be = FakeBackend()
+    for name, args in [(["get_book"], {}), ({"a": 1}, {}), ("get_book", ["VOD"]), ("get_book", {"sym": "VOD"})]:
+        with pytest.raises(tools.ToolError):
+            tools.call(be, name, args, actor="tester")
+    assert [r["outcome"] for r in audit()] == ["denied", "denied", "invalid", "invalid"]
+
+
+def test_mcp_malformed_requests_audited_and_server_survives(audit):
+    lines = ['{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": ["get_book"]}}',
+             '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["get_book"]}',
+             "5",
+             '{"jsonrpc": "2.0", "id": 3, "method": "ping"}']
+    out = io.StringIO()
+    mcp_server.serve(FakeBackend(), io.StringIO("\n".join(lines)), out)
+    replies = [json.loads(l) for l in out.getvalue().splitlines()]
+    assert [r["result"]["isError"] for r in replies[:2]] == [True, True]
+    assert replies[2]["error"]["code"] == -32600 and replies[3] == {"jsonrpc": "2.0", "id": 3, "result": {}}
+    assert [r["outcome"] for r in audit()] == ["denied", "denied"]
+
+
+def test_oversized_args_audit_line_is_capped(audit):
+    with pytest.raises(tools.ToolError):
+        tools.call(FakeBackend(), "get_book", {"symbol": "X" * 5_000_000}, actor="tester")
+    rec = audit()[-1]
+    assert rec["outcome"] == "invalid" and rec["args"]["truncated_bytes"] > 5_000_000
+    assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+
+
+def test_http_backend_refuses_non_http_scheme():
+    with pytest.raises(ValueError):
+        tools.HttpBackend("file:///etc/passwd")
