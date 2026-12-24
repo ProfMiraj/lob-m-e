@@ -57,6 +57,8 @@ struct Venue {
     const OrderId id = c.sequence;
     const bool buy = c.side == kBuy;
     CHECK(std::holds_alternative<OrderAccepted>(out.front()));
+    // Ties the checker's conservation (traded + cancelled + resting) to the command's quantity.
+    CHECK(std::get<OrderAccepted>(out.front()).order.quantity == c.quantity);
     const Trade* last = nullptr;
     Quantity filled = 0;
     for (const Event& e : out) {
