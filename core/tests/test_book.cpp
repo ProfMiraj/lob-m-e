@@ -1,12 +1,12 @@
-// T03 acceptance: Book A best bid/ask and depth, FIFO order, order index.
+// T03 acceptance: best bid/ask and depth, FIFO order, order index. T20: run on Book A and Book B.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
 #include <random>
 #include <vector>
+#include "books.hpp"
 #include "check.hpp"
-#include "lob/book.hpp"
 using namespace lob;
 namespace {
 Order resting(OrderId id, Side side, PriceTicks price, Quantity qty) {
@@ -23,7 +23,8 @@ std::vector<OrderId> ids(const std::vector<Order>& os) {
 }
 
 // Clause 3: every order the book holds is in the index with the same contents, and nothing else is.
-void check_index(const MapBook& b) {
+template <class B>
+void check_index(const B& b) {
   std::size_t n = 0;
   for (Side s : {Side::Buy, Side::Sell}) {
     for (const Order& o : b.orders(s)) {
@@ -36,8 +37,9 @@ void check_index(const MapBook& b) {
 }
 
 // Clause 1, a hand case: best bid/ask and depth of a small known book.
+template <class B>
 void best_and_depth_known_book() {
-  MapBook b;
+  B b = test::make_book<B>();
   CHECK(!b.best(Side::Buy) && !b.best(Side::Sell) && b.depth(Side::Buy, 5).empty());
   CHECK(b.add(resting(1, Side::Buy, 100, 5)));
   CHECK(b.add(resting(2, Side::Buy, 101, 3)));
@@ -78,8 +80,9 @@ void best_and_depth_known_book() {
 }
 
 // Clause 2: FIFO within a level, across adds and a removal from the middle.
+template <class B>
 void fifo_preserved() {
-  MapBook b;
+  B b = test::make_book<B>();
   for (OrderId id : {10, 11, 12, 13}) CHECK(b.add(resting(id, Side::Sell, 200, 1)));
   CHECK(b.add(resting(20, Side::Sell, 199, 1)));  // a better level is listed first
   CHECK(b.remove(11));
@@ -109,11 +112,13 @@ std::vector<LevelView> expected_depth(const std::vector<Order>& by_priority) {
   }
   return out;
 }
+template <class B>
 void seeded_streams() {
   for (std::uint64_t seed : {1u, 2u, 3u}) {
-    std::fprintf(stderr, "seed %llu\n", static_cast<unsigned long long>(seed));
+    std::fprintf(stderr, "%s seed %llu\n", test::book_name<B>(),
+                 static_cast<unsigned long long>(seed));
     std::mt19937_64 rng(seed);  // raw draws with %: std distributions differ between libraries
-    MapBook b;
+    B b = test::make_book<B>();
     std::vector<Order> ref;
     OrderId next = 1;
     for (int op = 0; op < 2000; ++op) {
@@ -148,11 +153,16 @@ void seeded_streams() {
     }
   }
 }
+template <class B>
+void all_cases() {
+  best_and_depth_known_book<B>();
+  fifo_preserved<B>();
+  seeded_streams<B>();
+}
 }  // namespace
 
 int main() {
-  best_and_depth_known_book();
-  fifo_preserved();
-  seeded_streams();
+  all_cases<MapBook>();
+  all_cases<ArrayBook>();
   return 0;
 }

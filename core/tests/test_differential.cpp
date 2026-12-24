@@ -2,6 +2,8 @@
 // core (lob::submit over Book A) and into the reference matcher (reference.hpp, written from the
 // design doc). After every command both must give the same events, every field, and the same
 // resting orders on each side, in priority order. Trades are events, so they are compared too.
+// T20: a second core, lob::submit over Book B (its band the instrument's), gets the same commands
+// and is compared with the reference the same way, so A and B agree with each other too.
 // Usage: test_differential [commands [seed...]]. The ctest run is the default: 3000 commands for
 // each of seeds 101 to 105; CI's property-long job runs 100000 per seed. A divergence prints its
 // seed, command, first difference and replay command at once, then the stream shrunk by delta
@@ -17,6 +19,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
+#include "books.hpp"
 #include "check.hpp"
 #include "lob/risk.hpp"
 #include "reference.hpp"
@@ -113,35 +116,55 @@ std::string describe(const Command& c, OrderId id) {
 }
 
 // The first item where the two lists differ, "" if none. The values decide, not their text: a
-// field that describe() misses still counts.
+// field that describe() misses still counts. `book`: which core's list `core` is.
 template <class T>
-std::string diff(const std::string& what, const std::vector<T>& core, const std::vector<T>& ref) {
+std::string diff(const char* book, const std::string& what, const std::vector<T>& core,
+                 const std::vector<T>& ref) {
   for (std::size_t i = 0; i < std::max(core.size(), ref.size()); ++i) {
     if (i < core.size() && i < ref.size() && core[i] == ref[i]) continue;
     const std::string a = i < core.size() ? describe(core[i]) : "(none)";
     const std::string b = i < ref.size() ? describe(ref[i]) : "(none)";
-    return what + " " + to_string(i) + "\n    core:      " + a + "\n    reference: " + b +
+    return book + (" " + what) + " " + to_string(i) + "\n    core:      " + a +
+           "\n    reference: " + b +
            (a == b ? "\n    (they differ in a field that describe() does not print)" : "");
   }
   return "";
 }
 
-// The core and the reference, fed the same commands.
+// One core: lob::submit over book B with its own risk state.
+template <class B>
+struct Core {
+  B book = test::make_book<B>(kIns.band);
+  RiskState risk;
+  std::vector<Event> out;  // the events of the last command
+  // Applies c; returns the first difference from the reference's events and book, "" if none.
+  std::string step(const Command& c, OrderId last_id, const std::vector<Event>& ref_out,
+                   const test::Reference& ref) {
+    out.clear();
+    std::visit([&](const auto& x) { submit(book, risk, kIns, x, last_id, out); }, c);
+    std::string d = diff(test::book_name<B>(), "event", out, ref_out);
+    for (const Side s : {Side::Buy, Side::Sell})
+      if (d.empty())
+        d = diff(test::book_name<B>(), std::string("book ") + name(s) + " order", book.orders(s),
+                 ref.orders(s));
+    return d;
+  }
+};
+
+// The two cores and the reference, fed the same commands.
 struct Engines {
   explicit Engines(bool bug) : ref(kIns, bug) {}
-  MapBook book;
-  RiskState risk;
+  Core<MapBook> a;
+  Core<ArrayBook> b;
   OrderId last_id = 0;
   test::Reference ref;
-  std::vector<Event> out;  // the core's events for the last command
-  // Applies c to both; returns their first difference, "" if they agree.
+  // Applies c to all three; returns the first difference of a core from the reference, "" if
+  // both agree with it.
   std::string step(const Command& c) {
-    out.clear();
     last_id += std::holds_alternative<NewOrder>(c);  // a NewOrder gets the next id
-    std::visit([&](const auto& x) { submit(book, risk, kIns, x, last_id, out); }, c);
-    std::string d = diff("event", out, ref.apply(c));
-    for (const Side s : {Side::Buy, Side::Sell})
-      if (d.empty()) d = diff(std::string("book ") + name(s) + " order", book.orders(s), ref.orders(s));
+    const std::vector<Event> ref_out = ref.apply(c);
+    std::string d = a.step(c, last_id, ref_out, ref);
+    if (d.empty()) d = b.step(c, last_id, ref_out, ref);
     return d;
   }
 };
@@ -172,12 +195,12 @@ Run run(std::uint64_t seed, std::uint64_t commands, bool bug) {
   Engines e(bug);
   Run r;
   for (Sequence seq = 1; seq <= commands; ++seq) {
-    r.cmds.push_back(stream.next(seq, e.book));
+    r.cmds.push_back(stream.next(seq, e.a.book));
     if (std::string d = e.step(r.cmds.back()); !d.empty()) {
       r.divergence = Divergence{r.cmds.size() - 1, d};
       return r;
     }
-    for (const Event& ev : e.out) {
+    for (const Event& ev : e.a.out) {
       ++r.st.events;
       r.st.trades += std::holds_alternative<Trade>(ev);
       if (const auto* x = std::get_if<OrderRejected>(&ev)) {
@@ -188,7 +211,8 @@ Run run(std::uint64_t seed, std::uint64_t commands, bool bug) {
         r.st.stp += x->reason == RejectReason::SelfTradePrevention;
     }
   }
-  r.st.resting = e.book.size();
+  r.st.resting = e.a.book.size();
+  CHECK(e.b.book.size() == r.st.resting);
   return r;
 }
 
@@ -276,7 +300,8 @@ int main(int argc, char** argv) {
     }
     std::printf("seed %" PRIu64 ": %" PRIu64 " commands, %" PRIu64 " events, %" PRIu64
                 " trades, %" PRIu64 " STP cancels, %" PRIu64 " rejects (%" PRIu64
-                " RiskLimit), %zu resting: core and reference agree after every command\n",
+                " RiskLimit), %zu resting: core on Book A, core on Book B and reference agree "
+                "after every command\n",
                 seed, commands, r.st.events, r.st.trades, r.st.stp, r.st.rejects, r.st.risk_limit,
                 r.st.resting);
   }

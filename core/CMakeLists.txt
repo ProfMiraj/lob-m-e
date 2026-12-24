@@ -83,6 +83,8 @@ foreach(src ${LOB_TEST_SOURCES})
   add_test(NAME ${name} COMMAND ${exe})
   list(APPEND LOB_TEST_TARGETS ${exe})
 endforeach()
+# Fails test_array_book if an emptied side of Book B scans the band (emptied_side_is_not_scanned).
+set_tests_properties(array_book PROPERTIES TIMEOUT 60)
 target_link_libraries(test_event_log PRIVATE lob_log)
 target_link_libraries(test_snapshot PRIVATE lob_log)
 # T11 clause 2 runs the CLI; its report stays in the build directory as the artefact.
