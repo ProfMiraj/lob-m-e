@@ -6,6 +6,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
+# Sanitizers for every target, passed to -fsanitize= (e.g. address,undefined or thread).
+set(LOB_SANITIZE "" CACHE STRING "Sanitizer list for -fsanitize=; empty means none")
+if(LOB_SANITIZE)
+  # no-recover: a UBSan finding must fail the test, not only print.
+  add_compile_options(-fsanitize=${LOB_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=${LOB_SANITIZE})
+endif()
 add_library(lob_headers INTERFACE)
 target_include_directories(lob_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(lob_headers INTERFACE cxx_std_20)
