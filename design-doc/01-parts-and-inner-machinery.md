@@ -75,7 +75,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 
 ### 4.4 Event log, snapshot, replay
 - Append-only log: every event the core emits (a command is rebuilt from its `OrderAccepted`), a dense record number, gap-free sequence, CRC/framing, flush policy documented (design-doc/02 6.1, T09).
-- Snapshot: book/position/risk state at sequence N.
+- Snapshot: book/position/risk state at log record N (and its sequence), validated before use (design-doc/02 6.2, T10).
 - Recovery: load snapshot, replay events after N; or full replay from genesis.
 - Determinism proof: replay hash equals live hash for same log.
 - Group commit: commands queued together share one flush; a command is acknowledged only after the flush that covers it (design-doc/02 6.1).
