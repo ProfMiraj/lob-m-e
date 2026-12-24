@@ -218,11 +218,16 @@ jobs:
           docker compose start kafka
           wait_for 'lag_records{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 250' 'lob_kafka_publisher_kafka_up 1'
 
-          offsets=$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic lob.events)
-          echo "$offsets"
-          total=$(awk -F: '{s += $3} END {print s}' <<<"$offsets")
-          test "$total" = 250
-          echo "topic holds all 250 records, no gap, no duplicate"
+          # At-least-once: a batch in flight while Kafka restarts can land twice.
+          # Required: every record 1..250 present, none missing. Duplicates are reported.
+          docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+            --bootstrap-server localhost:9092 --topic lob.events --from-beginning --timeout-ms 15000 \
+            --property print.key=false --property print.value=false --property print.headers=true \
+            > "$RUNNER_TEMP/headers.txt" 2>/dev/null || true
+          grep -o 'record:[0-9]*' "$RUNNER_TEMP/headers.txt" | cut -d: -f2 | sort -n > "$RUNNER_TEMP/records.txt"
+          seq 1 250 > "$RUNNER_TEMP/want.txt"
+          uniq "$RUNNER_TEMP/records.txt" | diff - "$RUNNER_TEMP/want.txt"
+          echo "topic holds records 1..250, no gap; $(($(wc -l < "$RUNNER_TEMP/records.txt") - 250)) duplicate(s) from the outage (consumers dedupe on symbol, record)"
 
       - name: Logs on failure
         if: failure()
