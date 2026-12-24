@@ -61,11 +61,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          # 22 LTS (resolves to >=22.12) keeps the vite 8 / vitest 5 upgrade open.
+          # Node 22 end of life: 2027-04-30.
+          node-version: "22"
       - run: npm ci --no-audit --no-fund
-      - run: npm run build
       # --if-present: passes with a note until a "test" script (vitest run) exists.
       - run: npm run --if-present test
+      - run: npm run build
 
   python:
     runs-on: ubuntu-24.04
