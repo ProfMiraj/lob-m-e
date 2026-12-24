@@ -181,6 +181,14 @@
    {
     "path": "design-doc/03-project-management.md",
     "heading": "T26 — Oracle Always Free deployment and backup/restore"
+   },
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "8. VM loss: recovery, step by step"
+   },
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "9. £0 guardrails"
    }
   ]
  },
@@ -255,6 +263,14 @@
    {
     "path": "design-doc/03-project-management.md",
     "heading": "T25 — Docker Compose + Caddy deployment"
+   },
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "9. £0 guardrails"
+   },
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "2. The VM"
    }
   ]
  },
@@ -316,6 +332,37 @@
    {
     "path": "design-doc/01-parts-and-inner-machinery.md",
     "heading": "4.4 Event log, snapshot, replay"
+   }
+  ]
+ },
+ {
+  "query": "SSH hardening disable password login",
+  "relevant": [
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "4. SSH hardening"
+   }
+  ]
+ },
+ {
+  "query": "where are off-box backups stored",
+  "relevant": [
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "Off-box target"
+   },
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "7. Backups"
+   }
+  ]
+ },
+ {
+  "query": "monthly restore drill on the live VM",
+  "relevant": [
+   {
+    "path": "deploy/ORACLE.md",
+    "heading": "Restore drill on the live VM (monthly)"
    }
   ]
  },
