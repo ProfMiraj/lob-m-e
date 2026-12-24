@@ -136,7 +136,7 @@ docker compose -f deploy/docker-compose.yml --profile kafka config  # optional d
 | `/replay` | Replay/backtest runs, hash comparison |
 | `/benchmarks` | Measured benchmark report with hardware/method |
 | `/ops` | LLM ops: incidents, retrieval, MCP results, HITL approvals |
-| `/design` | Architecture, decision log, failure modes |
+| `/design` | Design documents (rendered from design-doc/), decision log, failure modes |
 
 Frontend displays backend truth only: formatting ticks to decimals, stale
 indicators, sequence-gap resnapshot. No matching or P&L truth maths.

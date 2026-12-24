@@ -27,10 +27,16 @@ function inline(text: string): ReactNode[] {
 const FENCE = /^```/;
 const HEADING = /^(#{1,6}) (.*)$/;
 const ITEM = /^\s*(?:[-*]|\d+\.) (.*)$/;
+const indent = (l: string) => l.length - l.trimStart().length;
 const isRow = (l = '') => l.trim().startsWith('|');
 const isRule = (l = '') => /^\s*\|[\s:|-]+\|\s*$/.test(l);
 const startsBlock = (l: string, next?: string) =>
   FENCE.test(l) || HEADING.test(l) || ITEM.test(l) || (isRow(l) && isRule(next));
+
+const dedent = (ls: string[]) => {
+  const n = Math.min(...ls.map(indent));
+  return ls.map((l) => l.slice(n)).join('\n');
+};
 
 export function Markdown({ text }: { text: string }) {
   const lines = text.split('\n');
@@ -61,15 +67,29 @@ export function Markdown({ text }: { text: string }) {
       );
     } else if (ITEM.test(line)) {
       const ordered = /^\s*\d+\./.test(line);
-      const items: string[] = [];
+      const base = indent(line);
+      // Deeper-indented items, and the lines that follow them, nest under the item above.
+      const items: { text: string; sub: string[] }[] = [];
       for (; i < lines.length && lines[i].trim(); i++) {
-        const it = lines[i].match(ITEM);
-        if (it) items.push(it[1]);
-        else if (startsBlock(lines[i], lines[i + 1])) break;
-        else items[items.length - 1] += ' ' + lines[i].trim();
+        const l = lines[i];
+        const it = l.match(ITEM);
+        const last = items[items.length - 1];
+        if (it && indent(l) <= base) items.push({ text: it[1], sub: [] });
+        else if (indent(l) > base && (it || last.sub.length)) last.sub.push(l);
+        else if (startsBlock(l, lines[i + 1])) break;
+        else last.text += ' ' + l.trim();
       }
       const L = ordered ? 'ol' : 'ul';
-      blocks.push(<L key={key}>{items.map((t, j) => <li key={j}>{inline(t)}</li>)}</L>);
+      blocks.push(
+        <L key={key}>
+          {items.map((t, j) => (
+            <li key={j}>
+              {inline(t.text)}
+              {t.sub.length > 0 && <Markdown text={dedent(t.sub)} />}
+            </li>
+          ))}
+        </L>,
+      );
     } else if (!line.trim()) {
       i++;
     } else {
