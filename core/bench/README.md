@@ -1,8 +1,8 @@
 # Benchmarks
 
-The harness (T18) is `lob_bench`. No benchmark numbers are published yet, so do not quote any.
-The Book A baseline report comes with T19, and the A/B report with T21. Both go in
-`docs/benchmarks/`.
+The harness (T18) is `lob_bench`. The Book A baseline report (T19) is
+`docs/benchmarks/2026-12-24-book-a-baseline.md`. Quote its numbers only with its limits. The A/B
+report comes with T21, in the same folder.
 
 Method contract: design-doc/01 section 8. Benchmarks are kept apart from live metrics
 (design-doc/02): `lob_bench` runs its own book, ring, engine and event log, and it never feeds
