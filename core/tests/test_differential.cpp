@@ -112,13 +112,16 @@ std::string describe(const Command& c, OrderId id) {
          to_string(x.price) + " qty " + to_string(x.quantity);
 }
 
-// The first item where the two lists differ, "" if none.
+// The first item where the two lists differ, "" if none. The values decide, not their text: a
+// field that describe() misses still counts.
 template <class T>
 std::string diff(const std::string& what, const std::vector<T>& core, const std::vector<T>& ref) {
   for (std::size_t i = 0; i < std::max(core.size(), ref.size()); ++i) {
+    if (i < core.size() && i < ref.size() && core[i] == ref[i]) continue;
     const std::string a = i < core.size() ? describe(core[i]) : "(none)";
     const std::string b = i < ref.size() ? describe(ref[i]) : "(none)";
-    if (a != b) return what + " " + to_string(i) + "\n    core:      " + a + "\n    reference: " + b;
+    return what + " " + to_string(i) + "\n    core:      " + a + "\n    reference: " + b +
+           (a == b ? "\n    (they differ in a field that describe() does not print)" : "");
   }
   return "";
 }
