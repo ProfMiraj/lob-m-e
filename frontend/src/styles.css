@@ -1,0 +1,4 @@
+:root{color-scheme:dark}body{margin:0;background:#0a0e14;color:#d6deeb;font-family:ui-sans-serif,system-ui,sans-serif}
+.terminal header{display:flex;gap:1rem;align-items:center;padding:.5rem 1rem;border-bottom:1px solid #1e293b}
+.terminal nav{display:flex;gap:.75rem}.terminal a{color:#7dd3fc;text-decoration:none;text-transform:uppercase;font-size:.75rem;letter-spacing:.05em}
+.terminal main{padding:1rem;font-variant-numeric:tabular-nums}code{font-family:ui-monospace,monospace}

@@ -1,0 +1,16 @@
+# Scaffold routing (T25). Replace example domain via deploy/.env process;
+# Caddy automatic HTTPS requires a real domain pointing at the VM.
+{$LOB_DOMAIN:localhost} {
+    handle /api/* {
+        reverse_proxy core:8080
+    }
+    handle /ws/* {
+        reverse_proxy core:8080
+    }
+    handle /ops-api/* {
+        reverse_proxy ops:8000
+    }
+    handle {
+        reverse_proxy frontend:80
+    }
+}
