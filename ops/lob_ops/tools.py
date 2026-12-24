@@ -54,6 +54,8 @@ class HttpBackend:
     """
 
     def __init__(self, base_url: str, timeout: float = 2.0):
+        if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
+            raise ValueError(f"core URL must be http(s): {base_url!r}")
         self.base_url, self.timeout = base_url.rstrip("/"), timeout
 
     def _get(self, path: str, params: dict | None = None) -> Any:
@@ -157,25 +159,43 @@ def audit_path() -> Path:
     return Path(os.environ.get("LOB_OPS_AUDIT_LOG", "ops-audit.log"))
 
 
+AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
+_BULKY = ("tool", "args", "error")  # caller-controlled fields that can be large
+
+
 def _audit(record: dict) -> None:
+    line = json.dumps(record, sort_keys=True, default=str)
+    if len(line) > AUDIT_MAX_BYTES:
+        record = dict(record)
+        for k in _BULKY:
+            if k in record:
+                v = json.dumps(record[k], default=str)
+                record[k] = {"truncated_bytes": len(v), "head": v[:512]}
+        line = json.dumps(record, sort_keys=True, default=str)
     with audit_path().open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, sort_keys=True) + "\n")
+        f.write(line + "\n")
         f.flush()
         os.fsync(f.fileno())
 
 
 def call(backend: Backend, tool: str, args: dict | None = None, actor: str = "unknown") -> Any:
     """Run one allowlisted tool and audit it. Raises ToolError for denied or invalid calls."""
-    args = args or {}
+    args = {} if args is None else args
     rec = {"ts": time.time(), "actor": actor, "tool": tool, "args": args}
-    if tool not in TOOLS:
+    if not isinstance(tool, str) or tool not in TOOLS:
         _audit({**rec, "outcome": "denied"})
         raise ToolError(f"tool {tool!r} is not allowlisted")
-    if not isinstance(args, dict) or set(args) - set(SCHEMAS[tool]):
+    if not isinstance(args, dict):
         _audit({**rec, "outcome": "invalid"})
-        raise ToolError(f"unexpected arguments for {tool}: {sorted(set(args) - set(SCHEMAS[tool]))}")
+        raise ToolError(f"arguments for {tool} must be an object")
+    if set(args) - set(SCHEMAS[tool]):
+        _audit({**rec, "outcome": "invalid"})
+        raise ToolError(f"unexpected arguments for {tool}: {sorted(map(str, set(args) - set(SCHEMAS[tool])))}")
     try:
         result = TOOLS[tool](backend, args)
+    except ToolError as e:
+        _audit({**rec, "outcome": "invalid", "error": str(e)})
+        raise
     except Exception as e:
         _audit({**rec, "outcome": "error", "error": f"{type(e).__name__}: {e}"})
         raise

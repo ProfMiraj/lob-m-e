@@ -24,8 +24,11 @@ def _schema(tool: str) -> dict:
     return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
 
-def handle(msg: dict, backend: tools.Backend, actor: str) -> dict | None:
-    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+def handle(msg: Any, backend: tools.Backend, actor: str) -> dict | None:
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
+    params = params if isinstance(params, dict) else {}
     if mid is None:  # notification, e.g. notifications/initialized
         return None
     if method == "initialize":
@@ -39,7 +42,7 @@ def handle(msg: dict, backend: tools.Backend, actor: str) -> dict | None:
                              "inputSchema": _schema(t)} for t in tools.ALLOWED_TOOLS]}
     elif method == "tools/call":
         try:
-            out = tools.call(backend, params.get("name", ""), params.get("arguments") or {}, actor)
+            out = tools.call(backend, params.get("name"), params.get("arguments"), actor)
             result = {"content": [{"type": "text", "text": json.dumps(out, default=str)}], "isError": False}
         except Exception as e:  # reported to the client as a tool error, already audited
             result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
