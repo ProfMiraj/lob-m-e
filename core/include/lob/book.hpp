@@ -26,10 +26,11 @@ struct LevelView {
 
 template <class B>
 concept OrderBook = requires(B& b, const B& cb, const Order& o, Order& a, const EventHeader& h,
-                             OrderId id, Side s, std::size_t n) {
+                             OrderId id, Side s, std::size_t n, PriceTicks p, Quantity q) {
   { b.add(o) } -> std::same_as<bool>;
   { b.remove(id) } -> std::same_as<std::optional<Order>>;
   { b.fill(a, h) } -> std::same_as<Event>;
+  { b.amend(id, p, q, h) } -> std::same_as<Event>;
   { cb.find(id) } -> std::same_as<const Order*>;
   { cb.best(s) } -> std::same_as<std::optional<PriceTicks>>;
   { cb.depth(s, n) } -> std::same_as<std::vector<LevelView>>;
@@ -107,6 +108,26 @@ class MapBook {
       }
       return e;
     });
+  }
+  // Applies lob::amend to resting order id (its event is returned) under the queue-position rule
+  // (design-doc/01 6): a new total no larger, at the same price, keeps the order's place; a price
+  // change or a larger total moves it to the back of the level at its new price. Crossing is the
+  // caller's check. A refused amend, or an id not resting (UnknownOrder), changes nothing.
+  Event amend(OrderId id, PriceTicks price, Quantity quantity, const EventHeader& h) {
+    const auto it = index_.find(id);
+    if (it == index_.end()) return OrderRejected{h, id, 0, 0, RejectReason::UnknownOrder};
+    Order& o = *it->second;
+    Order a = o;
+    const Event e = lob::amend(a, price, quantity, h);
+    if (!std::holds_alternative<OrderAmended>(e)) return e;
+    if (price == o.price && quantity <= o.quantity) {
+      on(*this, o.side, [&](auto& levels) { levels[price].quantity -= o.remaining - a.remaining; });
+      o = a;
+    } else {
+      (void)remove(id);
+      (void)add(a);  // a is live with lots remaining and id is no longer resting: always rests
+    }
+    return e;
   }
   const Order* find(OrderId id) const {
     const auto it = index_.find(id);
