@@ -4,4 +4,6 @@ Core value types and instrument config (`include/lob/types.hpp`, T01), edge-only
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build && ctest --test-dir build --output-on-failure
+# ThreadSanitizer (ring tests):
+cmake -S . -B build-tsan -DLOB_SANITIZE=thread -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build-tsan && ctest --test-dir build-tsan -R spsc_ring --output-on-failure
 ```
