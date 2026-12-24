@@ -1,6 +1,7 @@
-# Scaffold deployment shape (T25-T26, T29). Resource caps target Oracle
-# Always Free 2 OCPU / 12 GB total. Kafka is downstream-only, profile-gated,
-# off by default. Images/builds land with implementation tickets.
+# Deployment shape (T25). Resource caps of every service, Kafka included, must
+# sum within the Oracle Always Free budget of 2 OCPU / 12 GiB: check_caps.py
+# fails the build otherwise. Kafka is downstream-only, profile-gated, off by
+# default (T29). Run steps: deploy/README.md.
 services:
   core:
     build:
@@ -8,41 +9,67 @@ services:
       dockerfile: Dockerfile
     image: lob-m-e/core:local
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     environment:
       LOB_LOG_DIR: /data/event-log
+      LOB_SNAPSHOT_DIR: /data/snapshots
     volumes:
       - event-log:/data/event-log
+      - snapshots:/data/snapshots
     deploy:
       resources:
         limits: { cpus: "1.0", memory: 2G }
     healthcheck:
-      test: ["CMD-SHELL", "test -f /tmp/healthy || exit 1"]
+      # shortcut: checks only that the data volumes are writable, because core
+      # is still a placeholder; T17 replaces it with a probe of GET /health on :8080.
+      test: ["CMD-SHELL", "test -w /data/event-log && test -w /data/snapshots"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s
   frontend:
     build:
       context: ../frontend
       dockerfile: Dockerfile
     image: lob-m-e/frontend:local
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     deploy:
       resources:
-        limits: { cpus: "0.25", memory: 256M }
+        limits: { cpus: "0.1", memory: 256M }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
   ops:
     build:
       context: ../ops
       dockerfile: Dockerfile
     image: lob-m-e/ops:local
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     environment:
       LOB_OPS_AUDIT_LOG: /data/ops-audit.log
+    volumes:
+      - ops-data:/data  # the audit log must survive a redeploy
     deploy:
       resources:
-        limits: { cpus: "0.5", memory: 1G }
+        limits: { cpus: "0.2", memory: 1G }
+    healthcheck:
+      # shortcut: import check only; T30 replaces it with the ops service's own health route on :8000.
+      test: ["CMD", "python", "-c", "import lob_ops"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LOB_DOMAIN: ${LOB_DOMAIN:-localhost}
     ports:
       - "80:80"
       - "443:443"
@@ -53,7 +80,14 @@ services:
     depends_on: [core, frontend, ops]
     deploy:
       resources:
-        limits: { cpus: "0.25", memory: 256M }
+        limits: { cpus: "0.2", memory: 256M }
+    healthcheck:
+      # Admin API, reachable only inside the container.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:2019/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
   kafka:
     image: apache/kafka:3.8.0
     profiles: ["kafka"]  # downstream only, off by default (D10)
@@ -74,6 +108,8 @@ services:
         limits: { cpus: "0.5", memory: 1G }
 volumes:
   event-log:
+  snapshots:
+  ops-data:
   caddy-data:
   caddy-config:
   kafka-data:
