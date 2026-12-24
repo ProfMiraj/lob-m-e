@@ -1,0 +1,110 @@
+"""T32 ops half, end to end: draft with evidence, human approval, execution only via the gateway's normal checks, full audit."""
+import inspect
+import json
+
+import pytest
+
+from lob_ops import hitl, retrieval
+
+
+class FakeBackend:
+    def events(self, **f):
+        return [{"type": "OrderAccepted", "order_id": f.get("order_id"), "sequence": 41}]
+
+    def book(self, symbol, depth):
+        return {}
+
+    def replay_status(self):
+        return {}
+
+    def benchmark_summary(self):
+        return {}
+
+
+class FakeGateway:
+    """Stands in for the core's normal client path: it applies its own risk rule."""
+
+    def __init__(self, reject_reason=None):
+        self.received, self.reject_reason = [], reject_reason
+
+    def submit(self, command):
+        self.received.append(command)
+        if self.reject_reason:
+            return {"status": "rejected", "reason": self.reject_reason}
+        return {"status": "accepted"}
+
+
+@pytest.fixture
+def audit(tmp_path, monkeypatch):
+    p = tmp_path / "audit.log"
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(p))
+    return lambda: [json.loads(l) for l in p.read_text().splitlines()]
+
+
+TRIGGER = {"title": "Stuck order 7", "summary": "Order 7 has rested through a halt.",
+           "query": "cancel order unknown terminal reject", "order_id": 7,
+           "action": {"name": "cancel_order", "args": {"order_id": 7, "account": 3}}}
+
+
+def queue(gateway):
+    return hitl.Queue(FakeBackend(), gateway, retrieval.Index(retrieval.load_corpus()))
+
+
+def test_end_to_end_approval(audit):
+    gw = FakeGateway()
+    q = queue(gw)
+    p = q.draft(TRIGGER)
+    assert p.state == "drafted" and p.evidence["citations"] and p.evidence["events"]
+    with pytest.raises(hitl.HitlError):
+        q.execute(p.id, "alice")  # unapproved proposal cannot execute
+    with pytest.raises(hitl.HitlError):
+        q.decide(p.id, "drafter", True)  # the proposer cannot approve its own draft
+    with pytest.raises(hitl.HitlError):
+        q.decide(p.id, "llm", True)  # nor can any machine actor
+    assert gw.received == []
+    q.decide(p.id, "alice", True)
+    assert q.execute(p.id, "alice") == {"status": "accepted"}
+    assert gw.received == [{"type": "cancel_order", "order_id": 7, "account": 3}]
+    with pytest.raises(hitl.HitlError):
+        q.execute(p.id, "alice")  # executes once
+    assert len(gw.received) == 1
+
+
+def test_rejected_or_edited_proposal(audit):
+    gw = FakeGateway()
+    q = queue(gw)
+    p = q.draft(TRIGGER)
+    q.edit(p.id, "bob", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
+    q.decide(p.id, "bob", False)
+    with pytest.raises(hitl.HitlError):
+        q.execute(p.id, "bob")
+    with pytest.raises(hitl.HitlError):
+        q.draft({**TRIGGER, "action": {"name": "halt_everything", "args": {}}})  # not allowlisted
+    assert gw.received == []
+
+
+def test_approval_cannot_bypass_backend_risk_checks(audit):
+    gw = FakeGateway(reject_reason="RiskLimit")
+    q = queue(gw)
+    p = q.draft(TRIGGER)
+    q.decide(p.id, "alice", True)
+    assert q.execute(p.id, "alice") == {"status": "rejected", "reason": "RiskLimit"}
+    assert gw.received == [{"type": "cancel_order", "order_id": 7, "account": 3}]  # same command, no override
+    for fn in (hitl.Queue.execute, hitl.Queue.decide, hitl.Gateway.submit):
+        assert not {"override", "force", "bypass"} & set(inspect.signature(fn).parameters)
+
+
+def test_audit_shows_actor_proposal_approval_result(audit):
+    q = queue(FakeGateway())
+    p = q.draft(TRIGGER)
+    with pytest.raises(hitl.HitlError):
+        q.execute(p.id, "mallory")
+    q.decide(p.id, "alice", True)
+    q.execute(p.id, "alice")
+    recs = [r for r in audit() if r.get("kind") == "hitl"]
+    assert [(r["event"], r["outcome"], r["actor"]) for r in recs] == [
+        ("drafted", "ok", "drafter"), ("executed", "denied", "mallory"),
+        ("approved", "ok", "alice"), ("executed", "ok", "alice")]
+    last = recs[-1]
+    assert last["proposal"] == p.id and last["approver"] == "alice" and last["result"] == {"status": "accepted"}
+    assert any(r.get("tool") == "search_events" for r in audit())  # evidence fetch audited too
