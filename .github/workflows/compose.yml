@@ -1,6 +1,7 @@
 # T25: proves the deploy/README.md steps: compose config validates, resource
 # caps fit 2 OCPU / 12 GiB, the stack builds, starts and turns healthy, and
-# Caddy serves HTTPS on localhost with its local CA. No secrets used.
+# Caddy serves the built frontend over HTTPS on localhost with its local CA.
+# No secrets used.
 name: compose
 
 on:
@@ -47,15 +48,20 @@ jobs:
       - name: Build, start and wait for every healthcheck
         run: docker compose up -d --build --wait --wait-timeout 300
 
-      - name: HTTPS through Caddy with its local CA
+      - name: HTTPS through Caddy (local CA) serves the built frontend
         run: |
           for i in $(seq 30); do
             docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/caddy-root.crt" && break
             sleep 2
           done
-          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 \
-            --cacert "$RUNNER_TEMP/caddy-root.crt" -o /dev/null \
-            -w 'https://localhost/ -> HTTP %{http_code}\n' https://localhost/
+          get() { curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 --cacert "$RUNNER_TEMP/caddy-root.crt" "$@"; }
+          get -o "$RUNNER_TEMP/index.html" -w 'https://localhost/ -> HTTP %{http_code}\n' https://localhost/
+          get -o /dev/null -w 'https://localhost/book -> HTTP %{http_code}\n' https://localhost/book
+          js=$(grep -o '/assets/[^"]*\.js' "$RUNNER_TEMP/index.html" | head -n1)
+          test -n "$js"
+          get -o "$RUNNER_TEMP/app.js" "https://localhost$js"
+          grep -q 'FEED NOT CONNECTED' "$RUNNER_TEMP/app.js"
+          echo "FEED NOT CONNECTED found in https://localhost$js"
 
       - name: docker compose ps
         if: always()

@@ -5,7 +5,7 @@ Docker Compose + Caddy (T25). Oracle VM, backups and restore come with T26. £0 
 | Service | What runs today | Health check |
 |---|---|---|
 | `caddy` | HTTPS reverse proxy: `/api/*` and `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80 | Caddy admin API answers inside the container |
-| `frontend` | nginx static container (T22 wires the Vite build into it) | `GET /` on port 80 |
+| `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
 | `core` | placeholder until T15/T17; event log and snapshot volumes mounted | volumes writable (T17: `GET /health`) |
 | `ops` | placeholder until T30; audit log volume mounted | `lob_ops` imports (T30: own health route) |
 | `kafka` | off; profile `kafka` only (T29) | none yet |
