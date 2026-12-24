@@ -56,7 +56,10 @@ If one point fails, the words are "no difference shown". That does not mean that
 ## Method
 
 - **Runs**: 24 in one session, 8 for each mix, one at a time. In each mix the order is
-  A B B A B A A B, so a steady drift of the machine adds the same amount to both books.
+  A B B A B A A B. A steady drift of the machine then adds the same total to the four runs of each book.
+  But a book's value is a median, and the median position is 5 for Book A and 4 for Book B. So a steady
+  slowdown would add the drift of one more run to Book A. The core verdicts do not depend on this: in each
+  pair of neighbouring runs (1 and 2, 3 and 4, 5 and 6, 7 and 8), Book B is faster by about 9 to 21%.
 - **Each run**: seed 1, 2 warmup repetitions, which are discarded, and 10 measured repetitions of
   1,000,000 commands at rate 0 (as fast as the ring accepts). Each run happened once. No run was
   repeated and no repetition was dropped.
