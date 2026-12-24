@@ -50,16 +50,17 @@ sudo netfilter-persistent save
 
 ## 4. SSH hardening
 
-Keep your current SSH session open until a new login works.
+Keep your current SSH session open until a new login works. sshd keeps the first value it reads and reads `sshd_config.d/*.conf` in name order, so the file name starts with `00-`: a cloud-init `50-cloud-init.conf` with `PasswordAuthentication yes` must not win.
 
 ```bash
-sudo tee /etc/ssh/sshd_config.d/60-lob-m-e.conf >/dev/null <<'EOF'
+sudo tee /etc/ssh/sshd_config.d/00-lob-m-e.conf >/dev/null <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 AllowUsers ubuntu
 EOF
 sudo sshd -t && sudo systemctl reload ssh
+sudo sshd -T | grep -iE '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '   # each of the 3 lines must say "no"
 systemctl is-enabled unattended-upgrades   # must print "enabled": security updates install by themselves
 ```
 
@@ -88,7 +89,7 @@ First time only:
 ```bash
 sudo install -d -o ubuntu /opt/lob-m-e /var/backups/lob-m-e
 git clone https://github.com/ProfMiraj/lob-m-e.git /opt/lob-m-e
-cd /opt/lob-m-e/deploy && cp .env.example .env   # then set LOB_DOMAIN in .env (deploy/README.md, "Real domain")
+cd /opt/lob-m-e/deploy && install -m 600 .env.example .env   # then set LOB_DOMAIN in .env (deploy/README.md, "Real domain")
 ```
 
 Each rollout:
@@ -135,9 +136,16 @@ Sources: <https://www.backblaze.com/cloud-storage/pricing>, <https://www.backbla
 Set-up for B2 (the owner's step):
 
 1. Create a private bucket, for example `lob-m-e-backups`.
-2. Add a lifecycle rule so old sets go: for example, hide files 30 days after upload and delete them 1 day after hiding. The number of days is the decider's (a retention change).
-3. Create an application key restricted to that one bucket. Keep the key ID and key in your password manager: the VM can be lost.
+2. Add a lifecycle rule so old sets go: for example, hide files 30 days after upload and delete them 1 day after hiding. Only the lifecycle rule deletes; the VM's key cannot. The number of days is the decider's (a retention change). Two more retention options are also the decider's: Object Lock with a retention period (no key can delete or replace a set before it ends), and a longer hide-to-delete delay (a hidden set can be unhidden until it is deleted).
+3. Create an application key restricted to that one bucket, with only the capabilities `listBuckets,listFiles,readFiles,writeFiles`. The console's "Read and Write" key also has `deleteFiles`, so whoever takes over the VM could wipe the off-box backups: do not use it. Create the key with the `b2` command-line tool on your own machine, for example `b2 key create --bucket lob-m-e-backups lob-m-e-vm listBuckets,listFiles,readFiles,writeFiles` (check `b2 key create --help` for your version). Keep the key ID and key in your password manager: the VM can be lost.
 4. On the VM run `rclone config` and add a remote named `offbox` of type `b2` with that key. rclone stores it in `~/.config/rclone/rclone.conf`. Never commit or print that file.
+5. Check the key: the upload works and a hard delete is refused.
+   ```bash
+   cd /opt/lob-m-e/deploy && ./backup.sh /var/backups/lob-m-e && rclone move /var/backups/lob-m-e offbox:lob-m-e-backups --delete-empty-src-dirs
+   set_dir=$(rclone lsf offbox:lob-m-e-backups --dirs-only | sort | tail -n 1); echo "$set_dir"   # the set just made
+   rclone deletefile --b2-hard-delete "offbox:lob-m-e-backups/${set_dir}COMMIT" && echo "KEY CAN DELETE: revoke it and make a new one"
+   ```
+   The last command must fail with an authorisation error. `rclone move` deletes only the local copy, so the key needs no delete right.
 
 ### Schedule
 
@@ -191,7 +199,7 @@ Do the steps in order. The data window lost is from the newest off-box set to th
    cd /opt/lob-m-e && git checkout --detach "$(cat "$HOME/lob-m-e-restore/$latest/COMMIT")"
    cd deploy && diff docker-compose.yml "$HOME/lob-m-e-restore/$latest/docker-compose.yml" && diff Caddyfile "$HOME/lob-m-e-restore/$latest/Caddyfile"
    ```
-8. **Re-create `deploy/.env`:** `cp .env.example .env`, then set `LOB_DOMAIN`.
+8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN`.
 9. **Get the images:** `docker compose pull --ignore-buildable && docker compose build`
 10. **Restore the data:** `./restore.sh "$HOME/lob-m-e-restore/$latest"`. It must print `restored ...`.
 11. **Point DNS at the new VM:** set the domain's A record to the new public IP. Wait until `dig +short <domain>` prints it.
