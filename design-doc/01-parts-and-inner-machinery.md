@@ -109,7 +109,7 @@ Shell and design system (T22, `frontend/src/styles.css`, `frontend/src/Panel.tsx
 - Type: 12px monospace base, `font-variant-numeric: tabular-nums` on `body`, 1px/6px cell padding.
 - Colour tokens, one meaning each: `--bid` bid/buy/up, `--ask` ask/sell/down, `--warn` warning/degraded, `--stale` no data/stale, `--info` focus/selection/current route. Text tokens meet WCAG AA (4.5:1) on the panel background.
 - Keyboard: keys `1`-`7` open `/`, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`, ignored with Alt/Ctrl/Meta or while typing in a field. Nav links carry `aria-keyshortcuts`; Tab/Enter and browser Back/Forward work. No router dependency: a pathname switch with `history.pushState`.
-- A panel with no backend data shows its column headers and an explicit `NO DATA · <task or reason>` line, never sample values. The top bar shows the market data feed state (T23, `frontend/src/feed.ts`): `FEED NOT CONNECTED`, `FEED STALE` or `FEED LIVE`. When the feed is not live, `/book` keeps the last known data in the stale colour, marked `LAST KNOWN DATA, NOT LIVE`.
+- A panel with no backend data shows its column headers and an explicit `NO DATA · <task or reason>` line, never sample values. The top bar shows the market data feed state (T23, `frontend/src/feed.ts`): `FEED NOT CONNECTED`, `FEED STALE` or `FEED LIVE`. When the feed is not live, `/` and `/book` keep the last known data in the stale colour, marked `LAST KNOWN DATA, NOT LIVE`.
 
 ### 4.9 Deployment/operability
 Oracle Always Free Arm VM, Docker Compose services, Caddy HTTPS reverse proxy, GitHub CI, health checks, structured logs, metrics, backups of event log/snapshots off-box, restart recovery by replay. Kafka optional profile downstream.

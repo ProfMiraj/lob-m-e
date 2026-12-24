@@ -52,8 +52,9 @@ h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: upperc
 .panel th, .panel td { padding: 1px 6px; text-align: left; white-space: nowrap; }
 .panel th { color: var(--dim); font-weight: normal; border-bottom: 1px solid var(--line); }
 
-/* /book (T23): fixed columns and right-aligned figures, so a changing number moves nothing. */
+/* Market data on / and /book (T23): fixed columns and right-aligned figures, so a changing number moves nothing. */
 .feed { margin: 0 0 4px; }
+.grid > .book { display: contents; } /* on /, .book marks two panels of the page's grid */
 .book table { table-layout: fixed; }
 .book th, .book td { text-align: right; }
 .book td[colspan] { text-align: left; }
