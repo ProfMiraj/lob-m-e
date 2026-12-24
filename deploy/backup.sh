@@ -8,6 +8,7 @@
 # log volume), docker-compose.yml, Caddyfile, COMMIT (deployed git SHA), SHA256SUMS.
 # deploy/.env is never copied: it is re-created by hand on recovery (ORACLE.md).
 set -euo pipefail
+umask 077  # the set holds the audit log: owner-only files and directories
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "${1:?usage: backup.sh DEST}"
