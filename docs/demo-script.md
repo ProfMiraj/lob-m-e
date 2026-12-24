@@ -13,7 +13,7 @@ You need these tools:
 | CMake | 3.20 or later | `cmake --version` |
 | C++ compiler | C++20 | `c++ --version` |
 | Python with pytest | Python 3.11 or later | `python3 -m pytest --version` |
-| Node and npm | Node 20 or later | `node --version` |
+| Node and npm | Node 20 from 20.19, 22 from 22.13, or 24 and later | `node --version` |
 | Docker Compose (step 11 only) | 2.17 or later | `docker compose version` |
 
 1. Get a clean checkout and go to its root folder.

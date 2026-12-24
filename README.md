@@ -140,7 +140,7 @@ ctest --test-dir core/build --output-on-failure
 ./core/build/lob_core   # runs until Ctrl-C; writes its log to ./event-log
 ```
 
-Frontend (requires Node ≥ 20; dependencies not vendored):
+Frontend (requires Node 20 from 20.19, 22 from 22.13, or ≥ 24; dependencies not vendored):
 
 ```bash
 cd frontend
