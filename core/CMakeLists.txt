@@ -66,6 +66,8 @@ foreach(src ${LOB_TEST_SOURCES})
   string(REGEX REPLACE "^test_" "" name ${exe})
   add_executable(${exe} ${src})
   target_link_libraries(${exe} PRIVATE lob_gateway Threads::Threads)
+  # The invariant checker (lob/invariants.hpp, T07) is on in tests only; off by default elsewhere.
+  target_compile_definitions(${exe} PRIVATE LOB_INVARIANTS=1)
   add_test(NAME ${name} COMMAND ${exe})
   list(APPEND LOB_TEST_TARGETS ${exe})
 endforeach()

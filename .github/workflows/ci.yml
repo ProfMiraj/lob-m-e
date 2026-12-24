@@ -107,19 +107,31 @@ jobs:
           persist-credentials: false
       - name: docker build (no push)
         run: |
-          docker build --pull -t "lob-m-e/$SERVICE:ci" "$SERVICE"
+          extra=()
+          # frontend renders design-doc/ on /design (T24): only that folder joins as a named context.
+          if [ "$SERVICE" = frontend ]; then extra=(--build-context design-doc=design-doc); fi
+          docker build --pull "${extra[@]}" -t "lob-m-e/$SERVICE:ci" "$SERVICE"
           docker image inspect -f "lob-m-e/$SERVICE:ci is {{.Os}}/{{.Architecture}}" "lob-m-e/$SERVICE:ci"
         env:
           SERVICE: ${{ matrix.service }}
 
   property-long:
-    # PLACEHOLDER, disabled until T07 (invariant checker and property tests).
-    # T07 replaces the step below with the long seeded property run (100k
-    # commands) and logs the seed, so any failure can be replayed.
-    if: false
+    # T07: the seeded property test (core/tests/test_property.cpp) at 100000
+    # commands per seed; ctest runs it at 3000. Each seed's line is logged. A
+    # failure prints its seed and command index; replay it locally with
+    # build/test_property 100000 <seed>.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - run: echo "long property run lands with T07"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel --target test_property
+      - name: Property test, 100000 commands per seed
+        run: build/test_property 100000 101 102 103 104 105
 
   bench-smoke:
     # T18: a run of a few seconds of the benchmark harness, on one seed. It fails only if the

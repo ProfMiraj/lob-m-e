@@ -51,3 +51,17 @@ h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: upperc
 .panel table { width: 100%; border-collapse: collapse; }
 .panel th, .panel td { padding: 1px 6px; text-align: left; white-space: nowrap; }
 .panel th { color: var(--dim); font-weight: normal; border-bottom: 1px solid var(--line); }
+
+/* /design (T24): document picker and the rendered design record. */
+.panel button { font: inherit; color: var(--dim); background: none; border: 0; padding: 0; cursor: pointer; }
+.panel button:hover { color: var(--fg); }
+.panel button[aria-pressed='true'] { color: var(--info); }
+.doc { padding: 4px 8px 8px; line-height: 1.45; max-width: 120ch; }
+.doc h3, .doc h4, .doc h5, .doc h6 { margin: 10px 0 4px; font-size: 12px; color: var(--info); }
+.doc h3 { text-transform: uppercase; }
+.doc p, .doc ul, .doc ol { margin: 4px 0; }
+.doc ul, .doc ol { padding-left: 18px; }
+.doc table { width: auto; margin: 4px 0; }
+.doc th, .doc td { white-space: normal; vertical-align: top; border-bottom: 1px solid var(--line); }
+.doc pre { margin: 4px 0; padding: 4px 6px; background: var(--bg); border: 1px solid var(--line); overflow-x: auto; }
+.doc a { color: var(--info); }
