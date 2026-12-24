@@ -1,6 +1,7 @@
 // Gateway integration tests (T14): request in, ring out, as the matching thread sees it.
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <variant>
 #include <vector>
 #include "check.hpp"
@@ -39,6 +40,14 @@ lob::Sequence seq(const Command& c) {
 }  // namespace
 int main() {
   auto ring = std::make_unique<CommandRing>();  // slots are inline: heap, not stack
+  // A bad instrument tick ({0, 0} by default) fails construction, not a later submit.
+  bool threw = false;
+  try {
+    static_cast<void>(Gateway(lob::Instrument{}, *ring));
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
   Gateway gw(vod(), *ring);
 
   // Clause 1: off-tick or invalid input is rejected before core: nothing reaches the ring.

@@ -38,8 +38,8 @@ using CommandRing = SpscRing<Command, 4096>;
 
 class Gateway {
  public:
-  Gateway(Instrument instrument, CommandRing& ring)
-      : instrument_(std::move(instrument)), ring_(ring) {}
+  // Throws std::invalid_argument for an invalid instrument tick (check_tick).
+  Gateway(Instrument instrument, CommandRing& ring);
   // nullopt: the command is in the ring with the next sequence. A reason: nothing
   // reached core and no sequence was used (the reject is a response, not an event).
   [[nodiscard]] std::optional<RejectReason> submit(const NewOrderRequest& request);

@@ -16,6 +16,11 @@ std::optional<RejectReason> price_ticks(std::string_view text, TickSize tick, Pr
 }
 }  // namespace
 
+Gateway::Gateway(Instrument instrument, CommandRing& ring)
+    : instrument_(std::move(instrument)), ring_(ring) {
+  check_tick(instrument_.tick);
+}
+
 std::optional<RejectReason> Gateway::submit(const NewOrderRequest& r) {
   const TimestampNs now = now_ns();
   if (r.symbol != instrument_.symbol) return RejectReason::InvalidInstrument;
