@@ -1,0 +1,206 @@
+# Limit Order Book Matching Engine — Architecture and Wiring
+
+Status: design locked 2026-12-24. Companion to `01-parts-and-inner-machinery.md`.
+Principle: deterministic single-threaded core, everything else at edges. Events are truth, state is a cache.
+
+## 1. System context
+
+```text
+Clients / simulator / frontend order entry
+        |
+        v
+   Gateway (validate, tick-convert, sequence, timestamp)
+        |
+        v  SPSC ring buffer (bounded, overload reject)
+   Matching core (C++20, single thread per symbol shard)
+        |
+        +--> Event log (append-only) --> Snapshot / Replay / Recovery
+        +--> Market data publisher --> WebSocket snapshot+diffs --> React terminal
+        +--> Execution reports / rejects --> Gateway --> Clients
+        +--> Metrics / structured logs
+        +--> Optional Kafka profile (downstream copy only)
+                    |
+                    +--> Python research/backtest
+                    +--> Risk/dashboard consumers
+                    +--> LLM ops layer (retrieval, MCP read tools, HITL)
+```
+
+No arrow from Kafka, Python, frontend or LLM back into matching decisions. Approved ops actions re-enter only as normal commands through gateway, with audit identity.
+
+## 2. Modular monolith boundaries
+
+Core deployable modules, one process initially:
+- `instrument`: config, tick/lot/band validation.
+- `book`: price levels, FIFO queues, order index, depth, best bid/ask. Implementations A sorted map, B tick-indexed array behind common interface.
+- `matching`: crossing logic, fills, remainder, amend/cancel application.
+- `risk`: pre-trade checks, position/notional/rate/collar limits, STP.
+- `events`: event types, sequencing, log writer, snapshot, replay.
+- `gateway`: ingress validation, conversion, sequencing, ring producer, report routing.
+- `marketdata`: depth/trades publication, snapshot/diff sequencing, throttling/coalescing.
+- `metrics`: latency histograms, throughput counters, reject reasons, queue depth.
+- `config`: instruments/accounts/limits loading, validation, graceful shutdown.
+
+Edge services/processes:
+- `frontend`: React/TypeScript static build served via Caddy.
+- `ops`: Python service for retrieval, MCP tools, incident drafting, HITL approval queue.
+- `research`: Python feed generation, replay/backtest, benchmark support.
+- `kafka` optional Compose profile: single-broker KRaft, downstream publisher consumer only.
+
+Dependency rule: core modules depend on value types/config only. No network, disk, clock, randomness, Kafka, HTTP or LLM calls inside matching/book/risk decision code. Time and sequence enter as command fields stamped at gateway and journaled.
+
+## 3. Symbol sharding by design
+
+Week one implements one shard. Interfaces assume partition by symbol:
+- One matching thread owns one symbol book, no shared mutable book state.
+- Commands routed by symbol to shard ring.
+- Cross-symbol risk/position aggregation is downstream/event-derived, not synchronous in matching path, unless a future design explicitly trades latency for global limits.
+- Scaling path: add shards/threads, then processes/nodes, without changing per-symbol matching logic.
+
+## 4. Command flow, step by step
+
+1. Client sends New/Cancel/Amend via API/WebSocket/simulator.
+2. Gateway authenticates session/account in production-shaped design, validates shape, symbol, side, quantity, decimal price.
+3. Gateway converts price to integer ticks, rejects off-tick/invalid with reason event/response, no ring entry for malformed transport input; business rejects are sequenced events.
+4. Gateway stamps sequence and ingress timestamp, checks duplicate client order ID.
+5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop.
+6. Matching thread dequeues in sequence order. This order is the fairness order.
+7. Risk/STP/validity checks against current derived state before mutation.
+8. If rejected: emit reject event, update metrics, return report. Book unchanged.
+9. If accepted: match against opposite book by price-time priority, generating trades at resting prices, updating remaining quantities, removing filled orders/levels, updating order index.
+10. Remainder handled by type/TIF: rest, cancel, or terminal.
+11. Events appended to log with sequence; acknowledgement/report semantics tied to flush policy.
+12. Derived state updated: book, depth, position, risk usage.
+13. Market data diffs and execution reports published. Frontend coalesces/throttles rendering.
+14. Optional downstream publisher copies events to Kafka. Failure here does not block matching; lag metric/alert, catch-up from log.
+
+Cancel flow: gateway sequence -> ring -> core lookup order index -> if resting, remove from level queue, emit cancelled; if unknown/terminal, reject event.
+Amend flow: lookup -> validate new price/quantity -> apply queue-position rule -> possible immediate cross if new price crosses -> events for amend and any trades.
+
+## 5. Concurrency model
+
+- Matching thread: sole writer of book/position/risk state for its shard.
+- Gateway thread(s): producers. If multiple gateway producers emerge, design must change to MPSC or per-gateway sequencing; week one keeps single producer assumption explicit.
+- Market data/metrics/log writer: consumers of emitted events. Log append ordering must preserve event sequence; if asynchronous, acknowledgement semantics and crash loss window documented.
+- No locks around book. Atomics only in ring buffer head/tail with acquire/release ordering, cache-line padding.
+- Frontend/ops/research never share memory with core; API/WebSocket/Kafka/log files only.
+
+## 6. Event log, snapshot, replay wiring
+
+Event record fields: sequence, ingress timestamp, symbol, event type, order IDs, account, side, price ticks, quantity, remaining, trade counterparty, reject reason, schema version. Binary or structured text format chosen at implementation spike; must be versioned, CRC/framed, append-only.
+
+Snapshot fields: sequence, instrument config version, resting orders by level/FIFO, positions, risk usage, next IDs, hash.
+Recovery: load latest valid snapshot, replay subsequent log events through same state-transition code, verify hash/invariants, then open gateway.
+Replay/backtest: feed recorded commands/events into fresh core, compare trades/book/hash. Deterministic because core reads no clock/random/external state.
+
+Acknowledgement policy options to lock at implementation:
+- Ack after log flush: safest, higher latency.
+- Group commit: batch flush, ack after batch durable, documented latency/throughput trade-off.
+- Ack before flush: fastest, possible acknowledged loss on crash, not acceptable for production-ready claim unless explicitly labelled demo mode.
+
+## 7. API and frontend wiring
+
+HTTP API (edge, not hot path):
+- `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry.
+- `GET /book/{symbol}?depth=`, `GET /trades`, `GET /position`, `GET /metrics`, `GET /health`.
+- `POST /replay`, `GET /benchmarks`, ops endpoints under `/ops/*` with approval actions audited.
+
+WebSocket:
+- Connect: snapshot with sequence.
+- Then diffs: level changes, trades, metrics, each sequenced.
+- Client detects gap: request resnapshot, mark stale until snapshot arrives.
+- Server throttles/coalesces book/metrics updates for rendering; trades tape bounded.
+
+Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
+Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
+
+## 8. LLM ops wiring
+
+```text
+Event log / metrics / runbooks / design docs
+        -> indexing/retrieval (evaluated, labelled query set)
+        -> MCP read tools (allowlisted): get_book, explain_reject, search_events,
+           replay_status, benchmark_summary, incident_context
+        -> LLM draft incident/analysis with citations to events/docs
+        -> Frontend /ops approval queue (human approves/rejects/edits)
+        -> Backend executes approved action via gateway command or ops action
+        -> Audit log: actor, proposal, approval, action, result, sequence refs
+```
+
+Guardrails: read-mostly tools, no direct book mutation, no risk override, rate/budget limits, prompt/output logging policy, retrieval evaluation gate before trusting answers, measured numbers only in post-trade narration.
+
+## 9. Deployment wiring (£0)
+
+Oracle Cloud Always Free Arm VM, home region chosen for capacity, card required, idle-reclaim and allowance-shrink risks accepted, VM disposable.
+Docker Compose services:
+- `core`: C++ matching + gateway + market data, pinned resources where possible, health endpoint, event log volume.
+- `caddy`: HTTPS reverse proxy, static frontend, API/WebSocket routing.
+- `frontend`: static build artefact served by Caddy or tiny static container.
+- `ops`: Python ops/retrieval/MCP service, resource capped.
+- `kafka`: optional profile, KRaft single broker, small heap, short retention, capped disk, off by default.
+- `metrics/logs`: lightweight open-source stack only if resource headroom measured; otherwise structured logs + metrics endpoint.
+
+GitHub: repo, CI build/test/sanitizers/benchmark smoke, container image build multi-arch (Arm for Oracle, x86 for local benchmark), deploy via SSH/Compose pull, secrets outside repo.
+Backups: event log/snapshots/config copied off-box on schedule; restore drill documented.
+Security: SSH keys only, firewall minimal ports, Caddy TLS, dependency updates, no secrets in images/logs, ops approval authentication.
+
+Resource budget: 2 OCPU / 12 GB total. Core first, frontend static, ops capped, Kafka optional. Measure headroom; disable optional profiles before degrading core.
+
+## 10. Observability
+
+Metrics: commands/sec, trades/sec, rejects by reason, ring depth, core latency histogram, end-to-end latency histogram, log flush latency/lag, Kafka lag if enabled, book depth/spread, snapshot/replay duration/hash status.
+Logs: structured, sequence-correlated, no secrets, sampled under load.
+Alerts/demo checks: health, stale market data, replay hash mismatch, overload rejects, disk pressure, backup failure.
+Benchmarks separate from live metrics: controlled seeded workloads, known hardware, method recorded.
+
+## 11. Testing wiring
+
+- Unit: book levels, FIFO, amend/cancel, STP, risk, tick conversion.
+- Property/invariant: random command streams, invariants after each operation.
+- Differential: A vs B book, core vs simple reference matcher, same events/trades/final book.
+- Replay: live run hash equals replay hash, snapshot+delta equals full replay.
+- Recovery: kill process, restart, recovered state equals pre-kill acknowledged state.
+- Load/benchmark: seeded mixes, latency percentiles, throughput, overload behaviour.
+- Frontend: snapshot/diff gap handling, stale state, formatting.
+- Ops: retrieval evaluation set, MCP allowlist/audit, HITL approval cannot bypass backend checks.
+- CI: build, tests, ASan/UBSan, TSan where applicable, lint/format, container build.
+
+## 12. Repository structure proposal
+
+```text
+design-doc/
+  01-parts-and-inner-machinery.md
+  02-architecture-and-wiring.md
+core/            C++20 matching engine, gateway, book A/B, events, risk
+core/tests/
+core/bench/
+frontend/        React/TypeScript finance terminal
+ops/             Python retrieval, MCP tools, incident/HITL service
+research/        Python feed generation, replay/backtest, analysis
+deploy/          Docker Compose, Caddyfile, Oracle notes, backup scripts
+docs/            runbooks, benchmark reports, failure modes, roadmap
+.github/workflows/
+README.md
+```
+
+## 13. Week sequence and cut lines
+
+Sequence after design lock:
+1. Core types, instrument config, book A, matching semantics, unit/invariant tests.
+2. Event log, snapshot, replay, differential/reference tests.
+3. Gateway, SPSC ring, API/WebSocket market data, simulator feed.
+4. Benchmark harness, A measurements, book B, before/after report.
+5. Frontend terminal routes, snapshot/diff wiring.
+6. Deploy Oracle/Compose/Caddy, CI, backups, recovery drill.
+7. Thin LLM ops slices: MCP read tools, retrieval evaluation, HITL incident draft, post-trade narration.
+8. Design doc finalisation, demo script, interview deep-dive rehearsal.
+
+Cut first if time squeezes: frontend polish, strategy complexity, post-trade LLM, FOK, Kafka enablement, extra symbols. Protect correctness, replay, benchmarks, design record.
+
+## 14. Open implementation spikes (not design locks)
+
+- Event log format/flush/group-commit exact policy.
+- Binary vs text command protocol for simulator/gateway.
+- Array book band size/rebasing thresholds from measured workloads.
+- Retrieval store choice within £0/resource budget.
+- Oracle home region capacity at signup.
+These are implementation choices inside locked architecture, to be measured/documented when built, not silently assumed.

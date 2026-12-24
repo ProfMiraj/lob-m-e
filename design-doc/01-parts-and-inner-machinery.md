@@ -1,0 +1,182 @@
+# Limit Order Book Matching Engine — Parts and Inner Machinery
+
+Status: design locked 2026-12-24. No implementation code in this document.
+Audience: hedge funds, asset managers, trading-systems interviewers.
+Claim boundary: portfolio/showcase system proving design, correctness and measurement. Not production trading experience, not a live venue.
+
+## 1. Project definition
+
+A production-shaped, single-node limit order book and matching engine in C++20, with a Python research/ops layer and a finance-terminal React frontend, deployed always-on for £0 on an Oracle Cloud Always Free Arm VM via Docker Compose and Caddy. It accepts sequenced order commands for configured instruments, maintains a price-time-priority book in integer ticks, matches limit/market orders with partial fills, cancels and amends under deterministic rules including self-trade prevention and risk limits, records every decision in an append-only event log that replays to identical state, and reports book depth, trades, position and p50/p99 latency/throughput from measured benchmarks. It deliberately excludes price prediction, custody, clearing, settlement and multi-venue routing. Internally it is a modular monolith with a single-threaded deterministic matching core fed by a gateway through an SPSC ring buffer, symbol-sharded by design, Kafka downstream only as an optional profile, and an LLM operations layer at the edges that never touches matching, risk enforcement or the latency path.
+
+## 2. First principles
+
+A limit order book is the fundamental data structure of continuous double-auction markets: resting buy orders (bids) and sell orders (asks), organised by price, then arrival time.
+
+Matching rule: price-time priority.
+- Better price always has priority: highest bid, lowest ask.
+- Same price: earlier arrival first (FIFO within a price level).
+
+The matching engine is a deterministic state machine:
+1. Accept incoming order commands: new limit/market, cancel, amend.
+2. Validate and risk-check before any mutation.
+3. Apply to the book according to fixed rules.
+4. Produce trades when an incoming order crosses the opposite side.
+5. Update positions, risk usage and audit trail as events.
+
+Core insight: events are truth, state is a cache. Book, depth, position and metrics are derived from the sequenced event log and must be rebuildable by replay.
+
+Out of scope: prediction/alpha, custody, clearing, settlement, smart order routing, multi-venue aggregation, non-deterministic external data inside the core.
+
+## 3. Locked decisions
+
+| # | Decision | Locked | Rationale / rejected alternatives |
+|---|---|---|---|
+| D1 | Integer ticks, integer quantity, no floating point in book/matching | 2026-12-24 | Exact ordering/equality, deterministic replay. Rejected float (rounding hazards), string price cast on calculation (parse cost in hot path), decimal library (collapses to ticks once tick size fixed). Conversion only at gateway/display edges. |
+| D2 | Book structure A-then-B | 2026-12-24 | A sorted map first for correctness, B tick-indexed array second behind same interface, both benchmarked. Measured optimisation, not guessed. |
+| D3 | Matching semantics | 2026-12-24 | See section 6. |
+| D4 | C++20 core | 2026-12-23 | Performance, deterministic single-threaded core, university C++ revision inside building. |
+| D5 | Modular monolith, production-ready finished-product bar | 2026-12-23 | Microservices/Kubernetes in hot path add latency/complexity. Modules with hard boundaries inside one deployable core; sidecars only at edges. |
+| D6 | All four LLM layers at edges, never hot path | 2026-12-22 | Ops/incident HITL, evaluated retrieval, read-mostly MCP tools, post-trade analysis. Sequenced after core correct and measured. |
+| D7 | Oracle Cloud Always Free Arm VM, £0 | 2026-12-23 | No money for servers/cloud. AWS scrapped, local-first rejected, sleeping demos rejected. VM is disposable operability proof, backups off-box, benchmarks on known hardware separately. |
+| D8 | Finance-terminal frontend | 2026-12-23 | Bloomberg/FactSet-style design language without copying proprietary UI: density, dark terminal, tabular numerals, colour-as-meaning, keyboard-first, panels. |
+| D9 | Gateway -> SPSC ring buffer -> single-threaded core, overload reject | 2026-12-24 | Decouples network from matching, no locks, deterministic order, bounded queue/backpressure. |
+| D10 | Kafka downstream only, optional profile, £0 guardrails | 2026-12-24 | Self-hosted KRaft single broker, off by default, short retention, capped resources. Core correctness independent of Kafka. |
+| D11 | Docker Compose + Caddy deployment | 2026-12-24 | Lighter than Coolify on 2 OCPU/12 GB, infrastructure visible in repo. Coolify rejected for overhead. |
+| D12 | React routes | 2026-12-24 | `/`, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`. |
+
+Tick definition: smallest allowed price step per instrument. Example tick size £0.01: £355.06 = 35506 ticks, valid; £100.005 = half-tick, rejected at gateway. Valid prices are any integer multiple of tick size.
+
+Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, STP Self-Trade Prevention, SPSC Single Producer Single Consumer.
+
+## 4. Parts inventory
+
+### 4.1 Matching core (C++20)
+- Instrument config: symbol, tick size, lot size, price band, risk limits, STP mode.
+- Order: engine order ID, client order ID, account/owner, symbol, side, type, price ticks, quantity, remaining, time-in-force, sequence, arrival timestamp (ingress-stamped, journaled).
+- Price level: aggregate quantity, order count, FIFO queue/intrusive list of orders.
+- Book: bid side, ask side, best bid/ask access, depth aggregates.
+- Order index: hash map order ID -> order for O(1) cancel/amend lookup. Hash map is side index, not book structure, because matching needs ordered best/next/depth queries.
+- Matching loop: cross check, fill generation, level depletion, remainder handling.
+- Risk/STP checks before mutation.
+- Event emission: accepted, rejected, trade, cancelled, amended, expired.
+- Invariant checker (debug/test builds): uncrossed book, quantity conservation, no over-fill, FIFO order, index/book correspondence.
+
+### 4.2 Gateway
+- Network/API ingress, format validation, decimal-to-tick conversion, on-tick check.
+- Sequence assignment and ingress timestamping. Determinism requires time/sequence taken once at ingress and journaled, never read inside core during replay.
+- Duplicate client order ID detection.
+- Push to SPSC ring; overload reject when full.
+- Execution report / reject response routing.
+
+### 4.3 SPSC ring buffer
+- Fixed capacity, preallocated command slots, single producer (gateway), single consumer (matching thread).
+- No locks, no allocation in steady state, cache-line padding to avoid false sharing.
+- Bounded: full means backpressure/reject, never unbounded queue or silent drop.
+
+### 4.4 Event log, snapshot, replay
+- Append-only log: every accepted command and resulting event, strictly increasing sequence, CRC/framing, flush policy documented.
+- Snapshot: book/position/risk state at sequence N.
+- Recovery: load snapshot, replay events after N; or full replay from genesis.
+- Determinism proof: replay hash equals live hash for same log.
+- Group commit option: commands queued together share one flush; acknowledgement semantics documented explicitly.
+
+### 4.5 Market data / reporting
+- Depth snapshot + incremental diffs, sequence numbers, gap detection and resnapshot.
+- Trades tape, best bid/ask, spread, mid.
+- Position and risk usage per account/symbol.
+- Metrics: throughput, core latency, end-to-end latency, reject counts by reason, queue depth.
+
+### 4.6 Python research/ops layer
+- Feed/order-flow generation, replay/backtest driver, strategy simulation, benchmark harness support, analysis notebooks/scripts.
+- Never in matching path.
+
+### 4.7 LLM operations layer (edges only)
+- Evaluated retrieval over incidents, runbooks, reference data, design docs. Retrieval quality gated with labelled queries, e.g. nDCG/recall, mirroring financial-series retrieval discipline.
+- Read-mostly MCP tools: show book, explain reject, search events, summarise incident, compare replay hashes. Allowlist, audit log, no direct book mutation.
+- Incident automation with human-in-the-loop approval: LLM drafts, human approves in frontend, backend executes approved action and audits actor/action/time.
+- Post-trade/backtest analysis narrating measured numbers only, no invented alpha.
+- Failure isolation: LLM/retrieval/MCP down means matching continues.
+
+### 4.8 React finance-terminal frontend
+Routes locked D12. Display/interaction only, no matching or money maths beyond formatting. WebSocket snapshot + throttled diffs, sequence-gap resnapshot, stale-data indicators, tabular numerals, colour reserved for meaning.
+
+### 4.9 Deployment/operability
+Oracle Always Free Arm VM, Docker Compose services, Caddy HTTPS reverse proxy, GitHub CI, health checks, structured logs, metrics, backups of event log/snapshots off-box, restart recovery by replay. Kafka optional profile downstream.
+
+## 5. Data model
+
+Commands (inbound intentions): NewOrder, CancelOrder, AmendOrder.
+Events (decisions/facts): OrderAccepted, OrderRejected, Trade, OrderCancelled, OrderAmended, OrderExpired, RiskReject.
+State (derived): book levels, best bid/ask, depth, positions, risk usage, metrics.
+Reference/config (slow-changing): instruments, tick/lot/bands, accounts, risk limits, STP mode.
+
+Primary entities: Instrument, Order, PriceLevel, Book, Trade, Position, Event.
+
+Invariants:
+- Price-time priority never violated.
+- Book never crossed after matching completes: best bid < best ask, or one side empty.
+- No order over-filled; filled + remaining = original quantity, amendments accounted.
+- Quantity conserved across trades.
+- STP applied consistently, cancel-newest.
+- Risk checked before mutation that could breach it.
+- Sequence strictly increasing, gap-free for accepted commands, every decision produces event(s).
+- Replay produces bit-identical state/hash.
+
+## 6. Matching semantics (locked)
+
+- Amend price change or quantity increase: loses queue position, goes to back of relevant level.
+- Amend quantity decrease, same price: keeps queue position.
+- Market order: fills against available opposite side in price-time order, remainder cancelled, never rests.
+- Limit order crossing: fills at resting prices level by level until limit reached or quantity exhausted; remainder rests (GTC) or cancels (IOC).
+- Execution price: resting order price, aggressor receives price improvement.
+- STP cancel-newest: incoming order that would match own resting order is cancelled/rejected with STP reason, resting order remains. Partial self-cross handling must be specified in tests before implementation.
+- Time-in-force: GTC and IOC in week one, FOK only if time.
+- Partial fills supported at order and level granularity.
+
+Order lifecycle states: received -> validated/risk-checked -> accepted/resting or partially filled -> filled / cancelled / rejected / expired. Amend creates amended event and possible re-queue. Terminal states never transition.
+
+Reject reasons (event with reason code, no book mutation): invalid tick/quantity/instrument, duplicate client ID, unknown order for cancel/amend, already terminal, risk limit, price collar/fat-finger, STP, market halted, overload/ring full, sequence/session error.
+
+## 7. Book structures A and B
+
+A sorted map: `map<price_ticks, PriceLevel>` per side.
+- O(log n) level find/insert, any price, sparse book fine, ordered depth natural.
+- Pointer chasing, per-level allocation, cache misses dominate at scale.
+
+B tick-indexed array: vector of levels indexed by tick offset from base price.
+- O(1) level access, contiguous, cache-friendly, cached best index.
+- Needs bounded band, empty-level scanning, rebasing on drift, memory waste if sparse/wide.
+
+Same interface, differential tests against reference/simple model, benchmark identical workloads, report before/after. Hash-map order index in both.
+
+## 8. Performance and measurement contract
+
+Report measured numbers only, with method:
+- Workload: seeded order flow mix, symbol count, book depth, cancel/amend ratio.
+- Environment: CPU, cores, compiler, flags, OS, pinning/governor if used.
+- Core latency: ring dequeue to event emission.
+- End-to-end latency: gateway receipt to event publication. Reported separately, never blended.
+- Percentiles p50/p90/p99/p99.9/max, throughput orders/events per second, repetitions, median and spread.
+- Oracle VM numbers labelled operability/demo only, not benchmark claims.
+- Optimisations logged whether they helped or not.
+
+## 9. Failure modes
+
+- Crash before log flush: acknowledgement semantics define what may be lost; no acknowledged order lost is the target, group commit trade-off documented.
+- Ring full: overload reject, metric/alert.
+- Kafka down: matching continues, downstream catches up from log.
+- Frontend disconnect/gap: resnapshot.
+- LLM/retrieval down: ops degraded, matching unaffected.
+- Oracle VM reclaimed/lost: redeploy from repo, restore log/snapshot backup, replay.
+- Price drift beyond array band (B): rebase or reject outside band per instrument config, tested.
+- Duplicate/replayed commands: client ID + sequence idempotency checks.
+
+## 10. Reference bar
+
+Production-level references only: exchange-core (Java LMAX Disruptor pipeline, journaling, risk separation), Liquibook (C++ matcher boundaries, licence unclear, study only), CppTrader (C++ module boundaries), LMAX Disruptor pattern. Junior portfolio LOB repos rejected as design authority. No public repo matches full system; value is assembling production patterns correctly and measurably, explaining every decision without copying.
+
+## 11. Cut order if time squeezes
+
+Protect: core correctness, invariants/property/differential tests, event log/replay, benchmarks, design docs.
+Cut first: dashboard polish, strategy complexity, post-trade LLM layer, FOK, Kafka profile enablement, extra symbols/accounts.
+LLM layers sequence after core correct and measured; thin slices, MCP tools first as substrate.
