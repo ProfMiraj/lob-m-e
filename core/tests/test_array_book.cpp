@@ -133,6 +133,34 @@ void best_after_top_level_empties() {
   CHECK(moved.find(5) && moved.remove(5) && !moved.best(kBuy) && moved.size() == 0);
 }
 
+// A side that empties has no next best level, so nothing is scanned, however wide the band is. Each
+// cycle empties each side by remove, by an amend that moves its only order, and by fill, with its
+// best price up to a whole band away from the scan's end. A scan to that end each time would visit
+// 750 billion levels and run far past this test's TIMEOUT (CMakeLists.txt). No clock is read.
+void emptied_side_is_not_scanned() {
+  ArrayBook b({1, 1'000'000});
+  const EventHeader h{kEventSchemaVersion, 1, 1};
+  for (int cycle = 0; cycle < 125'000; ++cycle) {
+    for (const Side s : {kBuy, kSell}) {
+      const PriceTicks better = s == kBuy ? 1'000'000 : 1;
+      const PriceTicks worse = s == kBuy ? 999'999 : 2;
+      const auto fill_one = [&] {
+        Order taker = resting(9, opposite(s), better, 1);
+        return std::holds_alternative<Trade>(b.fill(taker, h));
+      };
+      CHECK(b.add(resting(1, s, better, 1)) && b.best(s) == better);
+      CHECK(b.remove(1) && !b.best(s) && !b.front(s));                 // empty by remove
+      CHECK(b.add(resting(2, s, worse, 1)) && b.best(s) == worse);     // full again, worse price
+      CHECK(b.add(resting(3, s, better, 1)) && b.best(s) == better);
+      CHECK(fill_one() && b.best(s) == worse && b.front(s)->id == 2);  // not empty: the scan
+      CHECK(std::holds_alternative<OrderAmended>(b.amend(2, better, 1, h)));  // empty by amend,
+      CHECK(b.best(s) == better && b.front(s)->id == 2);                      // full again, better
+      CHECK(fill_one() && !b.best(s) && !b.front(s));                  // empty by fill
+    }
+  }
+  CHECK(b.size() == 0);
+}
+
 // Without lob::submit's band check (PriceCollar), a GTC limit priced outside the band that Book B
 // cannot rest is not lost unseen: lob::execute cancels its remainder.
 void outside_band_remainder_cancelled() {
@@ -147,6 +175,7 @@ void outside_band_remainder_cancelled() {
 int main() {
   band_edges();
   best_after_top_level_empties();
+  emptied_side_is_not_scanned();
   outside_band_remainder_cancelled();
   return 0;
 }
