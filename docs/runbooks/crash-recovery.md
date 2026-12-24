@@ -56,3 +56,22 @@ What the drill does not prove: `SIGKILL` stops the process, not the machine, so 
 
 ## Drill record
 
+One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The output of the script, unchanged:
+
+```text
+crash recovery drill, 2026-12-24T22:37:30Z, Darwin arm64
+cycle 1: {"event":"recovered","records":34612,"last_sequence":24256,"snapshot_record":30071,"cut_bytes":0,"recovery_us":35373,"state_hash":"da2f43302eb25560"}
+42224 acknowledgements, sequences 1 to 24192, all in the recovered log, which ends at sequence 24256
+cycle 1: a full replay from record 1 gives the same state hash
+cycle 2: {"event":"recovered","records":74680,"last_sequence":52160,"snapshot_record":70024,"cut_bytes":0,"recovery_us":124311,"state_hash":"364d5a5cd2cd9dd6"}
+49041 acknowledgements, sequences 24257 to 52098, all in the recovered log, which ends at sequence 52160
+cycle 2: a full replay from record 1 gives the same state hash
+cycle 3: {"event":"recovered","records":156585,"last_sequence":109120,"snapshot_record":150058,"cut_bytes":0,"recovery_us":217112,"state_hash":"da14bce96b9dfbc2"}
+100567 acknowledgements, sequences 52161 to 109076, all in the recovered log, which ends at sequence 109120
+cycle 3: a full replay from record 1 gives the same state hash
+commit 882f85d8fe1a2f382281061f9d31a67b23a3824f
+damaged log: lob_core refused to start and exited with 1
+DRILL PASSED
+```
+
+Recovery took 35 ms, 124 ms and 217 ms for logs of 34,612, 74,680 and 156,585 records. These are three single measurements on a busy machine, not a benchmark. No kill in this run left a torn write (`cut_bytes` is 0). `test_recovery` covers torn writes.
