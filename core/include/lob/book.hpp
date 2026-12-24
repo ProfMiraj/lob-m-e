@@ -2,13 +2,16 @@
 // Order book (T03). The OrderBook concept is the interface Book A (MapBook, here) and Book B
 // (T20, tick-indexed array) both satisfy, so matching (T04) is written once, as a template over
 // it, with no virtual calls (design D2). The book only stores resting orders: validation, risk,
-// crossing and lifecycle events are the engine's work.
+// crossing and the order's own lifecycle events are the engine's work. fill (T04) applies
+// lob::fill to the stored resting order so its level total stays right.
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <functional>
 #include <list>
 #include <map>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include "lob/model.hpp"
@@ -22,10 +25,11 @@ struct LevelView {
 };
 
 template <class B>
-concept OrderBook = requires(B& b, const B& cb, const Order& o, OrderId id, Side s,
-                             std::size_t n) {
+concept OrderBook = requires(B& b, const B& cb, const Order& o, Order& a, const EventHeader& h,
+                             OrderId id, Side s, std::size_t n) {
   { b.add(o) } -> std::same_as<bool>;
   { b.remove(id) } -> std::same_as<std::optional<Order>>;
+  { b.fill(a, h) } -> std::same_as<Event>;
   { cb.find(id) } -> std::same_as<const Order*>;
   { cb.best(s) } -> std::same_as<std::optional<PriceTicks>>;
   { cb.depth(s, n) } -> std::same_as<std::vector<LevelView>>;
@@ -52,6 +56,13 @@ class MapBook {
   std::unordered_map<OrderId, std::list<Order>::iterator> index_;
 
  public:
+  // Not copyable: a copy's index_ would point into the original's lists. A move keeps the list
+  // nodes, so the index stays valid.
+  MapBook() = default;
+  MapBook(const MapBook&) = delete;
+  MapBook& operator=(const MapBook&) = delete;
+  MapBook(MapBook&&) = default;
+  MapBook& operator=(MapBook&&) = default;
   // Rests o at the back of its price level. Refused (false, nothing changes) if o is not live,
   // has nothing remaining, or its id is already resting.
   [[nodiscard]] bool add(const Order& o) {
@@ -77,6 +88,25 @@ class MapBook {
       if (l->second.orders.empty()) levels.erase(l);
     });
     return o;
+  }
+  // One match of the aggressor against the first resting order in priority on the other side,
+  // for the smaller of the two remaining quantities, through lob::fill (its event is returned).
+  // A filled resting order leaves the book. Price crossing is the caller's check. An empty side
+  // refuses (OrderRejected InvalidState) and changes nothing.
+  Event fill(Order& aggressor, const EventHeader& h) {
+    return on(*this, opposite(aggressor.side), [&](auto& levels) -> Event {
+      if (levels.empty()) return detail::refuse(aggressor, h);
+      const auto l = levels.begin();
+      Order& r = l->second.orders.front();
+      const Event e = lob::fill(aggressor, r, std::min(aggressor.remaining, r.remaining), h);
+      if (const auto* t = std::get_if<Trade>(&e)) l->second.quantity -= t->quantity;
+      if (r.remaining == 0) {
+        index_.erase(r.id);
+        l->second.orders.pop_front();
+        if (l->second.orders.empty()) levels.erase(l);
+      }
+      return e;
+    });
   }
   const Order* find(OrderId id) const {
     const auto it = index_.find(id);
@@ -109,4 +139,5 @@ class MapBook {
   std::size_t size() const { return index_.size(); }
 };
 static_assert(OrderBook<MapBook>);
+static_assert(!std::is_copy_constructible_v<MapBook> && !std::is_copy_assignable_v<MapBook>);
 }  // namespace lob
