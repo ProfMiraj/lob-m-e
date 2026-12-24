@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from lob_ops import hitl, retrieval
+from lob_ops import hitl, retrieval, tools
 
 
 class FakeBackend:
@@ -108,3 +108,16 @@ def test_audit_shows_actor_proposal_approval_result(audit):
     last = recs[-1]
     assert last["proposal"] == p.id and last["approver"] == "alice" and last["result"] == {"status": "accepted"}
     assert any(r.get("tool") == "search_events" for r in audit())  # evidence fetch audited too
+
+
+def test_huge_backend_result_is_capped_in_audit(audit):
+    class Loud(FakeGateway):
+        def submit(self, command):
+            return {"status": "accepted", "echo": "z" * 5_000_000}
+    q = queue(Loud())
+    p = q.draft(TRIGGER)
+    q.decide(p.id, "alice", True)
+    q.execute(p.id, "alice")
+    rec = audit()[-1]
+    assert rec["event"] == "executed" and rec["result"]["truncated_bytes"] > 5_000_000
+    assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES

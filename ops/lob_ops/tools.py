@@ -160,7 +160,7 @@ def audit_path() -> Path:
 
 
 AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
-_BULKY = ("tool", "args", "error")  # caller-controlled fields that can be large
+_BULKY = ("tool", "args", "error", "action", "result", "citations")  # fields that can be large (last 3: HITL, T32)
 
 
 def _audit(record: dict) -> None:
