@@ -1,0 +1,336 @@
+// T12 acceptance: crash recovery (core/src/log/recovery.hpp) and the engine that takes up its
+// state. "Clause N" is issue #12's Nth acceptance criterion. With no argument it runs the tests,
+// in one temp directory, removed at exit (also after a failed CHECK). The kill itself needs a
+// second process: docs/runbooks/crash-recovery-drill.sh runs this binary as the process it kills
+// and as the check on what the client saw, and lob_core as the restarted core:
+//   test_recovery load <seed>          engine under load on $LOB_LOG_DIR/DEMO.log until killed;
+//                                      each execution report becomes one line on stdout
+//   test_recovery check <log> <acks>   every report the client received is in the log
+#include <unistd.h>
+#include <algorithm>
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <random>
+#include <span>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+#include "check.hpp"
+#include "engine/engine.hpp"
+#include "lob/state_hash.hpp"
+#include "log/recovery.hpp"
+#include "seeded_workload.hpp"
+using namespace lob;
+using engine::ExecutionReport;
+using test::kBuy;
+using test::kGtc;
+using test::kNoLimit;
+using test::kSell;
+using test::kT0;
+using K = engine::ReportKind;
+namespace fs = std::filesystem;
+namespace {
+using Bytes = std::vector<unsigned char>;
+struct TempDir {
+  fs::path path = fs::temp_directory_path() / ("lob-recovery-" + std::to_string(::getpid()));
+  TempDir() {
+    fs::remove_all(path);
+    fs::create_directories(path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+Bytes bytes(const fs::path& f) {
+  std::ifstream in(f, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+void put(const fs::path& f, const Bytes& b, std::size_t n) {
+  std::ofstream(f, std::ios::binary | std::ios::trunc)
+      .write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(n));
+}
+bool refuses(const fs::path& log, const fs::path& snap) {
+  try {
+    (void)recovery::recover(log, snap);
+  } catch (const std::runtime_error&) {
+    return true;
+  }
+  return false;
+}
+Instrument demo() {
+  return {"DEMO", {1, 2}, 1, {1, 1'000'000}, {kNoLimit, kNoLimit, kNoLimit, kNoLimit}};
+}
+
+// A seeded run, committed after every command, with where the log and the state stood each time.
+struct Point {
+  std::uintmax_t bytes;
+  std::uint64_t record;
+  Sequence sequence;
+  std::string hash;
+};
+struct Run {
+  fs::path log, snap;  // the snapshot was taken after command kSnapshotAt
+  std::vector<Point> points;
+};
+constexpr std::size_t kCommands = 300, kSnapshotAt = 150;
+Run seeded_run(const TempDir& tmp, const std::string& name) {
+  Run r{tmp.path / (name + ".log"), tmp.path / (name + ".snap"), {}};
+  test::Engine e(r.log, 12);
+  for (std::size_t i = 1; i <= kCommands; ++i) {
+    e.step();
+    e.log.commit();
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016" PRIx64,
+                  state_hash(e.s.book, e.s.risk, e.s.last_id, std::span<const Trade>(e.trades)));
+    r.points.push_back({fs::file_size(r.log), e.s.record, e.s.sequence, hex});
+    if (i == kSnapshotAt) snapshot::write(r.snap, e.s, e.log, 1);
+  }
+  return r;
+}
+
+// Clause 1, a crash inside a log write. The log is cut at every byte of its last 10 commands: each
+// time recovery gives the state after the last whole command, which is the last one that could
+// have been acknowledged, and leaves a log that ends there.
+void torn_tail_is_cut_to_the_last_whole_command(const TempDir& tmp) {
+  const Run run = seeded_run(tmp, "torn");
+  const Bytes all = bytes(run.log);
+  const fs::path log = tmp.path / "cut.log";
+  bool inside_command = false;  // some cut fell between two whole records of one command
+  std::size_t last = kCommands - 11;
+  for (std::size_t n = run.points[last].bytes; n <= all.size(); ++n) {
+    while (last + 1 < run.points.size() && run.points[last + 1].bytes <= n) ++last;
+    const Point& want = run.points[last];
+    put(log, all, n);
+    inside_command = inside_command || (n != want.bytes && eventlog::scan(log).status ==
+                                                               eventlog::Status::Clean);
+    const auto got = recovery::recover(log, run.snap);
+    CHECK(got.records == want.record && got.state.record == want.record);
+    CHECK(got.last_sequence == want.sequence && got.state_hash == want.hash);
+    CHECK(got.cut_bytes == n - want.bytes && fs::file_size(log) == want.bytes);
+  }
+  CHECK(inside_command && last == kCommands - 1);
+}
+
+// The snapshot is used when valid, passed over for a full replay when invalid, and the three ways
+// give one state. With no log and no snapshot the state is empty: a first start.
+void snapshot_or_full_replay_give_one_state(const TempDir& tmp) {
+  const Run run = seeded_run(tmp, "snap");
+  const Point& end = run.points.back();
+  const auto with = recovery::recover(run.log, run.snap);
+  CHECK(with.snapshot_record == run.points[kSnapshotAt - 1].record);
+  CHECK(with.state_hash == end.hash && with.snapshot_refused.empty() && with.cut_bytes == 0);
+  const auto without = recovery::recover(run.log, tmp.path / "none.snap");
+  CHECK(without.snapshot_record == 0 && without.state_hash == end.hash);
+  CHECK(without.snapshot_refused.empty());
+
+  Bytes b = bytes(run.snap);
+  b[b.size() / 2] ^= 1;
+  put(run.snap, b, b.size());
+  const auto invalid = recovery::recover(run.log, run.snap);
+  CHECK(invalid.snapshot_record == 0 && invalid.state_hash == end.hash);
+  CHECK(invalid.snapshot_refused.find("hash mismatch") != std::string::npos);
+
+  const auto first = recovery::recover(tmp.path / "none.log", tmp.path / "none.snap");
+  CHECK(first.records == 0 && first.last_sequence == 0 && first.state.book.size() == 0);
+}
+
+// Clause 1: when acknowledged records may be gone, recovery refuses, so no gateway opens, and
+// leaves the files as they were.
+void lost_or_damaged_records_are_refused(const TempDir& tmp) {
+  const Run run = seeded_run(tmp, "lost");
+  const Bytes all = bytes(run.log), snap = bytes(run.snap);
+  const Point& taken = run.points[kSnapshotAt - 1];
+
+  // The log ends one command before the snapshot: whole records, then a torn one.
+  for (const std::size_t n : {run.points[kSnapshotAt - 2].bytes, taken.bytes - 1}) {
+    put(run.log, all, n);
+    CHECK(refuses(run.log, run.snap));
+    CHECK(bytes(run.log).size() == n && bytes(run.snap) == snap);
+  }
+  // It ends at the snapshot's record: nothing is missing.
+  put(run.log, all, taken.bytes);
+  CHECK(recovery::recover(run.log, run.snap).state_hash == taken.hash);
+  // It is empty or missing, under a valid snapshot and an invalid one.
+  const fs::path bad = tmp.path / "bad.snap";
+  put(bad, snap, snap.size() - 1);
+  put(run.log, all, 0);
+  CHECK(refuses(run.log, run.snap) && refuses(run.log, bad));
+  fs::remove(run.log);
+  CHECK(refuses(run.log, run.snap) && refuses(run.log, bad) && !fs::exists(run.log));
+
+  // One bit flipped before the snapshot, then after it.
+  for (const std::size_t at : {taken.bytes / 2, taken.bytes + 60}) {
+    Bytes b = all;
+    b[at] ^= 1;
+    put(run.log, b, b.size());
+    CHECK(refuses(run.log, run.snap));
+    CHECK(bytes(run.log) == b);
+  }
+}
+
+// The restarted engine continues the log: the next order id, and reports to the owner of an order
+// that rested before the restart. It refuses a state that does not cover the whole log.
+void engine_resumes_the_recovered_state(const TempDir& tmp) {
+  const fs::path log = tmp.path / "resume.log", snap = tmp.path / "resume.snap";
+  const auto order = [](Sequence s, AccountId a, ClientOrderId client, Side side) {
+    return NewOrder{s, kT0, client, a, side, OrderType::Limit, kGtc, 100, 5};
+  };
+  auto ring = std::make_unique<gateway::CommandRing>();
+  CHECK(ring->try_push(order(1, 1, 11, kSell)));
+  engine::Engine(demo(), *ring, log, [](const ExecutionReport&) {}).stop();
+
+  auto rec = recovery::recover(log, snap);
+  CHECK(rec.last_sequence == 1 && rec.state.last_id == 1);
+  std::vector<ExecutionReport> got;
+  engine::Engine again(demo(), *ring, log, [&](const ExecutionReport& r) { got.push_back(r); },
+                       std::move(rec.state), snap);
+  CHECK(ring->try_push(order(rec.last_sequence + 1, 2, 21, kBuy)));
+  again.stop();
+  const std::vector<ExecutionReport> want{
+      {K::Accepted, 2, 2, 21, 2, 100, 5, 5, {}},
+      {K::Fill, 2, 2, 21, 2, 100, 5, 0, {}},
+      {K::Fill, 2, 1, 11, 1, 100, 5, 0, {}},
+  };
+  CHECK(got == want && again.last_id() == 2);
+
+  bool refused = false;
+  try {
+    engine::Engine stale(demo(), *ring, log, [](const ExecutionReport&) {});
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  CHECK(refused);
+}
+
+// ---- The two processes of the drill.
+
+// What the client keeps of a report, and what the log says it must have been.
+struct Ack {
+  Sequence sequence;
+  OrderId id;
+  int kind;
+  Quantity remaining;
+  bool operator==(const Ack&) const = default;
+};
+
+// Runs until it is killed. The client's side of the wire is stdout, one write per report: what is
+// in the file was acknowledged.
+int load(std::uint64_t seed) {
+  ::alarm(120);  // a load that nobody kills ends itself
+  std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
+  const fs::path log = eventlog::default_dir() / "DEMO.log";
+  const fs::path snap = snapshot::default_dir() / "DEMO.snap";
+  auto rec = recovery::recover(log, snap);
+  OrderId ids = rec.state.last_id;
+  auto ring = std::make_unique<gateway::CommandRing>();
+  engine::Engine eng(
+      demo(), *ring, log,
+      [](const ExecutionReport& r) {
+        std::printf("%" PRIu64 " %" PRIu64 " %d %" PRId64 "\n", r.sequence, r.order_id,
+                    static_cast<int>(r.kind), r.remaining);
+      },
+      std::move(rec.state), snap);
+  std::mt19937_64 rng(seed);
+  const auto pick = [&](std::uint64_t n) { return rng() % n; };
+  // shortcut: stamps the sequence itself; use the Gateway once it can start past sequence 1.
+  for (Sequence seq = rec.last_sequence + 1;; ++seq) {
+    const TimestampNs at = kT0 + static_cast<TimestampNs>(seq);
+    const auto price = static_cast<PriceTicks>(9'995 + pick(11));
+    const auto lots = static_cast<Quantity>(1 + pick(9));
+    const OrderId id = 1 + ids - pick(std::min<OrderId>(ids, 64) + 1);  // a recent one, or unknown
+    const auto roll = pick(10);
+    Command c = CancelOrder{seq, at, 0, id};
+    if (roll < 6) {
+      ++ids;
+      c = NewOrder{seq, at, ids, 1 + pick(4), pick(2) ? kBuy : kSell, OrderType::Limit, kGtc,
+                   price, lots};
+    } else if (roll < 8) {
+      c = AmendOrder{seq, at, 0, id, price, lots};
+    }
+    while (!ring->try_push(c)) std::this_thread::yield();  // full: the engine is behind
+  }
+}
+
+// Clause 1: the reports the client received are one unbroken run of the reports that the log's
+// events give, value for value.
+int check(const fs::path& log, const fs::path& file) {
+  std::vector<Ack> want;
+  std::map<OrderId, Quantity> open;  // lots still open, which a reject reports
+  const auto scan = eventlog::scan(log, [&](const eventlog::Record& r) {
+    std::visit(
+        [&](const auto& e) {
+          using T = std::decay_t<decltype(e)>;
+          const auto add = [&](K kind, OrderId id, Quantity left) {
+            open[id] = left;
+            want.push_back({e.header.sequence, id, static_cast<int>(kind), left});
+          };
+          if constexpr (std::is_same_v<T, OrderAccepted>) {
+            add(K::Accepted, e.order.id, e.order.remaining);
+          } else if constexpr (std::is_same_v<T, Trade>) {
+            add(K::Fill, e.aggressor_id, e.aggressor_remaining);
+            add(K::Fill, e.resting_id, e.resting_remaining);
+          } else if constexpr (std::is_same_v<T, OrderCancelled>) {
+            add(K::Cancelled, e.order_id, 0);
+          } else if constexpr (std::is_same_v<T, OrderAmended>) {
+            add(K::Amended, e.order_id, e.remaining);
+          } else if constexpr (std::is_same_v<T, OrderExpired>) {
+            add(K::Expired, e.order_id, 0);
+          } else {
+            add(K::Rejected, e.order_id, open[e.order_id]);
+          }
+        },
+        r.event);
+  });
+  CHECK(scan.status == eventlog::Status::Clean);
+
+  std::vector<Ack> acks;
+  std::ifstream in(file);
+  // A last line without its newline was cut by the kill: the client did not receive it.
+  for (std::string line; std::getline(in, line) && !in.eof();) {
+    Ack a{};
+    CHECK(std::istringstream(line) >> a.sequence >> a.id >> a.kind >> a.remaining);
+    acks.push_back(a);
+  }
+  CHECK(!acks.empty());
+  const auto from = std::find_if(want.begin(), want.end(), [&](const Ack& a) {
+    return a.sequence == acks.front().sequence;
+  });
+  const auto lost = std::mismatch(acks.begin(), acks.end(), from, want.end()).first;
+  if (lost != acks.end()) {
+    std::printf("acknowledged but not in the log: sequence %" PRIu64 ", order %" PRIu64 "\n",
+                lost->sequence, lost->id);
+    return 1;
+  }
+  std::printf("%zu acknowledgements, sequences %" PRIu64 " to %" PRIu64
+              ", all in the recovered log, which ends at sequence %" PRIu64 "\n",
+              acks.size(), acks.front().sequence, acks.back().sequence, scan.last_sequence);
+  return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  const std::string mode = argc > 1 ? argv[1] : "";
+  if (mode == "load" && argc == 3) return load(std::strtoull(argv[2], nullptr, 10));
+  if (mode == "check" && argc == 4) return check(argv[2], argv[3]);
+  CHECK(argc == 1);
+  const TempDir tmp;
+  torn_tail_is_cut_to_the_last_whole_command(tmp);
+  snapshot_or_full_replay_give_one_state(tmp);
+  lost_or_damaged_records_are_refused(tmp);
+  engine_resumes_the_recovered_state(tmp);
+  return 0;
+}

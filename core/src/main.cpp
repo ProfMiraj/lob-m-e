@@ -1,12 +1,15 @@
-// lob_core: runs the matching engine for one instrument until SIGINT or SIGTERM, then stops it
-// cleanly (design-doc/02 6.2). Requests reach its ring through the API edge (T17); until then
-// nothing feeds it.
+// lob_core: recovers one instrument's state from its snapshot and event log, runs its matching
+// engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
+// its ring through the API edge (T17); until then nothing feeds it.
 #include <pthread.h>
+#include <chrono>
 #include <csignal>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <utility>
 #include "engine/engine.hpp"
+#include "log/recovery.hpp"
 int main() {
   // Blocked before any thread starts, so every thread inherits the mask and only sigwait gets them.
   sigset_t stop;
@@ -21,8 +24,23 @@ int main() {
   try {
     auto ring = std::make_unique<lob::gateway::CommandRing>();  // slots are inline: heap
     const auto log = lob::eventlog::default_dir() / (ins.symbol + ".log");
-    // T17 routes the reports to the requesters.
-    lob::engine::Engine engine(ins, *ring, log, [](const lob::engine::ExecutionReport&) {});
+    const auto snapshot = lob::snapshot::default_dir() / (ins.symbol + ".snap");
+    // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
+    const auto start = std::chrono::steady_clock::now();
+    auto recovered = lob::recovery::recover(log, snapshot);
+    // T17 routes the reports to the requesters, and starts its gateway at last_sequence + 1.
+    lob::engine::Engine engine(ins, *ring, log, [](const lob::engine::ExecutionReport&) {},
+                               std::move(recovered.state), snapshot);
+    const auto took = std::chrono::steady_clock::now() - start;
+    if (!recovered.snapshot_refused.empty())
+      std::cerr << "lob-m-e core: " << recovered.snapshot_refused
+                << "; replayed the whole log instead" << std::endl;
+    std::cout << "{\"event\":\"recovered\",\"records\":" << recovered.records
+              << ",\"last_sequence\":" << recovered.last_sequence
+              << ",\"snapshot_record\":" << recovered.snapshot_record
+              << ",\"cut_bytes\":" << recovered.cut_bytes << ",\"recovery_us\":"
+              << std::chrono::duration_cast<std::chrono::microseconds>(took).count()
+              << ",\"state_hash\":\"" << recovered.state_hash << "\"}" << std::endl;
     std::cout << "lob-m-e core " << lob::kVersion << ": " << ins.symbol
               << " matching thread running, event log " << log.string() << std::endl;
     int sig = 0;

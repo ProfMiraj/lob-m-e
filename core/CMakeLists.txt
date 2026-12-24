@@ -20,9 +20,10 @@ target_compile_features(lob_headers INTERFACE cxx_std_20)
 add_library(lob_gateway STATIC src/gateway/price_convert.cpp src/gateway/gateway.cpp)
 target_include_directories(lob_gateway PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_gateway PUBLIC lob_headers)
-# Event log (T09), snapshot (T10) and replay (T11): file I/O, so outside core/include like the
-# gateway.
-add_library(lob_log STATIC src/log/event_log.cpp src/log/snapshot.cpp src/log/replay.cpp)
+# Event log (T09), snapshot (T10), replay (T11) and recovery (T12): file I/O, so outside
+# core/include like the gateway.
+add_library(lob_log STATIC src/log/event_log.cpp src/log/snapshot.cpp src/log/replay.cpp
+            src/log/recovery.cpp)
 target_include_directories(lob_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_log PUBLIC lob_headers)
 # Replay report CLI (T11). The report's git SHA is HEAD when CMake configured the build.
@@ -90,6 +91,12 @@ add_dependencies(test_replay lob_replay)
 target_compile_definitions(test_replay PRIVATE LOB_REPLAY_EXE="$<TARGET_FILE:lob_replay>"
                            LOB_REPLAY_REPORT="${CMAKE_BINARY_DIR}/replay-report.json")
 target_link_libraries(test_engine PRIVATE lob_engine)
+target_link_libraries(test_recovery PRIVATE lob_engine)
+# T12: the runbook's scripted kill and restart, on the binaries of this build.
+add_test(NAME crash_recovery_drill
+         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../docs/runbooks/crash-recovery-drill.sh
+                 $<TARGET_FILE_DIR:lob_core>)
+set_tests_properties(crash_recovery_drill PROPERTIES TIMEOUT 300)
 target_link_libraries(test_bench PRIVATE lob_bench_lib)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   foreach(t lob_core lob_gateway lob_log lob_engine lob_replay lob_bench_lib lob_bench
