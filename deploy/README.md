@@ -56,4 +56,17 @@ docker compose up -d --wait
 
 ## Kafka (off by default)
 
-`docker compose --profile kafka up -d`. Downstream only (T29).
+`docker compose --profile kafka up -d` starts two extra services (T29):
+
+- `kafka`: one KRaft broker. 512 MiB heap, 0.4 CPU / 1 GiB cap, one partition, retention 24 h or 1 GiB per partition, whichever comes first.
+- `kafka-publisher`: `python -m lob_ops.kafka_publisher`. It reads the event log volume **read-only**, publishes each record to topic `lob.events` (key = symbol, value = the raw log payload, headers `record`, `type`, `sequence`) and moves its checkpoint (`kafka-publisher-state` volume) only after Kafka acknowledges a batch. 0.1 CPU / 128 MiB cap.
+
+Kafka is downstream only. The core never connects to it, so Kafka down or absent cannot affect matching. While Kafka is down, the publisher's lag grows; when it returns, the publisher catches up from the log. Delivery is at least once, so consumers dedupe on (symbol, record). Lag and state are on the publisher's `:9101/metrics` (inside the compose network only):
+
+```bash
+docker compose exec kafka-publisher python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9101/metrics').read().decode())"
+```
+
+`lob_kafka_publisher_lag_records` is records in the log not yet acknowledged by Kafka; `lob_kafka_publisher_kafka_up` is 0 after a failed publish. The CI job `kafka profile, outage and catch-up` in `.github/workflows/compose.yml` runs this drill: publish, stop Kafka, append, restart, catch up, check topic offsets.
+
+£0 guardrails: self-hosted, off by default, capped CPU/memory/heap, and retention bounded by time and size. Turn the profile off (`docker compose --profile kafka stop kafka kafka-publisher`) before cutting core resources if the VM is tight.
