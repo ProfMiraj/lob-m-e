@@ -1,6 +1,6 @@
 #pragma once
 // Edge-only price conversion (design D1): decimal text <-> integer ticks.
-// Kept out of core/include on purpose. Integer parsing only, no binary float (D5).
+// Kept out of core/include on purpose. Integer parsing only, no binary float.
 #include <string>
 #include <string_view>
 #include "lob/types.hpp"

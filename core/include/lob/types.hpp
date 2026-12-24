@@ -35,10 +35,10 @@ struct RiskLimits {
 };
 struct Instrument {
   std::string symbol;
-  TickSize tick;
+  TickSize tick{};
   Quantity lot_size{1};  // units per lot
-  PriceBand band;
-  RiskLimits limits;
+  PriceBand band{};
+  RiskLimits limits{};
   StpMode stp{StpMode::CancelNewest};
 };
 }  // namespace lob
