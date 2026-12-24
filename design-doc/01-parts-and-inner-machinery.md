@@ -78,7 +78,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
   - An accepted `NewOrder` can be rebuilt from its `OrderAccepted`, which carries the whole order.
   - A rejected `NewOrder` cannot be rebuilt. `OrderRejected` keeps only the ids, account, reason, sequence and ingress time; side, type, time in force, price and quantity are lost.
   - Cancel and amend commands cannot be rebuilt in full. `OrderCancelled` and `OrderAmended` carry no requester account, and a refused amend loses the price and quantity that were asked for.
-  - State replay from events does not need these fields. T11 decides whether re-running commands needs them.
+  - State replay from events does not need these fields. Nor does re-running commands (T11): replay re-runs each command from its first event through the matching code (design-doc/02 6.3), a rejected command changes no state, and a cancel or amend acts on the resting order's account.
 - Snapshot: book/position/risk state at log record N (and its sequence), validated before use (design-doc/02 6.3, T10).
 - Recovery: load snapshot, replay events after N; or full replay from genesis.
 - Determinism proof: replay hash equals live hash for same log.

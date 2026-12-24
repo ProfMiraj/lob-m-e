@@ -1,0 +1,32 @@
+#pragma once
+// Replay (T11): an instrument book's event log fed into a fresh core state through the matching
+// code (snapshot::State::apply, T10), from record 1 or from a snapshot, and the state hash
+// (lob/state_hash.hpp) to compare with the live run's.
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <vector>
+#include "lob/state_hash.hpp"
+#include "log/snapshot.hpp"
+namespace lob::replay {
+struct Result {
+  snapshot::State state;      // after the log's last record
+  std::vector<Trade> trades;  // every Trade record of the log, in order
+  std::uint64_t start{0};     // records 1..start came from the snapshot; 0: replayed from record 1
+  std::uint64_t records{0};   // records in the log
+  Sequence first_sequence{0};  // of record 1; 0 for an empty log
+  Sequence last_sequence{0};   // of the last record
+};
+
+// Replays log from record 1, or from snapshot (checked by snapshot::read) and the records after
+// it. Every record after the start is re-run through the matching code and must agree with it;
+// trades up to the snapshot's record are read from the log as written (CRC-checked). Throws
+// snapshot::Invalid for a bad snapshot, std::runtime_error if the log cannot be read, is not
+// Clean (recovery decides, T12), ends inside a command or before the snapshot's record, or
+// disagrees with the matching code.
+Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot = {});
+
+inline std::uint64_t hash(const Result& r) {
+  return state_hash(r.state.book, r.state.risk, r.state.last_id, std::span<const Trade>(r.trades));
+}
+}  // namespace lob::replay
