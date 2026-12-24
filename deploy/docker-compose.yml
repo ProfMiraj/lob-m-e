@@ -110,6 +110,7 @@ services:
       KAFKA_HEAP_OPTS: "-Xmx512M -Xms512M"
     volumes:
       - kafka-data:/var/lib/kafka/data
+    networks: [kafka]
     deploy:
       resources:
         limits: { cpus: "0.4", memory: 1G }  # 0.4 + kafka-publisher 0.1 keeps the stack at 2 OCPU
@@ -133,6 +134,7 @@ services:
     volumes:
       - event-log:/data/event-log:ro
       - kafka-publisher-state:/state
+    networks: [kafka]
     deploy:
       resources:
         limits: { cpus: "0.1", memory: 128M }
@@ -150,3 +152,6 @@ volumes:
   caddy-config:
   kafka-data:
   kafka-publisher-state:
+networks:
+  kafka:
+    internal: true  # T29: no route in or out; only the publisher reaches the broker

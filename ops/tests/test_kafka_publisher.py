@@ -1,5 +1,7 @@
-"""T29: the publisher catches up from the log after a Kafka outage, without gaps or duplicates."""
+"""T29: the publisher catches up from the log after a Kafka outage with no gap, and never skips records."""
 from lob_ops import kafka_publisher as kp
+
+FR = len(kp.encode_frame(1, "TEST", 1))  # bytes per synthetic frame
 
 
 class FlakyProducer:
@@ -17,19 +19,20 @@ def make(tmp_path, prod):
     return kp.Publisher(tmp_path / "log", prod, tmp_path / "state.json")
 
 
-def test_catches_up_after_outage_without_gaps_or_duplicates(tmp_path):
+def test_catches_up_after_outage_with_no_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(kp, "WINDOW", 10 * FR + 7)  # many windows, frames crossing their edges
     prod = FlakyProducer()
     pub = make(tmp_path, prod)
     kp.synth(tmp_path / "log" / "VOD.evlog", 10)
     pub.step()  # Kafka absent at start
-    assert prod.sent == [] and pub.lag["VOD.evlog"] == 10 and pub.kafka_up == 0
+    assert prod.sent == [] and pub.lag["VOD.evlog"] == 10 * FR and pub.kafka_up == 0
     prod.up = True
     pub.step()
     assert prod.sent == list(range(1, 11)) and pub.lag["VOD.evlog"] == 0 and pub.kafka_up == 1
     prod.up = False  # outage while the core keeps appending
     kp.synth(tmp_path / "log" / "VOD.evlog", 1200)
     pub.step()
-    assert pub.lag["VOD.evlog"] == 1190 and 'lag_records{file="VOD.evlog",status="clean"} 1190' in pub.metrics()
+    assert pub.lag["VOD.evlog"] == 1190 * FR and f'lag_bytes{{file="VOD.evlog",status="clean"}} {1190 * FR}' in pub.metrics()
     prod.up = True
     pub.step()
     assert prod.sent == list(range(1, 1201)) and pub.lag["VOD.evlog"] == 0
@@ -62,10 +65,57 @@ def test_non_log_file_is_ignored(tmp_path):
     prod.up = True
     pub = make(tmp_path, prod)
     (tmp_path / "log" / "drill-marker").write_text("restore drill 123\n" * 4)
+    bad = bytearray(kp.encode_frame(1, "BP", 1))
+    bad[-1] ^= 0xFF  # a log whose first frame fails its CRC is corrupt, not ignored
+    (tmp_path / "log" / "BP.evlog").write_bytes(bytes(bad))
     pub.step()
-    assert prod.sent == [] and pub.status["drill-marker"] == "not_a_log"
+    assert prod.sent == [] and pub.status == {"drill-marker": "not_a_log", "BP.evlog": "corrupt"}
 
 
 def test_frames_carry_documented_fields(tmp_path):
-    recs, status = kp.read_frames(kp.encode_frame(42, "VOD", 7, etype=2), 0)
+    recs, status = kp.read_frames(kp.encode_frame(42, "VOD", 7, etype=2), 0, 41, 6)
     assert status == "clean" and (recs[0].number, recs[0].symbol, recs[0].sequence, recs[0].etype) == (42, "VOD", 7, 2)
+
+
+def test_shrink_or_rewrite_stops_the_file_until_reset(tmp_path):
+    prod = FlakyProducer()
+    prod.up = True
+    pub = make(tmp_path, prod)
+    f = tmp_path / "log" / "VOD.evlog"
+    kp.synth(f, 10)
+    pub.step()
+    kp.synth(f, 15, symbol="OTHER")  # rewritten between steps: longer, but not an extension
+    pub.step()
+    assert prod.sent == list(range(1, 11)) and pub.status["VOD.evlog"] == "diverged"
+    g = tmp_path / "log" / "BP.evlog"
+    kp.synth(g, 10)
+    pub.step()
+    kp.synth(g, 5)  # shrunk ...
+    pub.step()
+    kp.synth(g, 20)  # ... then regrown past the old checkpoint
+    pub.step()
+    assert prod.sent == list(range(1, 11)) * 2 and pub.status["BP.evlog"] == "diverged"
+    again = make(tmp_path, prod)  # persisted: a restart does not resume either file
+    again.step()
+    assert prod.sent == list(range(1, 11)) * 2 and again.status == {"BP.evlog": "diverged", "VOD.evlog": "diverged"}
+
+
+def test_t09_order_and_schema_rules_stop_the_file(tmp_path):
+    prod = FlakyProducer()
+    prod.up = True
+    pub = make(tmp_path, prod)
+    log = tmp_path / "log"
+    (log / "GAP.evlog").write_bytes(kp.encode_frame(1, "GAP", 1) + kp.encode_frame(3, "GAP", 2))  # record skips
+    (log / "SEQ.evlog").write_bytes(kp.encode_frame(1, "SEQ", 2) + kp.encode_frame(2, "SEQ", 5))  # first seq not 1
+    (log / "JMP.evlog").write_bytes(kp.encode_frame(1, "JMP", 1) + kp.encode_frame(2, "JMP", 3))  # seq jumps
+    new = bytearray(kp.encode_frame(1, "V3", 1))
+    new[8 + kp.PREFIX.size] = 3  # event schema 3: refused, as the core's reader does
+    new[4:8] = kp.zlib.crc32(bytes(new[8:])).to_bytes(4, "little")
+    (log / "V3.evlog").write_bytes(bytes(new))
+    pub.step()
+    assert sorted(prod.sent) == [1, 1] and pub.status == {
+        "GAP.evlog": "out_of_order", "SEQ.evlog": "out_of_order", "JMP.evlog": "out_of_order", "V3.evlog": "corrupt"}
+    (log / "GAP.evlog").write_bytes(kp.encode_frame(1, "GAP", 1) + kp.encode_frame(2, "GAP", 2))
+    again = make(tmp_path, prod)  # persisted: even a repaired file waits for an operator reset
+    again.step()
+    assert sorted(prod.sent) == [1, 1] and again.status["GAP.evlog"] == "out_of_order"

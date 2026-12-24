@@ -176,11 +176,16 @@ jobs:
           fi
           docker compose --profile kafka config --format json | python3 -c '
           import json, sys
-          s = json.load(sys.stdin)["services"]
+          c = json.load(sys.stdin)
+          s = c["services"]
           assert "kafka" not in (s["core"].get("depends_on") or {}), "core depends on kafka"
           log = [v for v in s["kafka-publisher"]["volumes"] if v["target"] == "/data/event-log"]
           assert log and log[0].get("read_only"), "the publisher must mount the event log read-only"
-          print("core has no kafka dependency; the publisher mounts the event log read-only")'
+          for name in ("kafka", "kafka-publisher"):
+              assert list(s[name]["networks"]) == ["kafka"], name + " must be on the kafka network only"
+          assert c["networks"]["kafka"].get("internal"), "the kafka network must be internal"
+          print("core has no kafka dependency; the publisher mounts the event log read-only;"
+                " kafka and the publisher sit on an internal network of their own")'
 
       - name: Start core, Kafka and the publisher
         run: docker compose --profile kafka up -d --build --wait --wait-timeout 300 core kafka kafka-publisher
@@ -200,23 +205,25 @@ jobs:
             done
             echo "$m"; return 1
           }
-          synth() {
+          synth() {  # copy under a dot name (the publisher skips it), then rename: never a half-written log
             (cd ../ops && python3 -m lob_ops.kafka_publisher synth "$RUNNER_TEMP/TEST.evlog" "$1")
-            docker compose cp "$RUNNER_TEMP/TEST.evlog" core:/data/event-log/TEST.evlog
+            docker compose cp "$RUNNER_TEMP/TEST.evlog" core:/data/event-log/.TEST.evlog.part
+            docker compose exec -T core mv /data/event-log/.TEST.evlog.part /data/event-log/TEST.evlog
           }
+          fr=$(cd ../ops && python3 -c "from lob_ops.kafka_publisher import encode_frame; print(len(encode_frame(1, 'TEST', 1)))")
           healthy() { test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q core)")" = healthy; }
 
           synth 100
-          wait_for 'lag_records{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 100'
+          wait_for 'lag_bytes{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 100'
 
           docker compose stop kafka
           synth 250  # the core keeps appending while Kafka is down
-          wait_for 'lag_records{file="TEST.evlog",status="clean"} 150' 'lob_kafka_publisher_kafka_up 0'
+          wait_for "lag_bytes{file=\"TEST.evlog\",status=\"clean\"} $((150 * fr))" 'lob_kafka_publisher_kafka_up 0'
           healthy
           echo "core healthy with Kafka down"
 
           docker compose start kafka
-          wait_for 'lag_records{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 250' 'lob_kafka_publisher_kafka_up 1'
+          wait_for 'lag_bytes{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 250' 'lob_kafka_publisher_kafka_up 1'
 
           # At-least-once: a batch in flight while Kafka restarts can land twice.
           # Required: every record 1..250 present, none missing. Duplicates are reported.
