@@ -6,10 +6,10 @@
 // and is compared with the reference the same way, so A and B agree with each other too.
 // Usage: test_differential [commands [seed...]]. The ctest run is the default: 3000 commands for
 // each of seeds 101 to 105; CI's property-long job runs 100000 per seed. A divergence prints its
-// seed, command and first difference, then the stream shrunk by delta debugging to a short one
-// that still diverges, and exits 1; `test_differential <commands> <seed>` replays it.
-// Last, the shrinker's own test: a bug injected in the reference must diverge, and shrink to at
-// most 10 commands that still diverge.
+// seed, command, first difference and replay command at once, then the stream shrunk by delta
+// debugging to a short one that still diverges, and exits 1.
+// Last, the shrinker's own test, the same for every command line: a bug injected in the reference
+// must diverge, and shrink to at most 10 commands that still diverge.
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
@@ -115,16 +115,18 @@ std::string describe(const Command& c, OrderId id) {
          to_string(x.price) + " qty " + to_string(x.quantity);
 }
 
-// The first item where the two lists differ, "" if none. `book`: which core's list `core` is.
+// The first item where the two lists differ, "" if none. The values decide, not their text: a
+// field that describe() misses still counts. `book`: which core's list `core` is.
 template <class T>
 std::string diff(const char* book, const std::string& what, const std::vector<T>& core,
                  const std::vector<T>& ref) {
   for (std::size_t i = 0; i < std::max(core.size(), ref.size()); ++i) {
+    if (i < core.size() && i < ref.size() && core[i] == ref[i]) continue;
     const std::string a = i < core.size() ? describe(core[i]) : "(none)";
     const std::string b = i < ref.size() ? describe(ref[i]) : "(none)";
-    if (a != b)
-      return book + (" " + what) + " " + to_string(i) + "\n    core:      " + a +
-             "\n    reference: " + b;
+    return book + (" " + what) + " " + to_string(i) + "\n    core:      " + a +
+           "\n    reference: " + b +
+           (a == b ? "\n    (they differ in a field that describe() does not print)" : "");
   }
   return "";
 }
@@ -264,11 +266,13 @@ std::vector<Command> shrink(std::vector<Command> cmds, bool bug) {
   }
 }
 
-// The divergence, then the shrunk stream: each command keeps its sequence, which is its place in
-// the original stream, and new orders show the id they get in the shrunk stream.
-void report(std::FILE* f, std::uint64_t seed, const Divergence& d, const std::vector<Command>& small,
-            bool bug) {
+void print_divergence(std::FILE* f, std::uint64_t seed, const Divergence& d) {
   std::fprintf(f, "DIVERGED seed %" PRIu64 " command %zu: %s\n", seed, d.at + 1, d.what.c_str());
+}
+
+// The shrunk stream: each command keeps its sequence, which is its place in the original stream,
+// and new orders show the id they get in the shrunk stream.
+void print_minimal(std::FILE* f, const std::vector<Command>& small, bool bug) {
   const auto s = diverge(small, bug);
   std::fprintf(f, "minimal stream: %zu commands; it diverges at its command %zu: %s\n",
                small.size(), s ? s->at + 1 : 0, s ? s->what.c_str() : "(no longer diverges)");
@@ -288,8 +292,10 @@ int main(int argc, char** argv) {
   for (const std::uint64_t seed : seeds) {
     const Run r = run(seed, commands, false);
     if (r.divergence) {
-      report(stderr, seed, *r.divergence, shrink(r.cmds, false), false);
+      print_divergence(stderr, seed, *r.divergence);
       std::fprintf(stderr, "replay: test_differential %" PRIu64 " %" PRIu64 "\n", commands, seed);
+      std::fflush(nullptr);  // the shrink of a deep divergence can outlast CI's timeout
+      print_minimal(stderr, shrink(r.cmds, false), false);
       return 1;
     }
     std::printf("seed %" PRIu64 ": %" PRIu64 " commands, %" PRIu64 " events, %" PRIu64
@@ -300,15 +306,18 @@ int main(int argc, char** argv) {
                 r.st.resting);
   }
   // Clause 2: with a bug injected in the reference (an amend to a smaller quantity at the same
-  // price loses its place), the first seed's stream diverges and shrinks to at most 10 commands
-  // that still diverge; the bug-free reference agrees with the core on them, so the bug is why.
-  const Run r = run(seeds.front(), commands, true);
+  // price loses its place), the stream diverges and shrinks to at most 10 commands that still
+  // diverge; the bug-free reference agrees with the core on them, so the bug is why. The seed and
+  // the size are fixed: the bug first shows at command 328, which a short run does not reach.
+  constexpr std::uint64_t kBugSeed = 101;
+  const Run r = run(kBugSeed, 3000, true);
   CHECK(r.divergence);
   const std::vector<Command> small = shrink(r.cmds, true);
   CHECK(small.size() <= 10);
   CHECK(diverge(small, true));
   CHECK(!diverge(small, false));
   std::printf("shrinker self-test, with a bug injected in the reference:\n");
-  report(stdout, seeds.front(), *r.divergence, small, true);
+  print_divergence(stdout, kBugSeed, *r.divergence);
+  print_minimal(stdout, small, true);
   return 0;
 }
