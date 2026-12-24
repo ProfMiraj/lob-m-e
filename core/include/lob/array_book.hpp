@@ -29,6 +29,7 @@ class ArrayBook {
   struct Half {
     std::vector<Level> levels;  // levels[i] holds price band.min_ticks + i
     std::size_t best{kNone};    // index of the best level holding orders; kNone if none does
+    std::size_t resting{0};     // orders on all levels
   };
   PriceBand band_;
   Half bids_, asks_;
@@ -43,10 +44,12 @@ class ArrayBook {
     if (s == Side::Buy) return i == 0 ? kNone : i - 1;
     return i + 1 == asks_.levels.size() ? kNone : i + 1;
   }
-  // After level i of side s lost an order: if it was the best and is now empty, the empty-level
-  // scan moves best to the next level holding orders, towards worse prices, or to none.
+  // Once for each order that level i of side s lost: if it was the side's last, best is none, with
+  // no scan. Else, if level i was the best and is now empty, the empty-level scan moves best to the
+  // next level holding orders, towards worse prices.
   void settle(Side s, std::size_t i) {
     Half& h = half(s);
+    if (--h.resting == 0) h.best = kNone;
     if (i != h.best) return;
     while (h.best != kNone && h.levels[h.best].orders.empty()) h.best = next(s, h.best);
   }
@@ -77,6 +80,7 @@ class ArrayBook {
     const std::size_t i = offset(o.price);
     Level& l = h.levels[i];
     l.quantity += o.remaining;
+    ++h.resting;
     index_.emplace(o.id, l.orders.insert(l.orders.end(), o));
     if (h.best == kNone || (o.side == Side::Buy ? i > h.best : i < h.best)) h.best = i;
     return true;
