@@ -154,12 +154,12 @@ static_assert(std::is_enum_v<RejectReason>);
 static_assert(std::is_same_v<decltype(OrderRejected::reason), RejectReason>);
 // model.hpp also static_asserts Event, Command and Order trivially copyable: no std::string.
 void reject_reasons_enumerated() {
-  // One value per reason in design-doc/01 section 6, plus the engine guard InvalidState.
+  // One value per reason in design-doc/01 section 6, plus InvalidState and (T06, FOK) Unsupported.
   constexpr R kReasons[] = {R::InvalidTick,   R::InvalidQuantity, R::InvalidInstrument,
                             R::DuplicateClientOrderId, R::UnknownOrder, R::AlreadyTerminal,
                             R::RiskLimit,     R::PriceCollar,     R::SelfTradePrevention,
                             R::MarketHalted,  R::Overload,        R::SequenceError,
-                            R::InvalidState};
+                            R::InvalidState, R::UnsupportedTimeInForce};
   for (R r : kReasons) CHECK(r != R{});
 }
 }  // namespace

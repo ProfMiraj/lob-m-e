@@ -31,20 +31,21 @@ const OrderRejected* rejected(const std::vector<Event>& es) {
 }
 
 // Order ids are issued densely from 1 (the engine's rule); every command takes the next sequence.
+// Each order is its own account (account = sequence), so STP (T06) never stops a fill here.
 struct Venue {
   MapBook book;
   Sequence seq = 0;
   OrderId last_id = 0;
 
   OrderId add(Side s, PriceTicks p, Quantity q, TimeInForce tif = kGtc) {
-    const NewOrder c{++seq, stamp(), seq, 1, s, OrderType::Limit, tif, p, q};
+    const NewOrder c{++seq, stamp(), seq, seq, s, OrderType::Limit, tif, p, q};
     std::vector<Event> out;
     match(book, c, ++last_id, out);
     check(c.sequence, out);
     return last_id;
   }
   std::vector<Event> add_events(Side s, PriceTicks p, Quantity q) {
-    const NewOrder c{++seq, stamp(), seq, 1, s, OrderType::Limit, kGtc, p, q};
+    const NewOrder c{++seq, stamp(), seq, seq, s, OrderType::Limit, kGtc, p, q};
     std::vector<Event> out;
     match(book, c, ++last_id, out);
     check(c.sequence, out);
