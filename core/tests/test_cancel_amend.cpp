@@ -1,8 +1,9 @@
-// T05 acceptance: cancel and amend (lob::cancel_order, lob::amend_order over Book A). Scenario
-// tests asserting fill sequence, with book checks after every command.
+// T05 acceptance: cancel and amend (lob::cancel_order, lob::amend_order). Scenario tests asserting
+// fill sequence, with book checks after every command. T20: every scenario runs on Book A and B.
 #include <map>
 #include <variant>
 #include <vector>
+#include "books.hpp"
 #include "check.hpp"
 #include "lob/matching.hpp"
 using namespace lob;
@@ -32,8 +33,9 @@ const OrderRejected* rejected(const std::vector<Event>& es) {
 
 // Order ids are issued densely from 1 (the engine's rule); every command takes the next sequence.
 // Each order is its own account (account = sequence), so STP (T06) never stops a fill here.
+template <class B>
 struct Venue {
-  MapBook book;
+  B book = test::make_book<B>();
   Sequence seq = 0;
   OrderId last_id = 0;
 
@@ -87,8 +89,9 @@ struct Venue {
 
 // Clause 1: a quantity decrease at the same price keeps queue position; a quantity increase or a
 // price change goes to the back of the level at the (new) price. Proven by the fill order.
+template <class B>
 void queue_position_by_fill_order() {
-  Venue v;
+  Venue<B> v;
   const OrderId a = v.add(kSell, 100, 5);  // 1
   const OrderId b = v.add(kSell, 100, 5);  // 2
   const OrderId c = v.add(kSell, 100, 5);  // 3
@@ -127,8 +130,9 @@ void queue_position_by_fill_order() {
 
 // Clause 2: cancel or amend of an unknown order is rejected UnknownOrder, of a terminal order
 // AlreadyTerminal; the book is unchanged. A cancel of a resting order takes its remainder off.
+template <class B>
 void unknown_or_terminal_rejected() {
-  Venue v;
+  Venue<B> v;
   const OrderId a = v.add(kSell, 100, 5);
   const OrderId b = v.add(kSell, 101, 2);
   const auto before = v.book.orders(kSell);
@@ -172,8 +176,9 @@ void unknown_or_terminal_rejected() {
 
 // Clause 3: an amend whose new price crosses trades at once, as the aggressor, at the resting
 // prices in priority order; its remainder rests at the new price. Events: amended, then trades.
+template <class B>
 void amended_crossing_order_matches() {
-  Venue v;
+  Venue<B> v;
   const OrderId bid = v.add(kBuy, 99, 10);
   const OrderId a = v.add(kSell, 101, 3);
   const OrderId b = v.add(kSell, 102, 4);
@@ -196,11 +201,16 @@ void amended_crossing_order_matches() {
   CHECK(v.book.find(bid)->remaining == 2 && v.book.best(kSell) == std::nullopt);
   CHECK(rejected(v.cancel(d)) && rejected(v.cancel(d))->reason == RejectReason::AlreadyTerminal);
 }
+template <class B>
+void all_scenarios() {
+  queue_position_by_fill_order<B>();
+  unknown_or_terminal_rejected<B>();
+  amended_crossing_order_matches<B>();
+}
 }  // namespace
 
 int main() {
-  queue_position_by_fill_order();
-  unknown_or_terminal_rejected();
-  amended_crossing_order_matches();
+  all_scenarios<MapBook>();
+  all_scenarios<ArrayBook>();
   return 0;
 }

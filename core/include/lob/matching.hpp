@@ -29,7 +29,8 @@ void execute(B& book, Order& o, const EventHeader& h, std::vector<Event>& out) {
     if (!std::holds_alternative<Trade>(out.back())) break;
   }
   if (o.remaining == 0) return;
-  // add refuses only an id already resting: that remainder is cancelled, never lost unseen.
+  // add refuses an id already resting, or (Book B, T20) a price outside its band, which
+  // lob::submit rejects first: that remainder is cancelled, never lost unseen.
   if (o.type == OrderType::Limit && o.tif == TimeInForce::GoodTillCancelled && book.add(o)) return;
   out.push_back(cancel(o, h));
 }
