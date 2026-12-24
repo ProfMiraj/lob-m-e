@@ -160,6 +160,9 @@ def test_audit_write_failure_changes_nothing_and_sends_nothing(audit, tmp_path, 
     good = os.environ["LOB_OPS_AUDIT_LOG"]
     monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(tmp_path))  # a directory: every audit write fails
     with pytest.raises(OSError):
+        q.draft({**TRIGGER, "order_id": None})  # no evidence fetch: the drafted line itself fails
+    assert list(q.proposals) == [p.id]  # not stored without its audit line
+    with pytest.raises(OSError):
         q.decide(p.id, "alice", True, p.digest())
     assert p.state == "drafted" and p.approver is None and p.id not in q._approved
     with pytest.raises(OSError):
@@ -184,7 +187,24 @@ def test_approval_expires(audit, monkeypatch):
     monkeypatch.setattr(hitl, "APPROVAL_TTL", -1)
     with pytest.raises(hitl.HitlError):
         q.execute(p.id, "alice")
-    assert gw.received == []
+    assert gw.received == [] and p.state == "void"  # not left approved and unrunnable
+    p2 = q.draft(TRIGGER)
+    q.decide(p2.id, "alice", True, p2.digest())
+    p2.action["args"]["order_id"] = 8  # tampered after approval
+    with pytest.raises(hitl.HitlError):
+        q.execute(p2.id, "alice")
+    assert p2.state == "void" and gw.received == []
+    assert [r["state"] for r in audit() if r.get("event") == "executed"] == ["void", "void"]
+
+
+def test_out_of_range_args_are_refused_and_audited(audit):
+    q = queue(FakeGateway())
+    for bad in (-1, (1 << 62) + 1, 10 ** 5000):  # the last cannot even be printed by default
+        with pytest.raises(hitl.HitlError):
+            q.draft({**TRIGGER, "action": {"name": "cancel_order", "args": {"order_id": bad, "account": 3}}})
+    recs = [r for r in audit() if r.get("kind") == "hitl"]
+    assert [(r["event"], r["outcome"]) for r in recs] == [("drafted", "denied")] * 3
+    assert recs[-1]["action"] == {"unprintable": "dict"}
 
 
 def test_huge_proposal_id_is_capped_in_audit(audit):

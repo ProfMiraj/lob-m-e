@@ -166,8 +166,20 @@ _BULKY = ("tool", "actor", "approver", "proposal", "args", "error", "action", "a
 FIELD_MAX_BYTES = 1024
 
 
+def _printable(v: Any) -> Any:
+    try:
+        json.dumps(v, default=str)
+        return v
+    except ValueError:  # e.g. an int too long to print (Python 3.11+ caps int to str at 4300 digits)
+        return {"unprintable": type(v).__name__}
+
+
 def _audit(record: dict) -> None:
-    line = json.dumps(record, sort_keys=True, default=str)
+    try:
+        line = json.dumps(record, sort_keys=True, default=str)
+    except ValueError:  # keep the line, drop only the value that cannot be printed
+        record = {k: _printable(v) for k, v in record.items()}
+        line = json.dumps(record, sort_keys=True, default=str)
     if len(line) > AUDIT_MAX_BYTES:
         record = dict(record)
         for k in _BULKY:

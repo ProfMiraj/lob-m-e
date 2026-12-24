@@ -26,7 +26,8 @@ from lob_ops import retrieval, tools
 # Actions a proposal may carry, with their argument names. None = incident note, nothing to execute.
 ACTIONS = {"cancel_order": ("order_id", "account")}
 MACHINE_ACTORS = frozenset({"llm", "drafter", "system", "mcp-client", "unknown"})
-APPROVAL_TTL = 15 * 60  # seconds an approval stays good for; past it, the proposal is drafted again
+APPROVAL_TTL = 15 * 60  # seconds an approval stays good for; past it, execute voids the proposal: draft it again
+MAX_ARG = 1 << 62  # integer args are ids: 0..2^62, as the T30 tools take them
 
 
 class Gateway(Protocol):
@@ -63,7 +64,7 @@ class Proposal:
     summary: str
     action: dict | None
     evidence: dict
-    state: str = "drafted"  # drafted -> approved | rejected; approved -> executed
+    state: str = "drafted"  # drafted -> approved | rejected; approved -> executed | void
     approver: str | None = None
     result: dict | None = None
     editors: list = field(default_factory=list)  # humans who changed the action; they cannot approve it
@@ -74,7 +75,7 @@ class Proposal:
 
 
 def _digest(action: dict | None) -> str:
-    return hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()
 
 
 def _who(actor: Any) -> str:
@@ -91,8 +92,8 @@ def _check_action(action: Any) -> None:
     if not isinstance(name, str) or name not in ACTIONS:
         raise HitlError(f"action {name!r} is not allowlisted")
     if (not isinstance(args, dict) or set(args) != set(ACTIONS[name])
-            or not all(isinstance(v, int) and not isinstance(v, bool) for v in args.values())):
-        raise HitlError(f"{name} needs integer args {ACTIONS[name]}")
+            or not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_ARG for v in args.values())):
+        raise HitlError(f"{name} needs integer args {ACTIONS[name]} in 0..2^62")
 
 
 class Queue:
@@ -110,13 +111,13 @@ class Queue:
                       "action": p.action if p else None, "approver": p.approver if p else None,
                       "state": p.state if p else None, **extra})
 
-    def _commit(self, event: str, actor: str, p: Proposal, changes: dict, **extra: Any) -> None:
+    def _commit(self, event: str, actor: str, p: Proposal, changes: dict, outcome: str = "ok", **extra: Any) -> None:
         """Audit first, then keep the change: if the audit line cannot be written, nothing changed."""
         old = {k: getattr(p, k) for k in changes}
         for k, v in changes.items():
             setattr(p, k, v)
         try:
-            self._audit(event, actor, p, outcome="ok", **extra)
+            self._audit(event, actor, p, outcome=outcome, **extra)
         except BaseException:
             for k, v in old.items():
                 setattr(p, k, v)
@@ -204,9 +205,10 @@ class Queue:
                 _check_action(action)  # again at the point of use
             except HitlError as e:
                 why = str(e)
-        if why:
+        if why:  # void it, so it does not sit approved and unrunnable: a new draft gets a new review
+            self._commit("executed", actor, p, {"state": "void"}, outcome="denied", error=why)
             del self._approved[p.id]
-            self._deny("executed", actor, p, why)
+            raise HitlError(why)
         self._audit("executing", actor, p, outcome="ok", digest=digest)  # before submit: no line, no command
         del self._approved[p.id]  # single use: no replay
         if action is None:
