@@ -206,7 +206,7 @@ void write(const std::filesystem::path& file, const State& s, const eventlog::Wr
   const std::filesystem::path tmp = file.string() + ".tmp";
   const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (fd < 0) fail("open " + tmp.string());
-  // Any failure leaves the old snapshot as it was and removes the temp file.
+  // A failure before the rename leaves the old snapshot as it was and removes the temp file.
   const auto abandon = [&](bool close_fd, const std::string& what) {
     const int err = errno;
     if (close_fd) ::close(fd);
@@ -226,7 +226,8 @@ void write(const std::filesystem::path& file, const State& s, const eventlog::Wr
   if (::fsync(fd) != 0) abandon(true, "fsync " + tmp.string());
   if (::close(fd) != 0) abandon(false, "close " + tmp.string());
   if (::rename(tmp.c_str(), file.c_str()) != 0) abandon(false, "rename " + tmp.string());
-  // The rename is durable only once the directory is.
+  // The rename is durable only once the directory is. If this fsync fails, the file holds the new
+  // snapshot but a crash may bring back the old one.
   const int d = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
   const bool synced = d >= 0 && ::fsync(d) == 0;
   const int err = errno;
