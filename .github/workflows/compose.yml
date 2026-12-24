@@ -229,6 +229,10 @@ jobs:
           uniq "$RUNNER_TEMP/records.txt" | diff - "$RUNNER_TEMP/want.txt"
           echo "topic holds records 1..250, no gap; $(($(wc -l < "$RUNNER_TEMP/records.txt") - 250)) duplicate(s) from the outage (consumers dedupe on symbol, record)"
 
+      - name: Publisher log (failed publishes explain any duplicates)
+        if: always()
+        run: docker compose --profile kafka logs --no-color --tail 60 kafka-publisher
+
       - name: Logs on failure
         if: failure()
         run: docker compose --profile kafka logs --no-color --tail 200

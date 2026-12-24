@@ -37,7 +37,8 @@ FRAME = struct.Struct("<II")  # payload length, CRC-32
 PREFIX = struct.Struct("<HBQ16s")  # format version, event type, record number, symbol
 SEQ_AT = 8  # EventHeader: u16 schema_version, padding, u64 sequence at offset 8 (LP64 layout)
 MAX_PAYLOAD = 1 << 16  # far above sizeof(lob::Event); bounds a corrupt length
-BATCH = 500
+BATCH = 100  # also the most one ambiguous publish (sent, ack lost) can duplicate
+MAX_BACKOFF = 15  # seconds between retries while Kafka is down
 
 log = logging.getLogger("lob_ops.kafka_publisher")
 
@@ -102,14 +103,14 @@ class KafkaProducer:
 
         if self._p is None:
             self._p = KP(bootstrap_servers=self.bootstrap, acks="all", linger_ms=5,
-                         request_timeout_ms=5000, max_block_ms=5000, retries=0)
+                         request_timeout_ms=30000, max_block_ms=5000, retries=0)
         try:
             futs = [self._p.send(topic, key=r.symbol.encode(), value=r.payload,
                                  headers=[("record", str(r.number).encode()), ("type", str(r.etype).encode()),
                                           ("sequence", str(r.sequence).encode())]) for r in records]
-            self._p.flush(timeout=10)
+            self._p.flush(timeout=40)
             for f in futs:
-                f.get(timeout=10)
+                f.get(timeout=40)
         except Exception:
             self._p.close(timeout=1)  # start clean after an outage
             self._p = None
@@ -123,11 +124,20 @@ class Publisher:
         self.lag: dict[str, int] = {}
         self.status: dict[str, str] = {}
         self.kafka_up = 0
+        self.failures = 0  # consecutive failed publishes, for the retry backoff
 
     def _save(self) -> None:
         tmp = self.state.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.checkpoint, sort_keys=True))
+        with tmp.open("w") as f:
+            f.write(json.dumps(self.checkpoint, sort_keys=True))
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.state)
+        d = os.open(self.state.parent, os.O_RDONLY)
+        try:
+            os.fsync(d)  # the rename itself survives a crash
+        finally:
+            os.close(d)
 
     def step(self) -> None:
         for path in sorted(p for p in self.log_dir.iterdir() if p.is_file() and not p.name.startswith(".")):
@@ -146,10 +156,10 @@ class Publisher:
                 try:
                     self.producer.publish(self.topic, batch)
                 except Exception as e:
-                    self.kafka_up = 0
+                    self.kafka_up, self.failures = 0, self.failures + 1
                     log.warning("kafka publish failed, retrying from record %d: %s", cp["record"] + 1, e)
                     return
-                self.kafka_up = 1
+                self.kafka_up, self.failures = 1, 0
                 cp = {"offset": batch[-1].end, "record": batch[-1].number}
                 self.checkpoint[path.name] = cp
                 self._save()
@@ -194,7 +204,7 @@ def main(argv: list[str]) -> int:
     serve_metrics(pub, int(os.environ.get("LOB_KAFKA_METRICS_PORT", "9101")))
     while True:
         pub.step()
-        time.sleep(1)
+        time.sleep(min(MAX_BACKOFF, 2 ** pub.failures))
 
 
 if __name__ == "__main__":
