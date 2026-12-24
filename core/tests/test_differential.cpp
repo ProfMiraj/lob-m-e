@@ -4,8 +4,8 @@
 // resting orders on each side, in priority order. Trades are events, so they are compared too.
 // Usage: test_differential [commands [seed...]]. The ctest run is the default: 3000 commands for
 // each of seeds 101 to 105; CI's property-long job runs 100000 per seed. A divergence prints its
-// seed, command and first difference, then the stream shrunk by delta debugging to a short one
-// that still diverges, and exits 1; `test_differential <commands> <seed>` replays it.
+// seed, command, first difference and replay command at once, then the stream shrunk by delta
+// debugging to a short one that still diverges, and exits 1.
 // Last, the shrinker's own test: a bug injected in the reference must diverge, and shrink to at
 // most 10 commands that still diverge.
 #include <algorithm>
@@ -239,11 +239,13 @@ std::vector<Command> shrink(std::vector<Command> cmds, bool bug) {
   }
 }
 
-// The divergence, then the shrunk stream: each command keeps its sequence, which is its place in
-// the original stream, and new orders show the id they get in the shrunk stream.
-void report(std::FILE* f, std::uint64_t seed, const Divergence& d, const std::vector<Command>& small,
-            bool bug) {
+void print_divergence(std::FILE* f, std::uint64_t seed, const Divergence& d) {
   std::fprintf(f, "DIVERGED seed %" PRIu64 " command %zu: %s\n", seed, d.at + 1, d.what.c_str());
+}
+
+// The shrunk stream: each command keeps its sequence, which is its place in the original stream,
+// and new orders show the id they get in the shrunk stream.
+void print_minimal(std::FILE* f, const std::vector<Command>& small, bool bug) {
   const auto s = diverge(small, bug);
   std::fprintf(f, "minimal stream: %zu commands; it diverges at its command %zu: %s\n",
                small.size(), s ? s->at + 1 : 0, s ? s->what.c_str() : "(no longer diverges)");
@@ -263,8 +265,10 @@ int main(int argc, char** argv) {
   for (const std::uint64_t seed : seeds) {
     const Run r = run(seed, commands, false);
     if (r.divergence) {
-      report(stderr, seed, *r.divergence, shrink(r.cmds, false), false);
+      print_divergence(stderr, seed, *r.divergence);
       std::fprintf(stderr, "replay: test_differential %" PRIu64 " %" PRIu64 "\n", commands, seed);
+      std::fflush(nullptr);  // the shrink of a deep divergence can outlast CI's timeout
+      print_minimal(stderr, shrink(r.cmds, false), false);
       return 1;
     }
     std::printf("seed %" PRIu64 ": %" PRIu64 " commands, %" PRIu64 " events, %" PRIu64
@@ -283,6 +287,7 @@ int main(int argc, char** argv) {
   CHECK(diverge(small, true));
   CHECK(!diverge(small, false));
   std::printf("shrinker self-test, with a bug injected in the reference:\n");
-  report(stdout, seeds.front(), *r.divergence, small, true);
+  print_divergence(stdout, seeds.front(), *r.divergence);
+  print_minimal(stdout, small, true);
   return 0;
 }
