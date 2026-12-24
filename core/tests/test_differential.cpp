@@ -6,8 +6,8 @@
 // each of seeds 101 to 105; CI's property-long job runs 100000 per seed. A divergence prints its
 // seed, command, first difference and replay command at once, then the stream shrunk by delta
 // debugging to a short one that still diverges, and exits 1.
-// Last, the shrinker's own test: a bug injected in the reference must diverge, and shrink to at
-// most 10 commands that still diverge.
+// Last, the shrinker's own test, the same for every command line: a bug injected in the reference
+// must diverge, and shrink to at most 10 commands that still diverge.
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
@@ -281,16 +281,18 @@ int main(int argc, char** argv) {
                 r.st.resting);
   }
   // Clause 2: with a bug injected in the reference (an amend to a smaller quantity at the same
-  // price loses its place), the first seed's stream diverges and shrinks to at most 10 commands
-  // that still diverge; the bug-free reference agrees with the core on them, so the bug is why.
-  const Run r = run(seeds.front(), commands, true);
+  // price loses its place), the stream diverges and shrinks to at most 10 commands that still
+  // diverge; the bug-free reference agrees with the core on them, so the bug is why. The seed and
+  // the size are fixed: the bug first shows at command 328, which a short run does not reach.
+  constexpr std::uint64_t kBugSeed = 101;
+  const Run r = run(kBugSeed, 3000, true);
   CHECK(r.divergence);
   const std::vector<Command> small = shrink(r.cmds, true);
   CHECK(small.size() <= 10);
   CHECK(diverge(small, true));
   CHECK(!diverge(small, false));
   std::printf("shrinker self-test, with a bug injected in the reference:\n");
-  print_divergence(stdout, seeds.front(), *r.divergence);
+  print_divergence(stdout, kBugSeed, *r.divergence);
   print_minimal(stdout, small, true);
   return 0;
 }
