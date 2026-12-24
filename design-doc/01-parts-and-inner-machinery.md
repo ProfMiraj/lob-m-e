@@ -156,6 +156,8 @@ B tick-indexed array: vector of levels indexed by tick offset from base price.
 
 Same interface, differential tests against reference/simple model, benchmark identical workloads, report before/after. Hash-map order index in both.
 
+In code (`core/include/lob/book.hpp`, T03): the shared interface is the C++20 concept `lob::OrderBook` (add, remove, find, best, depth, orders in priority order, size), so matching (T04) is one template over it with no virtual calls, and B (T20) must satisfy the same concept. A is `lob::MapBook`: `std::map` levels per side, a `std::list` FIFO per level (not intrusive; an intrusive queue is a candidate for measured optimisation, not assumed), each level keeping its aggregate quantity, and an `std::unordered_map` index from order ID to the order's list node. The book stores only live orders with quantity remaining; validation, risk, crossing and events stay with the engine. Fill and amend operations join the concept with T04 and T05.
+
 ## 8. Performance and measurement contract
 
 Report measured numbers only, with method:
