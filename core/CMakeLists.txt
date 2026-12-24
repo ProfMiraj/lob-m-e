@@ -25,3 +25,8 @@ enable_testing()
 add_executable(test_smoke tests/test_smoke.cpp)
 target_link_libraries(test_smoke PRIVATE lob_headers)
 add_test(NAME smoke COMMAND test_smoke)
+# THROWAWAY seeded faults for T27 acceptance. DO NOT MERGE.
+add_executable(test_seeded_asan tests/test_seeded_asan.cpp)
+add_test(NAME seeded_asan COMMAND test_seeded_asan)
+add_executable(test_seeded_ubsan tests/test_seeded_ubsan.cpp)
+add_test(NAME seeded_ubsan COMMAND test_seeded_ubsan)
