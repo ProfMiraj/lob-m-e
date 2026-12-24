@@ -156,7 +156,7 @@ Benchmarks separate from live metrics: controlled seeded workloads, known hardwa
 
 - Unit: book levels, FIFO, amend/cancel, STP, risk, tick conversion.
 - Property/invariant: random command streams, invariants after each operation (T07: seeded, `core/tests/test_property.cpp`; CI `property-long` runs 100000 commands per seed).
-- Differential: A vs B book, core vs simple reference matcher, same events/trades/final book.
+- Differential: A vs B book, core vs simple reference matcher, same events/trades/final book (T08: core A vs reference, `core/tests/test_differential.cpp`; CI `property-long` runs 100000 commands per seed).
 - Replay: live run hash equals replay hash, snapshot+delta equals full replay.
 - Recovery: kill process, restart, recovered state equals pre-kill acknowledged state.
 - Load/benchmark: seeded mixes, latency percentiles, throughput, overload behaviour.

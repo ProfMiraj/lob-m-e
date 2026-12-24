@@ -116,7 +116,9 @@ jobs:
     # T07: the seeded property test (core/tests/test_property.cpp) at 100000
     # commands per seed; ctest runs it at 3000. Each seed's line is logged. A
     # failure prints its seed and command index; replay it locally with
-    # build/test_property 100000 <seed>.
+    # build/test_property 100000 <seed>. T08: the differential test (core vs
+    # reference matcher, core/tests/test_differential.cpp) on the same seeds and
+    # size; a divergence also prints a shrunk stream that reproduces it.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -126,9 +128,11 @@ jobs:
       - name: Configure
         run: cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build --parallel --target test_property
+        run: cmake --build build --parallel --target test_property test_differential
       - name: Property test, 100000 commands per seed
         run: build/test_property 100000 101 102 103 104 105
+      - name: Differential test, 100000 commands per seed
+        run: build/test_differential 100000 101 102 103 104 105
 
   bench-smoke:
     # PLACEHOLDER, disabled until T18 (benchmark harness and workload generator).
