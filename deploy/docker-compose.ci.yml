@@ -1,0 +1,8 @@
+# CI only (T26): publish Caddy on 8080/8443, because 80/443 on a GitHub runner
+# are sometimes already taken ("address already in use"). The workflow selects it
+# with COMPOSE_FILE; production keeps 80/443 from docker-compose.yml.
+services:
+  caddy:
+    ports: !override
+      - "8080:80"
+      - "8443:443"
