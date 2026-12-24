@@ -30,6 +30,7 @@ const OrderCancelled* cancelled(const std::vector<Event>& es) {
   return std::get_if<OrderCancelled>(&es.back());
 }
 
+// Each order is its own account (account = sequence), so STP (T06) never stops a fill here.
 // Submits commands in sequence order (order id = sequence, so ids follow arrival) and checks,
 // after each one: every clause on this command's events, and the book against all trades so far.
 struct Venue {
@@ -38,7 +39,7 @@ struct Venue {
   std::map<OrderId, Quantity> quantity, filled;
 
   std::vector<Event> submit(Side s, OrderType t, TimeInForce tif, PriceTicks p, Quantity q) {
-    const NewOrder c{++seq, 1000 + static_cast<TimestampNs>(seq), seq, 1, s, t, tif, p, q};
+    const NewOrder c{++seq, 1000 + static_cast<TimestampNs>(seq), seq, seq, s, t, tif, p, q};
     std::vector<Event> out;
     match(book, c, seq, out);
     quantity[seq] = q;

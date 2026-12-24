@@ -7,7 +7,7 @@
 #include "lob/types.hpp"
 namespace lob {
 // Bump when an event's fields change; the log (T09) writes it in every record.
-inline constexpr std::uint16_t kEventSchemaVersion = 1;
+inline constexpr std::uint16_t kEventSchemaVersion = 2;  // 2: OrderCancelled::reason (T06)
 using TimestampNs = std::int64_t;  // ns since Unix epoch, stamped once at gateway ingress
 
 // ---- Commands: stamped by the gateway with sequence and ingress time (design-doc/02 4).
@@ -96,6 +96,7 @@ enum class RejectReason : std::uint8_t {
   Overload,
   SequenceError,
   InvalidState,  // engine guard: operation not allowed from a non-terminal state
+  UnsupportedTimeInForce,  // FOK: not built (design-doc/01 6), rejected by the risk checks
 };
 
 // ---- Events. sequence and ingress_ns are those of the command that caused the event;
@@ -130,6 +131,7 @@ struct OrderCancelled {
   EventHeader header;
   OrderId order_id;
   Quantity remaining;  // taken off the book
+  RejectReason reason{};  // SelfTradePrevention for an STP cancel (T06); zero, no reason, otherwise
 };
 struct OrderAmended {
   EventHeader header;
@@ -184,10 +186,10 @@ inline Event fill(Order& aggressor, Order& resting, Quantity q, const EventHeade
   return Trade{h, aggressor.id, resting.id, aggressor.side, resting.price, q,
                aggressor.remaining, resting.remaining};
 }
-inline Event cancel(Order& o, const EventHeader& h) {
+inline Event cancel(Order& o, const EventHeader& h, RejectReason why = {}) {
   if (!is_live(o.state)) return detail::refuse(o, h);
   o.state = OrderState::Cancelled;
-  return OrderCancelled{h, o.id, o.remaining};
+  return OrderCancelled{h, o.id, o.remaining, why};
 }
 // Queue position on amend is the book's rule (T05); this keeps quantities and state right.
 inline Event amend(Order& o, PriceTicks price, Quantity quantity, const EventHeader& h) {
