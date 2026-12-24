@@ -22,8 +22,6 @@
 namespace lob::snapshot {
 namespace {
 using Bytes = std::vector<unsigned char>;
-// A field added to Order or AccountRisk must be added to fields() below.
-static_assert(sizeof(Order) == 88 && sizeof(AccountRisk) == 40);
 
 template <class T>
 void put(Bytes& b, const T& x) {
@@ -46,17 +44,6 @@ struct Reader {
     return x;
   }
 };
-// One field list for write and read.
-template <class O, class F>
-void fields(O& o, F&& f) {
-  f(o.id); f(o.client_id); f(o.account); f(o.side); f(o.type); f(o.tif); f(o.price);
-  f(o.quantity); f(o.remaining); f(o.sequence); f(o.ingress_ns); f(o.state);
-}
-template <class A, class F>
-void risk_fields(A& a, F&& f) {
-  f(a.position); f(a.open_buy); f(a.open_sell); f(a.second); f(a.orders_in_second);
-}
-
 Bytes encode(const State& s, std::uint64_t config_version) {
   Bytes body;
   const auto f = [&](const auto& x) { put(body, x); };
@@ -66,12 +53,12 @@ Bytes encode(const State& s, std::uint64_t config_version) {
   const std::vector<Order> asks = s.book.orders(Side::Sell);
   orders.insert(orders.end(), asks.begin(), asks.end());
   put(body, static_cast<std::uint64_t>(orders.size()));
-  for (const Order& o : orders) fields(o, f);
+  for (const Order& o : orders) order_fields(o, f);
   const std::map<AccountId, AccountRisk> accounts(s.risk.accounts.begin(), s.risk.accounts.end());
   put(body, static_cast<std::uint64_t>(accounts.size()));
   for (const auto& [id, a] : accounts) {
     put(body, id);
-    risk_fields(a, f);
+    account_fields(a, f);
   }
   Bytes b;
   put(b, kFormatVersion);
@@ -107,7 +94,7 @@ Loaded decode(const Bytes& b) {
   std::map<AccountId, std::pair<Quantity, Quantity>> open;  // buy, sell lots resting per account
   for (auto n = r.get<std::uint64_t>(); n > 0; --n) {
     Order o{};
-    fields(o, r);
+    order_fields(o, r);
     const std::string id = std::to_string(o.id);
     if (!(o.side == Side::Buy || o.side == Side::Sell) || o.type != OrderType::Limit ||
         o.tif != TimeInForce::GoodTillCancelled || !is_live(o.state) || o.remaining <= 0 ||
@@ -122,7 +109,7 @@ Loaded decode(const Bytes& b) {
   for (auto n = r.get<std::uint64_t>(); n > 0; --n) {
     const auto id = r.get<AccountId>();
     AccountRisk a{};
-    risk_fields(a, r);
+    account_fields(a, r);
     const auto it = open.find(id);
     const auto lots = it == open.end() ? std::pair<Quantity, Quantity>{} : it->second;
     if (it != open.end()) open.erase(it);

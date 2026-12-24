@@ -1,0 +1,31 @@
+// Replay (T11): the log's records through snapshot::State::apply, the one path that snapshot
+// plus delta and a full replay share (design-doc/02 6.2).
+#include "log/replay.hpp"
+#include <stdexcept>
+#include <string>
+#include <variant>
+namespace lob::replay {
+Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot) {
+  Result out;
+  if (!snapshot.empty()) out.state = snapshot::read(snapshot).state;
+  out.start = out.state.record;
+  // scan reads every record from 1: the ones the snapshot covers give only their trades.
+  const eventlog::Scan scan = eventlog::scan(log, [&](const eventlog::Record& r) {
+    if (r.number == 1)
+      out.first_sequence = std::visit([](const auto& e) { return e.header.sequence; }, r.event);
+    if (const auto* t = std::get_if<Trade>(&r.event)) out.trades.push_back(*t);
+    if (r.number > out.state.record) out.state.apply(r);
+  });
+  const std::string at = log.string() + ": ";
+  if (scan.status != eventlog::Status::Clean)
+    throw std::runtime_error(at + "not clean after record " + std::to_string(scan.records));
+  if (out.state.record != scan.records)
+    throw std::runtime_error(at + "ends at record " + std::to_string(scan.records) +
+                             ", before the snapshot's record " + std::to_string(out.start));
+  if (!out.state.between_commands())
+    throw std::runtime_error(at + "ends inside a command: the matching code emitted more events");
+  out.records = scan.records;
+  out.last_sequence = scan.last_sequence;
+  return out;
+}
+}  // namespace lob::replay
