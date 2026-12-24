@@ -62,6 +62,8 @@ void best_and_depth_known_book() {
 
   // Refused operations change nothing: unknown id, duplicate id, nothing remaining, not live.
   const auto before = b.orders(Side::Buy);
+  // depth too: orders() would not show an empty level left behind by a refused add.
+  const auto bids = b.depth(Side::Buy, 10), asks = b.depth(Side::Sell, 10);
   CHECK(!b.remove(2));
   CHECK(!b.add(resting(3, Side::Buy, 98, 1)));
   Order empty = resting(7, Side::Buy, 98, 1);
@@ -71,6 +73,7 @@ void best_and_depth_known_book() {
   received.state = OrderState::Received;
   CHECK(!b.add(received));
   CHECK(b.orders(Side::Buy) == before && b.size() == 3);
+  CHECK(b.depth(Side::Buy, 10) == bids && b.depth(Side::Sell, 10) == asks);
   check_index(b);
 }
 

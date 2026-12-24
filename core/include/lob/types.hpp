@@ -13,6 +13,7 @@ using ClientOrderId = std::uint64_t;
 using AccountId = std::uint64_t;
 using Sequence = std::uint64_t;
 enum class Side { Buy, Sell };
+constexpr Side opposite(Side s) { return s == Side::Buy ? Side::Sell : Side::Buy; }
 enum class OrderType { Limit, Market };
 enum class TimeInForce { GoodTillCancelled, ImmediateOrCancel, FillOrKill };
 enum class StpMode { CancelNewest };  // locked: incoming order cancelled, resting stays
