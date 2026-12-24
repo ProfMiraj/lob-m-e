@@ -52,7 +52,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 
 ### 4.1 Matching core (C++20)
 - Instrument config: symbol, tick size, lot size, price band, risk limits, STP mode.
-- Order: engine order ID, client order ID, account/owner, symbol, side, type, price ticks, quantity, remaining, time-in-force, sequence, arrival timestamp (ingress-stamped, journaled).
+- Order: engine order ID, client order ID, account/owner, symbol, side, type, price ticks, quantity, remaining, time-in-force, sequence, arrival timestamp (ingress-stamped, journaled). Symbol is implied by the per-instrument book/shard, so the `Order` struct (`core/include/lob/model.hpp`, T02) does not carry it; the event log record adds it (T09).
 - Price level: aggregate quantity, order count, FIFO queue/intrusive list of orders.
 - Book: bid side, ask side, best bid/ask access, depth aggregates.
 - Order index: hash map order ID -> order for O(1) cancel/amend lookup. Hash map is side index, not book structure, because matching needs ordered best/next/depth queries.
@@ -106,7 +106,7 @@ Oracle Always Free Arm VM, Docker Compose services, Caddy HTTPS reverse proxy, G
 ## 5. Data model
 
 Commands (inbound intentions): NewOrder, CancelOrder, AmendOrder.
-Events (decisions/facts): OrderAccepted, OrderRejected, Trade, OrderCancelled, OrderAmended, OrderExpired, RiskReject.
+Events (decisions/facts): OrderAccepted, OrderRejected, Trade, OrderCancelled, OrderAmended, OrderExpired. A risk reject is an OrderRejected with reason `RiskLimit`, not a separate event type (T02).
 State (derived): book levels, best bid/ask, depth, positions, risk usage, metrics.
 Reference/config (slow-changing): instruments, tick/lot/bands, accounts, risk limits, STP mode.
 
@@ -133,9 +133,9 @@ Invariants:
 - Time-in-force: GTC and IOC in week one, FOK only if time.
 - Partial fills supported at order and level granularity.
 
-Order lifecycle states: received -> validated/risk-checked -> accepted/resting or partially filled -> filled / cancelled / rejected / expired. Amend creates amended event and possible re-queue. Terminal states never transition.
+Order lifecycle states: received -> validated/risk-checked -> accepted/resting or partially filled -> filled / cancelled / rejected / expired. Amend creates amended event and possible re-queue. Terminal states never transition. In code (`lob::OrderState`, T02): Received -> Accepted | Rejected; Accepted/PartiallyFilled -> PartiallyFilled | Filled | Cancelled | Expired; Filled, Cancelled, Rejected, Expired are terminal. Validation and risk checks happen before `accept`/`reject` and are not stored states. Every lifecycle operation returns the event it emits; a refused one returns OrderRejected (`AlreadyTerminal` from a terminal state, `InvalidState` otherwise) and changes nothing.
 
-Reject reasons (event with reason code, no book mutation): invalid tick/quantity/instrument, duplicate client ID, unknown order for cancel/amend, already terminal, risk limit, price collar/fat-finger, STP, market halted, overload/ring full, sequence/session error.
+Reject reasons (event with reason code, no book mutation): invalid tick/quantity/instrument, duplicate client ID, unknown order for cancel/amend, already terminal, risk limit, price collar/fat-finger, STP, market halted, overload/ring full, sequence/session error. In code: `lob::RejectReason` (T02), one value per reason above plus `InvalidState`, the engine guard for an operation that is not allowed from a non-terminal state (for example a fill on a Received order).
 
 ## 7. Book structures A and B
 

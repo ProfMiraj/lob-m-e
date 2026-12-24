@@ -86,7 +86,7 @@ Amend flow: lookup -> validate new price/quantity -> apply queue-position rule -
 
 ## 6. Event log, snapshot, replay wiring
 
-Event record fields: sequence, ingress timestamp, symbol, event type, order IDs, account, side, price ticks, quantity, remaining, trade counterparty, reject reason, schema version. Binary or structured text format chosen at implementation spike; must be versioned, CRC/framed, append-only.
+Event record fields: sequence, ingress timestamp, symbol, event type, order IDs, account, side, price ticks, quantity, remaining, trade counterparty, reject reason, schema version. `sequence` and ingress timestamp are those of the command that caused the event; one command may cause several events, kept in emission order (T02, `lob::EventHeader`). Symbol comes from the book/shard that wrote the record. Binary or structured text format chosen at implementation spike; must be versioned, CRC/framed, append-only.
 
 Snapshot fields: sequence, instrument config version, resting orders by level/FIFO, positions, risk usage, next IDs, hash.
 Recovery: load latest valid snapshot, replay subsequent log events through same state-transition code, verify hash/invariants, then open gateway.
