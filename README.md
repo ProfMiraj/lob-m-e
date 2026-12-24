@@ -1,32 +1,69 @@
 # lob-m-e — Limit Order Book Matching Engine
 
-Real-time queue matching of buy and sell side. A production-shaped, single-node
-limit order book (LOB) and matching engine in **C++20**, with a Python
-research/ops layer and a finance-terminal React frontend, deployed always-on
-for £0 on an Oracle Cloud Always Free Arm VM via Docker Compose and Caddy.
+A single-node limit order book (LOB) and matching engine in **C++20**. It keeps
+buy and sell orders by price, then by arrival time, and matches them under fixed
+rules. Around it are a Python ops layer and a React web page in the style of a
+finance terminal. The design targets one free Oracle Cloud Arm VM, with Docker
+Compose and Caddy. It is not deployed yet.
 
 > **Honest claim boundary.** This is a portfolio/showcase system proving
 > design, correctness and measurement. It is **not** production trading
-> experience, not a live venue, and makes no latency claims until benchmarks
-> are measured and published with method in `docs/benchmarks/`. Oracle VM
+> experience and not a live venue. Every performance number comes from a report
+> in `docs/benchmarks/`, with its method, its machine and its spread. Oracle VM
 > numbers, when they exist, are operability/demo evidence only — benchmark
 > numbers belong on known hardware, reported separately.
 
-## What it does (design-locked scope)
+## What is proven today
 
-- Accepts sequenced order commands for configured instruments.
-- Maintains a price-time-priority book in **integer ticks** (no floating point
-  in book/matching; conversion only at gateway/display edges).
-- Matches limit/market orders with partial fills, cancels and amends.
-- Enforces deterministic rules: self-trade prevention (cancel-newest), risk
-  limits checked before mutation, overload reject instead of unbounded queues.
-- Records every decision in an append-only event log; replay reproduces
-  identical state (events are truth, state is a cache).
-- Reports book depth, trades, position and measured p50/p99 latency/throughput.
+Each line names the test that shows it. `ctest` runs the core tests. CI runs them
+again with the address, undefined-behaviour and thread sanitizers.
+
+| What | Test |
+|---|---|
+| Prices are integer ticks, and no float is in the core headers | `core/tests/no_float_audit.sh`, `test_price_convert.cpp` |
+| Best price first, then arrival order; partial fills at the resting price | `core/tests/test_matching.cpp` |
+| Cancel and amend, with the queue-position rule | `core/tests/test_cancel_amend.cpp` |
+| Risk checks before any change to the book; self-trade prevention | `core/tests/test_risk.cpp` |
+| The book's invariants hold after every command of seeded random streams | `core/tests/test_property.cpp` |
+| The gateway refuses bad prices and duplicate ids; a full ring rejects and never drops | `core/tests/test_gateway.cpp`, `test_spsc_ring.cpp` |
+| The event log detects a damaged tail | `core/tests/test_event_log.cpp` |
+| One order goes from the gateway to its execution report, and no report leaves before the log commit | `core/tests/test_engine.cpp` |
+| A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
+| The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
+| An action needs a human approval and still meets the risk checks (tested with a stand-in gateway) | `ops/tests/test_hitl.py` |
+| Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
+| The Kafka copy catches up from the log after an outage | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
+| The containers start healthy, and a backup restores on an Arm runner | CI workflow `compose` |
+
+**Measured, Book A.** On an Apple M2 in normal use, not idle, `balanced` mix. Each
+value is the median of 10 repetitions, then the lowest and the highest one:
+
+- Core only: p50 125 ns (125 to 125), p99 542 ns (542 to 625).
+- End to end, at 100,000 commands/s: p50 38.9 µs (34.2 to 44.2).
+
+These are two different paths. The method, the limits, and the reason why no
+single end-to-end p99 is quoted are in the
+[Book A baseline report](docs/benchmarks/2026-12-24-book-a-baseline.md).
+
+## What is not built yet
+
+| Missing today | Issue |
+|---|---|
+| The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
+| Snapshot, replay to identical state, and restart after a crash. `lob_core` refuses to start on a log that has records | [#10](https://github.com/ProfMiraj/lob-m-e/issues/10), [#11](https://github.com/ProfMiraj/lob-m-e/issues/11), [#12](https://github.com/ProfMiraj/lob-m-e/issues/12) |
+| The comparison with an independent reference matcher | [#8](https://github.com/ProfMiraj/lob-m-e/issues/8) |
+| Book B, and its comparison with Book A | [#20](https://github.com/ProfMiraj/lob-m-e/issues/20), [#21](https://github.com/ProfMiraj/lob-m-e/issues/21) |
+| Metrics and structured logs of the core | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
+| The engine and the ops service in their containers: both images are placeholders | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) for the engine |
+| The approval page | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
+| The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
+| Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
 
 Explicitly out of scope: price prediction/alpha, custody, clearing,
 settlement, smart order routing, multi-venue aggregation, and any
 non-deterministic external data inside the matching core.
+
+To see it work, follow the [demo script](docs/demo-script.md).
 
 ## Locked decisions (2026-12-24)
 
@@ -52,6 +89,8 @@ Delivery plan and ticket breakdown:
 [`design-doc/03-project-management.md`](design-doc/03-project-management.md).
 
 ## Architecture
+
+This is the full design. "What is not built yet" lists the parts that are missing.
 
 ```text
 Clients / simulator / frontend order entry
@@ -79,20 +118,18 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 
 ```text
 design-doc/   Locked design + project management / ticket breakdown
-core/         C++20 matching engine (CMake, headers, tests, bench notes)
-frontend/     React + TypeScript + Vite finance terminal (route placeholders)
-ops/          Python ops layer skeleton (retrieval, MCP tools, HITL)
-research/     Python feed generation, replay/backtest placeholders
+core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
+frontend/     React + TypeScript + Vite finance terminal (only /design has content)
+ops/          Python ops layer (retrieval, read-only MCP tools, approval queue, Kafka publisher)
+research/     Python order-flow placeholder
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Runbooks and benchmark report placeholders
+docs/         Demo script, benchmark reports, runbook placeholders
 .github/      CI workflow
 ```
 
-Current status: **scaffold**. Core builds and smoke-tests; matching, gateway,
-event log, frontend wiring and ops features are ticketed work, not yet
-implemented. Do not read placeholder components as finished features.
+## Build and test
 
-## Build and test (scaffold-accurate)
+Run each block from the repo root.
 
 Core (requires CMake ≥ 3.20 and a C++20 compiler):
 
@@ -100,33 +137,36 @@ Core (requires CMake ≥ 3.20 and a C++20 compiler):
 cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release
 cmake --build core/build
 ctest --test-dir core/build --output-on-failure
-./core/build/lob_core   # prints version banner
+./core/build/lob_core   # runs until Ctrl-C; writes its log to ./event-log
 ```
 
 Frontend (requires Node ≥ 20; dependencies not vendored):
 
 ```bash
 cd frontend
-npm install
-npm run dev     # Vite dev server
+npm ci
+npm test
 npm run build   # typecheck + production build
+npm run dev     # Vite dev server; runs until Ctrl-C
 ```
 
-Ops/research Python skeletons (Python ≥ 3.11, no runtime deps yet):
+Ops (requires Python ≥ 3.11 with pytest; the tools use only the standard library):
 
 ```bash
-python3 -m compileall ops research
+cd ops
+python3 -m pytest
 ```
 
-Deployment shape (validates config; full stack lands with tickets T25–T26):
+Containers (requires Docker Compose ≥ 2.17; the core and ops images are
+placeholders). How to start, stop, back up and add Kafka: [`deploy/README.md`](deploy/README.md).
 
 ```bash
-cp deploy/.env.example deploy/.env   # edit secrets locally, never commit .env
-docker compose -f deploy/docker-compose.yml config
-docker compose -f deploy/docker-compose.yml --profile kafka config  # optional downstream Kafka
+docker compose -f deploy/docker-compose.yml config --quiet   # checks the config only
 ```
 
 ## Frontend routes
+
+This table is the plan. Today only `/design` has content; the other pages show `NO DATA`.
 
 | Route | Purpose |
 |---|---|
