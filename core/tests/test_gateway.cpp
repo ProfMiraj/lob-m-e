@@ -97,5 +97,8 @@ int main() {
   CHECK(gw.submit(limit(8, id, "1.00")) == RejectReason::Overload);
   CHECK(ring->try_pop().has_value());
   CHECK(gw.submit(limit(8, id, "1.00")) == kAccepted);
+  got = drain(*ring);  // the overload burned no sequence: the retry follows directly
+  CHECK(got.size() == CommandRing::capacity());
+  CHECK(seq(got.back()) == seq(got[got.size() - 2]) + 1);
   return 0;
 }
