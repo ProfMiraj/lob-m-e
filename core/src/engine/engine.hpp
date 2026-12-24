@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <stdexcept>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -28,8 +27,6 @@ struct State {
   OrderId last_id{0};
   std::uint64_t record{0};
   Sequence sequence{0};
-  // Lets the snapshot::write call in engine.cpp compile. It never runs: no caller can pass a file.
-  operator snapshot::State() const { throw std::logic_error("Book B has no snapshots"); }
 };
 #else
 using Book = MapBook;
@@ -107,5 +104,9 @@ class Engine {
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit
   std::atomic<bool> stopping_{false};
   std::thread thread_;
+
+ public:
+  // The type of the book that state_ holds. A benchmark result takes its book's name from here.
+  using Book = decltype(state_.book);
 };
 }  // namespace lob::engine

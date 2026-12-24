@@ -196,8 +196,10 @@ std::string quote(std::string_view s) {
 }
 std::string or_none(std::string_view s) { return s.empty() ? "(none)" : std::string(s); }
 
+// The name comes from the book that the Engine holds, and the core run must use the same type.
+static_assert(std::is_same_v<engine::Engine::Book, engine::Book>);
 constexpr const char* kBook =
-    std::is_same_v<engine::Book, ArrayBook> ? "Book B ArrayBook" : "Book A MapBook";
+    std::is_same_v<engine::Engine::Book, ArrayBook> ? "Book B ArrayBook" : "Book A MapBook";
 const std::string kCoreDefinition =
     std::string("lob::submit (risk checks, match, ") + kBook +
     ") for one command on one thread; no ring, no log; includes one steady_clock read";
