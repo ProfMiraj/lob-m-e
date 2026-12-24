@@ -46,6 +46,9 @@ const unsigned char* get(const unsigned char* p, T& x) {
 Sequence sequence_of(const Event& e) {
   return std::visit([](const auto& x) { return x.header.sequence; }, e);
 }
+// The gateway uses a sequence only for a command that reaches the core (T14), and each such
+// command emits at least one event: a record repeats the previous sequence or takes the next.
+bool follows(Sequence previous, Sequence s) { return s == previous || s == previous + 1; }
 
 // Event structs are copied as their bytes, padding included: compare records by value.
 void encode(std::vector<unsigned char>& b, std::uint64_t number, const Symbol& symbol,
@@ -123,7 +126,8 @@ Scan scan(const std::filesystem::path& file,
     get(get(get(get(p, format), type), r.number), r.symbol);
     if (format != kFormatVersion || !decode(type, p + kPrefix, len - kPrefix, r.event))
       return stop(Status::Corrupt);
-    if (r.number != s.records + 1) return stop(Status::OutOfOrder);
+    if (r.number != s.records + 1 || !follows(s.last_sequence, sequence_of(r.event)))
+      return stop(Status::OutOfOrder);
     if (on_record) on_record(r);
     ++s.records;
     s.valid_bytes += kFrameHead + len;
@@ -176,8 +180,8 @@ std::uint64_t Writer::append(std::span<const Event> events) {
   Sequence last = last_sequence_;
   for (const Event& e : events) {
     const Sequence s = sequence_of(e);
-    if (s < last)
-      throw std::invalid_argument("event sequence " + std::to_string(s) + " is below " +
+    if (!follows(last, s))
+      throw std::invalid_argument("event sequence " + std::to_string(s) + " does not follow " +
                                   std::to_string(last));
     last = s;
   }

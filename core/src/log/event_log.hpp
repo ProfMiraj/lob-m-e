@@ -25,7 +25,7 @@ enum class Status {
   Clean,      // the file ends on a frame boundary
   Truncated,  // the file ends inside a frame (a torn write)
   Corrupt,    // bad length, CRC, type, format or schema version
-  OutOfOrder  // record number not previous + 1: a record missing, repeated or moved
+  OutOfOrder  // record number not previous + 1, or sequence not previous or previous + 1
 };
 struct Scan {
   Status status;
@@ -58,7 +58,8 @@ class Writer {
   Writer& operator=(const Writer&) = delete;
 
   // Buffers one command's events in order; returns the number of the last record appended.
-  // Throws std::invalid_argument, buffering none of them, if a sequence is below the last one.
+  // Throws std::invalid_argument, buffering none of them, unless each sequence equals the one
+  // before it or the next (a new log starts at 1): a command missing or out of order.
   std::uint64_t append(std::span<const Event> events);
   // Writes and fsyncs the buffer; returns committed(). Throws std::system_error; after that
   // append and commit throw std::logic_error, as the file tail is unknown: recover (T12).

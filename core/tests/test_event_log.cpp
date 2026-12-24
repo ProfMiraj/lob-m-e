@@ -47,6 +47,10 @@ std::vector<Event> other_kinds(Sequence s) {
   return {OrderRejected{h, 501, 1, 7, RejectReason::RiskLimit}, OrderCancelled{h, 502, 3},
           OrderAmended{h, 503, 98, 12, 12}, OrderExpired{h, 504, 4}};
 }
+// One command's single event.
+std::vector<Event> one(Sequence s) {
+  return {OrderCancelled{{kEventSchemaVersion, s, 2000}, 9, 1}};
+}
 
 struct Read {
   eventlog::Scan scan;
@@ -171,12 +175,14 @@ void ack_after_commit() {
   }
   eventlog::Writer w(f, "XYZ");
   CHECK(w.committed() == c && read(f).records.size() == c);
-  CHECK(w.append(v.next()) == c + 1);  // numbering resumes from what is durable
+  // Numbering resumes from what is durable; the lost command's sequence is used again.
+  CHECK(w.append(one(v.seq)) == c + 1);
 }
 
 // Clause: sequence gap-free for accepted commands. Every accepted command is in the log once,
-// in order, and record numbers run 1..n with no gap, also across a reopen. A missing record is
-// detected, and the writer refuses a sequence below the last one.
+// in order, and record numbers run 1..n with no gap, also across a reopen. The gateway uses a
+// sequence only for a command that reaches the core (T14), and each such command emits at
+// least one event, so a missing record or a missing command is detected.
 void sequence_gap_free() {
   const fs::path f = tmp.path / "gap.log";
   Venue v;
@@ -211,9 +217,37 @@ void sequence_gap_free() {
   const auto s = eventlog::scan(cut);
   CHECK(s.status == eventlog::Status::OutOfOrder && s.records == 1 && s.valid_bytes == ends[0]);
 
+  // A command missing with record numbers still dense. Log p holds command 1 as 2 records; log
+  // q holds commands 1, 2, 3 as 1 record each. p, then q's record 3: sequences 1, 1, 3.
+  const fs::path p = tmp.path / "gap_p.log", q = tmp.path / "gap_q.log";
+  std::uintmax_t q_two = 0;
+  {
+    eventlog::Writer wp(p, "XYZ"), wq(q, "XYZ");
+    std::vector<Event> two = one(1);
+    two.push_back(two.front());
+    wp.append(two);
+    wp.commit();
+    wq.append(one(1));
+    wq.append(one(2));
+    wq.commit();
+    q_two = fs::file_size(q);
+    wq.append(one(3));
+    wq.commit();
+  }
+  {
+    std::ifstream in_p(p, std::ios::binary), in_q(q, std::ios::binary);
+    const std::string bp{std::istreambuf_iterator<char>(in_p), {}};
+    const std::string bq{std::istreambuf_iterator<char>(in_q), {}};
+    std::ofstream(cut, std::ios::binary | std::ios::trunc) << bp << bq.substr(q_two);
+  }
+  const auto missing = eventlog::scan(cut);
+  CHECK(missing.status == eventlog::Status::OutOfOrder && missing.records == 2);
+
+  // The writer refuses a sequence that goes down or skips one, and buffers none of it.
   eventlog::Writer w(f, "XYZ");
   CHECK(throws<std::invalid_argument>([&] { w.append(other_kinds(v.seq - 1)); }));
-  CHECK(w.commit() == 9);  // the refused events were not buffered
+  CHECK(throws<std::invalid_argument>([&] { w.append(other_kinds(v.seq + 2)); }));
+  CHECK(w.commit() == 9);
 }
 }  // namespace
 
