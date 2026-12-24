@@ -1,5 +1,5 @@
 #pragma once
-// Snapshot and restore (T10, design-doc/02 6.2): one instrument book's core state at log record N,
+// Snapshot and restore (T10, design-doc/02 6.3): one instrument book's core state at log record N,
 // written atomically and CRC-checked, validated before use; and the replay that rebuilds that
 // state from the log's events, so a snapshot plus the records after N equals a full replay.
 #include <cstdint>

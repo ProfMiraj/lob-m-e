@@ -1,5 +1,5 @@
 // Replay (T11): the log's records through snapshot::State::apply, the one path that snapshot
-// plus delta and a full replay share (design-doc/02 6.2).
+// plus delta and a full replay share (design-doc/02 6.3).
 #include "log/replay.hpp"
 #include <stdexcept>
 #include <string>

@@ -15,9 +15,9 @@ constexpr auto kGtc = TimeInForce::GoodTillCancelled;
 constexpr std::int64_t kNoLimit = std::numeric_limits<std::int64_t>::max();
 constexpr TimestampNs kT0 = 1'800'000'000'000'000'000;
 
-// One instrument book run as the core will run it (T15 is not built yet): lob::submit on the
-// state, each command's events appended to the log. One order id per new order, accepted or
-// rejected (the reject carries it). Seeded: new orders of 3 accounts (so STP happens) of every
+// One instrument book run as the core runs it (lob::Engine, T15, without its thread): lob::submit
+// on the state, each command's events appended to the log. One order id per new order, accepted
+// or rejected (the reject carries it). Seeded: new orders of 3 accounts (so STP happens) of every
 // type and time in force, amends, cancels, expiries, and rejects of every risk check but halt.
 struct Engine {
   Instrument ins{"TEST", {1, 2}, 1, {90, 110}, {20, 40, kNoLimit, 50}};
