@@ -1,0 +1,334 @@
+[
+ {
+  "query": "what happens when the ring buffer is full",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.3 SPSC ring buffer"
+   },
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "9. Failure modes"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T13 — SPSC ring buffer"
+   }
+  ]
+ },
+ {
+  "query": "why integer ticks instead of floating point prices",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "3. Locked decisions"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T01 — Core value types and instrument config"
+   }
+  ]
+ },
+ {
+  "query": "amend quantity decrease keeps queue position",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "6. Matching semantics (locked)"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T05 — Cancel and amend semantics"
+   }
+  ]
+ },
+ {
+  "query": "self-trade prevention cancel newest",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "6. Matching semantics (locked)"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T06 — Risk checks and STP cancel-newest"
+   }
+  ]
+ },
+ {
+  "query": "crash recovery from snapshot and event log",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "6. Event log, snapshot, replay wiring"
+   },
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.4 Event log, snapshot, replay"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T12 — Crash recovery drill"
+   }
+  ]
+ },
+ {
+  "query": "acknowledgement policy group commit flush",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "6. Event log, snapshot, replay wiring"
+   },
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.4 Event log, snapshot, replay"
+   }
+  ]
+ },
+ {
+  "query": "tick-indexed array book band rebasing",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "7. Book structures A and B"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T20 — Book B: tick-indexed array behind same interface"
+   }
+  ]
+ },
+ {
+  "query": "benchmark latency percentiles and method",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "8. Performance and measurement contract"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T18 — Benchmark harness and workload generator"
+   }
+  ]
+ },
+ {
+  "query": "does matching continue when kafka is down",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "9. Failure modes"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T29 — Kafka downstream optional profile"
+   }
+  ]
+ },
+ {
+  "query": "frontend sequence gap resnapshot stale data",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "7. API and frontend wiring"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T23 — Frontend live book/trades wiring"
+   }
+  ]
+ },
+ {
+  "query": "MCP read tools allowlist and audit log",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.7 LLM operations layer (edges only)"
+   },
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "8. LLM ops wiring"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T30 — MCP read-only investigation tools"
+   }
+  ]
+ },
+ {
+  "query": "human approval of incident actions",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "8. LLM ops wiring"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T32 — HITL incident drafting and approval queue"
+   }
+  ]
+ },
+ {
+  "query": "oracle VM reclaimed or lost",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "9. Failure modes"
+   },
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "9. Deployment wiring (£0)"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T26 — Oracle Always Free deployment and backup/restore"
+   }
+  ]
+ },
+ {
+  "query": "keyboard shortcuts to open routes",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.8 React finance-terminal frontend"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T22 — Frontend terminal shell and design system"
+   }
+  ]
+ },
+ {
+  "query": "duplicate client order id",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.2 Gateway"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T14 — Gateway: validation, tick conversion, sequencing"
+   }
+  ]
+ },
+ {
+  "query": "market order remainder never rests",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "6. Matching semantics (locked)"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T04 — Matching loop: limit/market, partial fills, resting price"
+   }
+  ]
+ },
+ {
+  "query": "how do I stop the stack and keep volumes",
+  "relevant": [
+   {
+    "path": "deploy/README.md",
+    "heading": "Stop"
+   }
+  ]
+ },
+ {
+  "query": "turn on the kafka profile",
+  "relevant": [
+   {
+    "path": "deploy/README.md",
+    "heading": "Kafka (off by default)"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T29 — Kafka downstream optional profile"
+   }
+  ]
+ },
+ {
+  "query": "resource budget 2 OCPU 12 GB",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "9. Deployment wiring (£0)"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T25 — Docker Compose + Caddy deployment"
+   }
+  ]
+ },
+ {
+  "query": "what is out of scope for the engine",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "2. First principles"
+   }
+  ]
+ },
+ {
+  "query": "locks and atomics in the concurrency model",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "5. Concurrency model"
+   }
+  ]
+ },
+ {
+  "query": "what to cut first if time is short",
+  "relevant": [
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "11. Cut order if time squeezes"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "Cut lines"
+   },
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "13. Week sequence and cut lines"
+   }
+  ]
+ },
+ {
+  "query": "metrics rejects by reason ring depth",
+  "relevant": [
+   {
+    "path": "design-doc/02-architecture-and-wiring.md",
+    "heading": "10. Observability"
+   },
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T28 — Observability: metrics, logs, alerts/demo checks"
+   }
+  ]
+ },
+ {
+  "query": "replay hash equals live hash determinism",
+  "relevant": [
+   {
+    "path": "design-doc/03-project-management.md",
+    "heading": "T11 — Replay and determinism proof"
+   },
+   {
+    "path": "design-doc/01-parts-and-inner-machinery.md",
+    "heading": "4.4 Event log, snapshot, replay"
+   }
+  ]
+ },
+ {
+  "query": "sourdough bread recipe"
+ },
+ {
+  "query": "football world cup winners"
+ },
+ {
+  "query": "cat vaccination schedule"
+ },
+ {
+  "query": "weather forecast for tomorrow in london"
+ }
+]
