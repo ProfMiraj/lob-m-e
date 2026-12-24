@@ -1,0 +1,4 @@
+# T29 publisher only. Pure Python, no transitive dependencies; hashes from PyPI.
+kafka-python==2.3.3 \
+    --hash=sha256:9ab1c473f0bc72c8db82ec77137f30691de42e68807a1933c3200b8771235ce1 \
+    --hash=sha256:c566a326161595d18e6a65069fb5cee8e389528529932b224ce57641ce49de1d
