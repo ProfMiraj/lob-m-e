@@ -92,18 +92,23 @@ jobs:
           done
 
   images:
-    name: image (${{ matrix.service }})
-    runs-on: ubuntu-24.04
+    # linux/amd64 and linux/arm64 (the Oracle Ampere VM, T26), each built on a
+    # native runner. Build only: nothing is pushed, no registry secret is used.
+    name: image (${{ matrix.service }}, ${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         service: [core, frontend, ops]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: docker build (no push)
-        run: docker build --pull -t "lob-m-e/$SERVICE:ci" "$SERVICE"
+        run: |
+          docker build --pull -t "lob-m-e/$SERVICE:ci" "$SERVICE"
+          docker image inspect -f "lob-m-e/$SERVICE:ci is {{.Os}}/{{.Architecture}}" "lob-m-e/$SERVICE:ci"
         env:
           SERVICE: ${{ matrix.service }}
 
