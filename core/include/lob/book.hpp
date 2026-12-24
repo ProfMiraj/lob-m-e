@@ -11,6 +11,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include "lob/model.hpp"
@@ -55,6 +56,13 @@ class MapBook {
   std::unordered_map<OrderId, std::list<Order>::iterator> index_;
 
  public:
+  // Not copyable: a copy's index_ would point into the original's lists. A move keeps the list
+  // nodes, so the index stays valid.
+  MapBook() = default;
+  MapBook(const MapBook&) = delete;
+  MapBook& operator=(const MapBook&) = delete;
+  MapBook(MapBook&&) = default;
+  MapBook& operator=(MapBook&&) = default;
   // Rests o at the back of its price level. Refused (false, nothing changes) if o is not live,
   // has nothing remaining, or its id is already resting.
   [[nodiscard]] bool add(const Order& o) {
@@ -131,4 +139,5 @@ class MapBook {
   std::size_t size() const { return index_.size(); }
 };
 static_assert(OrderBook<MapBook>);
+static_assert(!std::is_copy_constructible_v<MapBook> && !std::is_copy_assignable_v<MapBook>);
 }  // namespace lob
