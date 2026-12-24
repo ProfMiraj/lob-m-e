@@ -1,3 +1,14 @@
 # Research
 
-Python placeholders for seeded order-flow generation, replay/backtest driver and analysis (T18, T33). Never in matching path. No alpha/prediction claims.
+Python placeholder for seeded order-flow generation (T18), and the analysis narration (T33). Never in matching path. No alpha/prediction claims.
+
+## Analysis narration (T33)
+
+`narrate.py` reads `lob_bench` results (schema `lob-bench/1`) and `lob_replay` reports, and prints a short Markdown analysis. It is a fixed template with no model and no dependency. Each value is printed as the file holds it, followed by the name of its field, under a heading that names the file. It computes no ratio or average, because no field would hold it. It does not print the log paths that a result records.
+
+```bash
+python3 research/narrate.py docs/benchmarks/<result>.json <replay report>.json
+python3 -m pytest research   # the fixtures are synthetic: never quote their numbers
+```
+
+Results from the Oracle VM are operability evidence only, and the tool cannot detect them. Do not narrate them as benchmarks.
