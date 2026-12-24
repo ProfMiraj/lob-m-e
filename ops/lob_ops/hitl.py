@@ -13,7 +13,10 @@ shortcut: the queue lives in memory, so pending proposals are lost on restart
 """
 from __future__ import annotations
 
+import copy
+import hashlib
 import itertools
+import json
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -61,7 +64,11 @@ class Proposal:
     state: str = "drafted"  # drafted -> approved | rejected; approved -> executed
     approver: str | None = None
     result: dict | None = None
-    history: list = field(default_factory=list)
+    editors: list = field(default_factory=list)  # humans who changed the action; they cannot approve it
+
+
+def _digest(action: dict | None) -> str:
+    return hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _check_action(action: dict | None) -> None:
@@ -81,6 +88,8 @@ class Queue:
         self.backend, self.gateway = backend, gateway
         self.index, self.drafter = index, drafter or TemplateDrafter()
         self.proposals: dict[str, Proposal] = {}
+        # Approval binds to the action as approved: pid -> (approver, frozen action, digest). Single use.
+        self._approved: dict[str, tuple[str, dict | None, str]] = {}
         self._ids = itertools.count(1)
 
     def _audit(self, event: str, actor: str, p: Proposal | None, pid: str | None = None, **extra: Any) -> None:
@@ -109,7 +118,7 @@ class Queue:
             evidence["events"] = tools.call(self.backend, "search_events",
                                             {"order_id": trigger["order_id"]}, actor=proposer)
         title, summary = self.drafter.write(trigger, evidence)
-        p = Proposal(f"P{next(self._ids)}", proposer, title, summary, trigger.get("action"), evidence)
+        p = Proposal(f"P{next(self._ids)}", proposer, title, summary, copy.deepcopy(trigger.get("action")), evidence)
         self.proposals[p.id] = p
         self._audit("drafted", proposer, p, outcome="ok", citations=evidence["citations"])
         return p
@@ -119,8 +128,9 @@ class Queue:
         if p.state != "drafted":
             self._deny("edited", actor, p, f"cannot edit a {p.state} proposal")
         _check_action(action)
-        p.action = action
-        self._audit("edited", actor, p, outcome="ok")
+        p.action = copy.deepcopy(action)
+        p.editors.append(actor)
+        self._audit("edited", actor, p, outcome="ok", digest=_digest(p.action))
         return p
 
     def decide(self, pid: str, approver: str, approve: bool) -> Proposal:
@@ -128,20 +138,27 @@ class Queue:
         p = self._get(pid, approver, event)
         if p.state != "drafted":
             self._deny(event, approver, p, f"proposal is already {p.state}")
-        if approver in MACHINE_ACTORS or approver == p.proposer:
-            self._deny(event, approver, p, "approval needs a human other than the proposer")
+        if approver in MACHINE_ACTORS:
+            self._deny(event, approver, p, "a decision needs a human")
+        if approve and (approver == p.proposer or approver in p.editors):
+            self._deny(event, approver, p, "approval needs a human who neither proposed nor edited it")
         p.state, p.approver = event, approver
-        self._audit(event, approver, p, outcome="ok")
+        if approve:
+            self._approved[p.id] = (approver, copy.deepcopy(p.action), _digest(p.action))
+        self._audit(event, approver, p, outcome="ok", digest=_digest(p.action))
         return p
 
     def execute(self, pid: str, actor: str) -> dict:
         p = self._get(pid, actor, "executed")
-        if p.state != "approved":
+        if p.state != "approved" or p.id not in self._approved:
             self._deny("executed", actor, p, f"only an approved proposal executes; this one is {p.state}")
-        if p.action is None:
+        approver, action, digest = self._approved.pop(p.id)  # single use: no replay
+        if _digest(p.action) != digest:
+            self._deny("executed", actor, p, "the action changed after approval; it needs a new review")
+        if action is None:
             p.result = {"status": "noted"}
         else:
-            cmd = {"type": p.action["name"], **p.action["args"]}  # exactly what a client would send
+            cmd = {"type": action["name"], **action["args"]}  # the approved action, exactly as a client sends it
             try:
                 p.result = self.gateway.submit(cmd)
             except Exception as e:

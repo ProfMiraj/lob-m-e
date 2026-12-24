@@ -121,3 +121,34 @@ def test_huge_backend_result_is_capped_in_audit(audit):
     rec = audit()[-1]
     assert rec["event"] == "executed" and rec["result"]["truncated_bytes"] > 5_000_000
     assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+
+
+def test_approval_binds_to_the_approved_content(audit):
+    gw = FakeGateway()
+    q = queue(gw)
+    trig = {**TRIGGER, "action": {"name": "cancel_order", "args": {"order_id": 7, "account": 3}}}
+    p = q.draft(trig)
+    trig["action"]["args"]["order_id"] = 99  # the caller's trigger changing later does not reach the proposal
+    assert p.action["args"]["order_id"] == 7
+    q.decide(p.id, "alice", True)
+    p.action["args"]["order_id"] = 8  # tampering with the held object after approval
+    with pytest.raises(hitl.HitlError):
+        q.execute(p.id, "alice")
+    p2 = q.draft(TRIGGER)
+    p2.state = "approved"  # forcing the state without a decision
+    with pytest.raises(hitl.HitlError):
+        q.execute(p2.id, "alice")
+    assert gw.received == []
+    assert [r["outcome"] for r in audit() if r.get("event") == "executed"] == ["denied", "denied"]
+
+
+def test_editor_cannot_approve_own_edit(audit):
+    gw = FakeGateway()
+    q = queue(gw)
+    p = q.draft(TRIGGER)
+    q.edit(p.id, "bob", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
+    with pytest.raises(hitl.HitlError):
+        q.decide(p.id, "bob", True)
+    q.decide(p.id, "carol", True)
+    q.execute(p.id, "carol")
+    assert gw.received == [{"type": "cancel_order", "order_id": 8, "account": 3}]
