@@ -48,11 +48,11 @@ std::uint64_t per_second(std::size_t commands, std::int64_t elapsed_ns) {
   return elapsed_ns > 0 ? commands * 1'000'000'000ull / static_cast<std::uint64_t>(elapsed_ns) : 0;
 }
 
-// Core: lob::submit on a fresh Book A, one command at a time on this thread. Ids as the Engine
-// issues them: the next one for each NewOrder, rejected or not.
+// Core: lob::submit on a fresh book of the Engine's type, one command at a time on this thread. Ids
+// as the Engine issues them: the next one for each NewOrder, rejected or not.
 Rep run_core(const std::vector<Command>& commands, Counts& counts) {
   const Instrument ins = instrument();
-  MapBook book;
+  engine::Book book = engine::make_book(ins);
   RiskState risk;
   OrderId last_id = 0;
   std::vector<Event> out;
@@ -196,9 +196,11 @@ std::string quote(std::string_view s) {
 }
 std::string or_none(std::string_view s) { return s.empty() ? "(none)" : std::string(s); }
 
-constexpr const char* kCoreDefinition =
-    "lob::submit (risk checks, match, Book A MapBook) for one command on one thread; no ring, "
-    "no log; includes one steady_clock read";
+constexpr const char* kBook =
+    std::is_same_v<engine::Book, ArrayBook> ? "Book B ArrayBook" : "Book A MapBook";
+const std::string kCoreDefinition =
+    std::string("lob::submit (risk checks, match, ") + kBook +
+    ") for one command on one thread; no ring, no log; includes one steady_clock read";
 constexpr const char* kEndToEndDefinition =
     "Gateway::submit into the SPSC ring, to the first ExecutionReport for that command, released "
     "by the Engine after its event log commit (fsync); rate 0 includes time queued in the ring";
@@ -223,7 +225,7 @@ std::string fields(const Percentiles& p, const char* sep) {
          std::to_string(p.p99_9) + sep + "\"max_ns\": " + std::to_string(p.max);
 }
 // One latency section: percentiles pooled over every measured repetition, then each one's.
-std::string section(const char* definition, const std::vector<Rep>& reps) {
+std::string section(std::string_view definition, const std::vector<Rep>& reps) {
   const Pooled all = pool(reps);
   std::string out = "{\n    \"definition\": " + quote(definition) + ",\n    \"samples\": " +
                     std::to_string(all.samples) + ",\n    " + fields(all.p, ",\n    ") +
@@ -286,6 +288,7 @@ std::string to_json(const Result& r) {
   const Config& c = r.config;
   const auto num = [](auto v) { return std::to_string(v); };
   const std::pair<const char*, std::string> method[] = {
+      {"book", quote(kBook)},
       {"mix", quote(r.mix.name)},
       {"seed", num(c.seed)},
       {"commands", num(c.commands)},
@@ -346,9 +349,9 @@ std::string summary(const Result& r) {
                   name, all.p.p50, all.p.p90, all.p.p99, all.p.p99_9, all.p.max, all.per_second);
     return std::string(text);
   };
-  return "lob_bench: mix " + std::string(r.mix.name) + ", seed " + std::to_string(c.seed) + ", " +
-         std::to_string(c.commands) + " commands x " + std::to_string(c.reps) +
-         " reps (warmup " + std::to_string(c.warmup) + "), rate " +
+  return "lob_bench: " + std::string(kBook) + ", mix " + std::string(r.mix.name) + ", seed " +
+         std::to_string(c.seed) + ", " + std::to_string(c.commands) + " commands x " +
+         std::to_string(c.reps) + " reps (warmup " + std::to_string(c.warmup) + "), rate " +
          (c.rate ? std::to_string(c.rate) + " commands/s" : std::string("unpaced")) + "\n" +
          "host: " + cpu_model() + ", " + std::to_string(std::thread::hardware_concurrency()) +
          " cores, " + os_name() + "; " + LOB_COMPILER + " " + or_none(LOB_BUILD_TYPE) + " [" +

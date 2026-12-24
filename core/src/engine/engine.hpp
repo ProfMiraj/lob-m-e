@@ -9,9 +9,19 @@
 #include <unordered_map>
 #include <vector>
 #include "gateway/gateway.hpp"
+#include "lob/array_book.hpp"
 #include "lob/risk.hpp"
 #include "log/event_log.hpp"
 namespace lob::engine {
+// The book type, fixed at compile time: Book A. Only the benchmark's Book B targets (T21,
+// CMakeLists.txt) define LOB_BOOK_B.
+#ifdef LOB_BOOK_B
+using Book = ArrayBook;
+inline Book make_book(const Instrument& ins) { return Book(ins.band); }
+#else
+using Book = MapBook;
+inline Book make_book(const Instrument&) { return {}; }
+#endif
 // What an order's owner is told, derived from one event. A Trade gives two, aggressor first.
 enum class ReportKind : std::uint8_t { Accepted, Rejected, Fill, Cancelled, Amended, Expired };
 struct ExecutionReport {
@@ -63,7 +73,7 @@ class Engine {
   gateway::CommandRing& ring_;
   eventlog::Writer log_;
   ReportSink sink_;
-  MapBook book_;
+  Book book_ = make_book(instrument_);
   RiskState risk_;
   OrderId last_id_{0};
   std::unordered_map<OrderId, Owner> owners_;  // orders still open: events name only their id

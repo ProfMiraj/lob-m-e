@@ -4,6 +4,11 @@ The harness (T18) is `lob_bench`. No benchmark numbers are published yet, so do 
 The Book A baseline report comes with T19, and the A/B report with T21. Both go in
 `docs/benchmarks/`.
 
+There are two binaries from the same sources: `lob_bench` runs Book A (`MapBook`), and
+`lob_bench_b` runs Book B (`ArrayBook`). The book is fixed at compile time (`engine::Book` in
+`src/engine/engine.hpp`), so the timed path has no branch on it. The service binary, `lob_core`,
+always runs Book A. Below, `lob_bench` means either binary.
+
 Method contract: design-doc/01 section 8. Benchmarks are kept apart from live metrics
 (design-doc/02): `lob_bench` runs its own book, ring, engine and event log, and it never feeds
 the service's metrics.
@@ -18,8 +23,8 @@ the service's metrics.
    The JSON records each mix's percentages.
 2. It runs `--warmup` repetitions and discards them. Then it runs `--reps` measured repetitions.
    Each repetition runs the whole stream twice, from a fresh state each time:
-   - **core**: `lob::submit` on Book A, timed around each call, on one thread. There is no ring
-     and no log.
+   - **core**: `lob::submit` on the binary's book, timed around each call, on one thread. There is
+     no ring and no log.
    - **end_to_end**: the clock starts just before `Gateway::submit` pushes the command into the
      SPSC ring. It stops when the `Engine` releases the first `ExecutionReport` for that command,
      which happens after the event log commit (`fsync`).
@@ -33,6 +38,7 @@ measured repetitions, and again for each repetition in `per_rep`, so that a repo
 median and the spread.
 
 Every result records its method in the `method` object:
+- the book, `Book A MapBook` or `Book B ArrayBook`;
 - the seed, mix, mix percentages, N, warmup, reps and rate;
 - the command-stream hash;
 - the clock and its measured resolution;
@@ -46,7 +52,9 @@ Every result records its method in the `method` object:
 
 The same `--seed`, `--mix` and `--commands` give the same command stream (`stream_hash`) and the
 same counts, on any machine. Latencies are measurements, and they differ from run to run.
-`test_bench` in ctest checks this at a small N.
+`test_bench` in ctest checks this at a small N. `test_bench` (Book A) and `test_bench_b` (Book B)
+also compare the stream hash and the counts of each mix with the same pinned values, so both books
+get the same workload and give the same results.
 
 ## How to run the full benchmark (T19, on known hardware only)
 

@@ -49,15 +49,23 @@ string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type_upper}}" bench_f
 if(LOB_SANITIZE)
   string(APPEND bench_flags " -fsanitize=${LOB_SANITIZE}")
 endif()
-add_library(lob_bench_lib STATIC bench/workload.cpp bench/bench.cpp)
-target_include_directories(lob_bench_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(lob_bench_lib PUBLIC lob_engine)
-target_compile_definitions(lob_bench_lib PRIVATE
-  "LOB_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
-  "LOB_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"" "LOB_FLAGS=\"${bench_flags}\""
-  "LOB_GIT_SHA=\"${LOB_GIT_SHA}\"")
-add_executable(lob_bench bench/main.cpp)
-target_link_libraries(lob_bench PRIVATE lob_bench_lib)
+# Book B's engine (T21): the same source with LOB_BOOK_B, which selects ArrayBook (engine.hpp).
+# For the benchmark only: lob_core keeps Book A. Never link both engines into one program.
+add_library(lob_engine_b STATIC src/engine/engine.cpp)
+target_link_libraries(lob_engine_b PUBLIC lob_gateway lob_log Threads::Threads)
+target_compile_definitions(lob_engine_b PUBLIC LOB_BOOK_B)
+# lob_bench runs Book A and lob_bench_b runs Book B: same sources, same flags.
+foreach(b "" _b)
+  add_library(lob_bench_lib${b} STATIC bench/workload.cpp bench/bench.cpp)
+  target_include_directories(lob_bench_lib${b} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(lob_bench_lib${b} PUBLIC lob_engine${b})
+  target_compile_definitions(lob_bench_lib${b} PRIVATE
+    "LOB_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
+    "LOB_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"" "LOB_FLAGS=\"${bench_flags}\""
+    "LOB_GIT_SHA=\"${LOB_GIT_SHA}\"")
+  add_executable(lob_bench${b} bench/main.cpp)
+  target_link_libraries(lob_bench${b} PRIVATE lob_bench_lib${b})
+endforeach()
 enable_testing()
 # New tests need no CMake edit: just add core/tests/test_<name>.cpp (ctest name <name>).
 file(GLOB LOB_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
@@ -74,8 +82,13 @@ endforeach()
 target_link_libraries(test_event_log PRIVATE lob_log)
 target_link_libraries(test_engine PRIVATE lob_engine)
 target_link_libraries(test_bench PRIVATE lob_bench_lib)
+# test_bench.cpp again, on Book B (T21): it must give the same pinned streams and counts.
+add_executable(test_bench_b tests/test_bench.cpp)
+target_link_libraries(test_bench_b PRIVATE lob_bench_lib_b)
+add_test(NAME bench_b COMMAND test_bench_b)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine lob_bench_lib lob_bench ${LOB_TEST_TARGETS})
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_bench_lib lob_bench ${LOB_TEST_TARGETS}
+            lob_engine_b lob_bench_lib_b lob_bench_b test_bench_b)
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()
