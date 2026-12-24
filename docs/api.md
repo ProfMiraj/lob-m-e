@@ -1,0 +1,573 @@
+# Core API contract (T17)
+
+The HTTP and WebSocket edge of the matching core (design-doc/02 section 7). It is the edge, not
+the hot path: every order command goes through the gateway (validation, tick conversion,
+sequencing, overload reject) and the ring, like any other client's.
+
+**Status.** Part 1 (this contract and the handlers in `core/src/api/`) is built and tested in
+process. Part 2 adds the server: HTTP, WebSocket framing, the listen address and the container
+health probe. The server library is not chosen yet, so part 2 waits for that decision.
+
+**The examples are tests.** Every `request`, `response` and `ws-*` block in this file runs in
+`core/tests/test_api.cpp`, in document order, against a fresh engine with the `DEMO` instrument
+(tick 0.01, price band 0.01 to 10000.00). The test sends each request as written and compares the
+status and the body (JSON whitespace ignored) with the block that follows. If the code or this
+file changes and they no longer agree, `ctest` fails. `{version}` stands for the build's version
+string.
+
+## Conventions
+
+- **Paths.** The paths below are the ones core serves. Through Caddy they have the prefix `/api`
+  (for example `https://host/api/book/DEMO`), and the WebSocket has the prefix `/ws`. Part 2
+  makes Caddy strip the prefix (`handle_path`), so core serves these paths as written.
+- **JSON.** Every response is JSON (`Content-Type: application/json`), compact, with no
+  trailing newline.
+- **Request bodies.** One flat JSON object of at most 4096 bytes. A field is a string or an
+  integer. Strings are printable ASCII without escapes. Integers are whole numbers from
+  -9007199254740991 to 9007199254740991 (2^53 - 1, exact in a JavaScript number); a fraction or
+  an exponent is refused, even `1.0`. Unknown, duplicate and missing fields are refused, and so
+  are `true`, `false`, `null`, objects and arrays. `GET` and `DELETE` take no body.
+- **Query strings.** Only the parameters a route lists, each at most once. Values are not
+  percent-decoded.
+- **Prices** are decimal strings (`"100.05"`). The gateway converts them to integer ticks with
+  the instrument's tick size. An off-tick price is refused, never rounded. A response shows a
+  price the same way, as a decimal string.
+- **Quantities** are integer lots.
+- **Ids.** The engine assigns order ids: 1, 2, 3 and so on, one per new order, rejected ones
+  included. The client chooses `client_id`; the pair (`account`, `client_id`) must be unique.
+- **Accounts.** The request names its account. There is no authentication yet: in the
+  production-shaped design the session gives the account (design-doc/02 section 4, step 2).
+  Cancel and amend do not yet check that the order belongs to the account (decision pending, T15).
+- **Not in core.** `/ops/*` belongs to the ops service.
+
+## Errors
+
+Every error response has this body:
+
+```json
+{"error": "<code>", "message": "<text>"}
+```
+
+A rejected order command adds `sequence` and `reports` (see the order routes).
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_json` | The body is not one flat JSON object as above: a syntax error, an escape or a non-ASCII byte in a string, a duplicate field, text after the object, or a body on `GET` or `DELETE`. |
+| 400 | `unknown_field` | A body field or a query parameter that the route does not accept. The message lists the accepted names. |
+| 400 | `missing_field` | A required field or query parameter is missing. |
+| 400 | `wrong_type` | A string where an integer belongs, or the reverse, or `true`, `false`, `null`, an object or an array. |
+| 400 | `invalid_number` | A number with a fraction or an exponent, or outside +-(2^53 - 1). |
+| 400 | `invalid_value` | A value of the right type that is not allowed: an unknown side, type or time in force, a negative account or client id, a price on a market order, a depth outside 1 to 1000, a non-integer order id in the path. |
+| 400 | `invalid_tick`, `invalid_quantity`, `invalid_instrument`, `duplicate_client_order_id` | The gateway refused the command. Nothing reached the core and no sequence was used. |
+| 404 | `not_found` | No such route. |
+| 404 | `unknown_symbol` | No such instrument. |
+| 404 | `unknown_order` | The core rejected a cancel or amend: the order id was never issued. The command was sequenced and logged. |
+| 405 | `method_not_allowed` | The route exists but not with this method. The `Allow` header lists the methods. |
+| 413 | `body_too_large` | The body is over 4096 bytes. |
+| 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
+| 500 | `internal_error` | A fault in the API. The message is fixed. |
+| 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T11 and T18. |
+| 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
+| 504 | `report_timeout` | The command is in the ring and will be processed, but its report did not arrive within 2 seconds. The body has its `sequence`. A retry with the same `client_id` gets `duplicate_client_order_id`. |
+
+Rules for every client, the ops service included (from the security review of T32, #52):
+
+1. **No admin or override path.** The ops HITL executor submits approved actions as a normal
+   client, through these routes and the same gateway and core checks. No route, field or header
+   skips a check.
+2. **Unknown command keys are refused.** Every order command (`POST /orders`,
+   `PATCH /orders/{id}`, `DELETE /orders/{id}`) refuses a field or a query parameter it does not
+   list, with `unknown_field`.
+3. **Error text carries no token or secret.** A `message` is fixed text from the code, with only
+   the field and parameter names of this contract in it. It never echoes the request's bytes or
+   an exception's text, so ops may write it to its audit log.
+
+## Health
+
+`GET /health` answers while the API is up. No query parameters.
+
+```request
+GET /health
+```
+
+```response
+200 OK
+{"status": "ok", "version": "{version}", "symbol": "DEMO"}
+```
+
+## Orders
+
+### Execution reports
+
+An order command answers only after its batch is in the event log on disk (group commit,
+design-doc/02 section 6.1). So a report is never sent for a command that a crash could lose.
+
+The response holds the reports of the requesting account only. When an order trades with a
+resting order, the resting order's owner gets a report too, but not in this response: a private
+report channel for that owner is not built yet (part 2 or later).
+
+| Field | Meaning |
+|---|---|
+| `kind` | `accepted`, `rejected`, `fill`, `cancelled`, `amended` or `expired` |
+| `account`, `client_id`, `order_id` | the order. `client_id` is 0 when a cancel or amend names an order the core no longer holds |
+| `price` | `fill`: the trade price. `accepted`, `amended`: the order's limit price. Absent otherwise, and for a market order |
+| `quantity` | `fill`: lots traded. `accepted`, `amended`: the order's total. `cancelled`, `expired`: lots taken off the book. `rejected`: 0 |
+| `remaining` | lots the order still has open after the event |
+| `reason` | for `rejected`, and for a `cancelled` by self-trade prevention (`self_trade_prevention`). Absent otherwise |
+
+Status: 200 unless the core rejected the command. If it did: 404 for `unknown_order`, 422 for
+any other reason. A 404 or 422 body has `error` (the reason), `message`, `sequence` and
+`reports`.
+
+### POST /orders
+
+A new order. Fields, all required except `price`:
+
+| Field | Type | Values |
+|---|---|---|
+| `symbol` | string | `DEMO` |
+| `account` | integer | 0 or more |
+| `client_id` | integer | 0 or more, unique per account |
+| `side` | string | `buy`, `sell` |
+| `type` | string | `limit`, `market` |
+| `tif` | string | `gtc`, `ioc`, `fok` (`fok` is not built: the core rejects it) |
+| `price` | string | decimal; required for `limit`, refused for `market` |
+| `quantity` | integer | lots, more than 0 |
+
+A resting sell:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 2, "client_id": 1, "side": "sell", "type": "limit", "tif": "gtc",
+ "price": "100.05", "quantity": 5}
+```
+
+```response
+200 OK
+{"sequence": 1, "reports": [
+  {"kind": "accepted", "account": 2, "client_id": 1, "order_id": 1, "price": "100.05",
+   "quantity": 5, "remaining": 5}]}
+```
+
+A buy that crosses and fills at the resting price:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 1, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.10", "quantity": 2}
+```
+
+```response
+200 OK
+{"sequence": 2, "reports": [
+  {"kind": "accepted", "account": 7, "client_id": 1, "order_id": 2, "price": "100.10",
+   "quantity": 2, "remaining": 2},
+  {"kind": "fill", "account": 7, "client_id": 1, "order_id": 2, "price": "100.05",
+   "quantity": 2, "remaining": 0}]}
+```
+
+A market order takes no price:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 2, "side": "buy", "type": "market", "tif": "ioc",
+ "quantity": 1}
+```
+
+```response
+200 OK
+{"sequence": 3, "reports": [
+  {"kind": "accepted", "account": 7, "client_id": 2, "order_id": 3, "quantity": 1,
+   "remaining": 1},
+  {"kind": "fill", "account": 7, "client_id": 2, "order_id": 3, "price": "100.05",
+   "quantity": 1, "remaining": 0}]}
+```
+
+A resting buy, amended and cancelled further down:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 3, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.00", "quantity": 3}
+```
+
+```response
+200 OK
+{"sequence": 4, "reports": [
+  {"kind": "accepted", "account": 7, "client_id": 3, "order_id": 4, "price": "100.00",
+   "quantity": 3, "remaining": 3}]}
+```
+
+Errors. Malformed JSON:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7,
+```
+
+```response
+400 Bad Request
+{"error": "invalid_json", "message": "expected a string"}
+```
+
+A field the route does not accept:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 9, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.00", "quantity": 1, "colour": "red"}
+```
+
+```response
+400 Bad Request
+{"error": "unknown_field",
+ "message": "accepted fields: symbol, account, client_id, side, type, tif, price, quantity"}
+```
+
+A missing field:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 9, "side": "buy", "type": "limit",
+ "price": "100.00", "quantity": 1}
+```
+
+```response
+400 Bad Request
+{"error": "missing_field", "message": "missing field: tif"}
+```
+
+A string where an integer belongs:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 9, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.00", "quantity": "1"}
+```
+
+```response
+400 Bad Request
+{"error": "wrong_type", "message": "quantity must be an integer"}
+```
+
+A number that is not an integer:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 9, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.00", "quantity": 1.5}
+```
+
+```response
+400 Bad Request
+{"error": "invalid_number",
+ "message": "numbers must be integers from -9007199254740991 to 9007199254740991"}
+```
+
+An unknown side:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 9, "side": "short", "type": "limit",
+ "tif": "gtc", "price": "100.00", "quantity": 1}
+```
+
+```response
+400 Bad Request
+{"error": "invalid_value", "message": "side must be one of: buy, sell"}
+```
+
+An off-tick price (the tick is 0.01). The gateway refuses it and uses no sequence:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 9, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.003", "quantity": 1}
+```
+
+```response
+400 Bad Request
+{"error": "invalid_tick", "message": "rejected by the gateway; no sequence was used"}
+```
+
+A `client_id` the account used before:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 1, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "100.00", "quantity": 1}
+```
+
+```response
+400 Bad Request
+{"error": "duplicate_client_order_id", "message": "rejected by the gateway; no sequence was used"}
+```
+
+A price outside the instrument's band. The core rejects it: the command has a sequence and an
+order id, and is in the event log:
+
+```request
+POST /orders
+{"symbol": "DEMO", "account": 7, "client_id": 4, "side": "buy", "type": "limit", "tif": "gtc",
+ "price": "20000.00", "quantity": 1}
+```
+
+```response
+422 Unprocessable Content
+{"error": "price_collar", "message": "rejected by the core; see reports", "sequence": 5,
+ "reports": [
+  {"kind": "rejected", "account": 7, "client_id": 4, "order_id": 5, "quantity": 0,
+   "remaining": 0, "reason": "price_collar"}]}
+```
+
+## Book, trades and position
+
+These routes read a copy of the market state that the matching thread updates after each batch
+is in the log. They never touch the book itself. `sequence` is the market data sequence of the
+WebSocket messages below, so a reader can match a `GET` with the stream.
+
+### GET /book/{symbol}?depth=
+
+The best `depth` price levels of each side (default 10, 1 to 1000), best first: bids from the
+highest price down, asks from the lowest up. `quantity` is the level's total lots.
+
+This read is after the orders above (the amend and cancel come later):
+
+```request
+GET /book/DEMO?depth=5
+```
+
+```response
+200 OK
+{"symbol": "DEMO", "sequence": 4,
+ "bids": [{"price": "100.00", "quantity": 3}],
+ "asks": [{"price": "100.05", "quantity": 2}]}
+```
+
+```request
+GET /book/NOPE
+```
+
+```response
+404 Not Found
+{"error": "unknown_symbol", "message": "no such symbol"}
+```
+
+```request
+GET /book/DEMO?depth=0
+```
+
+```response
+400 Bad Request
+{"error": "invalid_value", "message": "depth must be from 1 to 1000"}
+```
+
+### GET /trades
+
+The last trades of the instrument (at most 100), oldest first. No query parameters.
+
+```request
+GET /trades
+```
+
+```response
+200 OK
+{"symbol": "DEMO", "sequence": 4, "trades": [
+  {"price": "100.05", "quantity": 2, "aggressor_side": "buy"},
+  {"price": "100.05", "quantity": 1, "aggressor_side": "buy"}]}
+```
+
+### GET /position?account=
+
+The account's net position in lots, from its trades: plus for long, minus for short (the same
+sign as the core's risk state). Query parameter `account`, required.
+
+```request
+GET /position?account=7
+```
+
+```response
+200 OK
+{"account": 7, "position": 3}
+```
+
+```request
+GET /position?account=2
+```
+
+```response
+200 OK
+{"account": 2, "position": -3}
+```
+
+## Amend and cancel
+
+### PATCH /orders/{id}
+
+Amends a resting order's price and total quantity (filled lots included). Fields, all required:
+`symbol` (string), `account` (integer), `price` (decimal string), `quantity` (integer). A lower
+total at the same price keeps the order's place in the queue; any other change moves it to the
+back (design-doc/01 section 6). A new price that crosses trades at once.
+
+```request
+PATCH /orders/4
+{"symbol": "DEMO", "account": 7, "price": "100.01", "quantity": 4}
+```
+
+```response
+200 OK
+{"sequence": 6, "reports": [
+  {"kind": "amended", "account": 7, "client_id": 3, "order_id": 4, "price": "100.01",
+   "quantity": 4, "remaining": 4}]}
+```
+
+### DELETE /orders/{id}
+
+Cancels a resting order. Query parameters, both required: `symbol`, `account`. No body.
+
+```request
+DELETE /orders/4?symbol=DEMO&account=7
+```
+
+```response
+200 OK
+{"sequence": 7, "reports": [
+  {"kind": "cancelled", "account": 7, "client_id": 3, "order_id": 4, "quantity": 4,
+   "remaining": 0}]}
+```
+
+An order id that was never issued:
+
+```request
+DELETE /orders/99?symbol=DEMO&account=7
+```
+
+```response
+404 Not Found
+{"error": "unknown_order", "message": "rejected by the core; see reports", "sequence": 8,
+ "reports": [
+  {"kind": "rejected", "account": 7, "client_id": 0, "order_id": 99, "quantity": 0,
+   "remaining": 0, "reason": "unknown_order"}]}
+```
+
+An id the engine issued that is no longer resting gets 422 `already_terminal`.
+
+## Metrics
+
+`GET /metrics` gives the API's counters. No query parameters. T28 owns the full metric set
+(latency histograms, rejects by reason, ring depth).
+
+| Field | Meaning |
+|---|---|
+| `submitted_sequence` | the last sequence the gateway gave a command |
+| `committed_sequence` | the last command whose batch is in the log and whose reports are out |
+| `market_data_sequence` | the last market data diff |
+| `gateway_rejects` | order commands the gateway refused, overload not included |
+| `overload_rejects` | order commands refused because the ring was full |
+
+```request
+GET /metrics
+```
+
+```response
+200 OK
+{"submitted_sequence": 8, "committed_sequence": 8, "market_data_sequence": 6,
+ "gateway_rejects": 2, "overload_rejects": 0}
+```
+
+## Not built yet
+
+```request
+POST /replay
+```
+
+```response
+501 Not Implemented
+{"error": "not_implemented", "message": "replay arrives with T11"}
+```
+
+```request
+GET /benchmarks
+```
+
+```response
+501 Not Implemented
+{"error": "not_implemented", "message": "benchmarks arrive with T18"}
+```
+
+## Routing errors
+
+```request
+GET /orders
+```
+
+```response
+405 Method Not Allowed
+Allow: POST
+{"error": "method_not_allowed", "message": "the route does not take this method; see the Allow header"}
+```
+
+```request
+GET /nope
+```
+
+```response
+404 Not Found
+{"error": "not_found", "message": "no such route"}
+```
+
+## WebSocket market data
+
+Part 1 defines the messages; part 2 adds the endpoint and the framing. Each message is one JSON
+text frame. Prices are decimal strings, quantities lots.
+
+**Server to client.** On connect, the server sends a `snapshot`: the whole book, best first on
+each side, and the trade tape, as of market data sequence `sequence`. Then it sends one `diff`
+per batch that changed the book or traded, with `sequence` one more than the message before.
+In a diff, `levels` gives each changed level's new total (0 removes the level), and `trades` the
+batch's trades in order. The server coalesces: a level changed several times in a batch appears
+once. The server keeps the last 256 diffs; a client further behind gets a new `snapshot` in
+place of the diffs it missed (part 2 sends it).
+
+A snapshot, at this point of the examples (after the cancel):
+
+```ws-snapshot
+{"type": "snapshot", "symbol": "DEMO", "sequence": 6,
+ "bids": [],
+ "asks": [{"price": "100.05", "quantity": 2}],
+ "trades": [
+  {"price": "100.05", "quantity": 2, "aggressor_side": "buy"},
+  {"price": "100.05", "quantity": 1, "aggressor_side": "buy"}]}
+```
+
+The last diff, from the cancel of order 4:
+
+```ws-diff
+{"type": "diff", "symbol": "DEMO", "sequence": 6,
+ "levels": [{"side": "buy", "price": "100.01", "quantity": 0}],
+ "trades": []}
+```
+
+**Client to server.** The only message is a resnapshot request. The server answers it with a
+new `snapshot`. Any other message is refused.
+
+```ws-request
+{"type": "resnapshot"}
+```
+
+**Stale.** The client (`lob::md::Client`, T16) is stale until its first snapshot. It applies a
+diff only if its `sequence` is the client's sequence + 1. A diff at or below the client's
+sequence is already in its state and is dropped. A diff above sequence + 1 is a gap: the client
+marks itself stale, drops every diff, sends `{"type": "resnapshot"}` and shows the stale
+indicator until the next snapshot, which replaces its state and clears stale.
+
+## Paths other components use
+
+The ops service (`ops/lob_ops/tools.py`, T30) has provisional paths. These are the final ones:
+
+| ops `HttpBackend` today | This contract |
+|---|---|
+| `GET /api/book?symbol=S&depth=N` | `GET /api/book/S?depth=N` |
+| `GET /api/benchmarks` | `GET /api/benchmarks` (501 until T18) |
+| `GET /api/events` | not in design-doc/02 section 7: not served |
+| `GET /api/replay` (replay status) | not served; `POST /replay` is 501 until T11 |

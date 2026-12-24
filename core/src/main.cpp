@@ -1,11 +1,13 @@
 // lob_core: runs the matching engine for one instrument until SIGINT or SIGTERM, then stops it
-// cleanly (design-doc/02 6.2). Requests reach its ring through the API edge (T17); until then
-// nothing feeds it.
+// cleanly (design-doc/02 6.2). Requests reach its ring through the API edge (T17, core/src/api);
+// until its server (T17 part 2) listens, nothing feeds it.
 #include <pthread.h>
 #include <csignal>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <vector>
+#include "api/api.hpp"
 #include "engine/engine.hpp"
 int main() {
   // Blocked before any thread starts, so every thread inherits the mask and only sigwait gets them.
@@ -21,8 +23,13 @@ int main() {
   try {
     auto ring = std::make_unique<lob::gateway::CommandRing>();  // slots are inline: heap
     const auto log = lob::eventlog::default_dir() / (ins.symbol + ".log");
-    // T17 routes the reports to the requesters.
-    lob::engine::Engine engine(ins, *ring, log, [](const lob::engine::ExecutionReport&) {});
+    // The engine feeds the API's read model: reports back to the requests, events into market
+    // data. Declared before the engine, the model outlives it.
+    lob::api::ReadModel model;
+    lob::engine::Engine engine(
+        ins, *ring, log, [&model](const lob::engine::ExecutionReport& r) { model.on_report(r); },
+        [&model](const std::vector<lob::Event>& e) { model.on_batch(e); });
+    lob::api::Api api(ins, *ring, model);  // the only producer; part 2 serves api.handle
     std::cout << "lob-m-e core " << lob::kVersion << ": " << ins.symbol
               << " matching thread running, event log " << log.string() << std::endl;
     int sig = 0;

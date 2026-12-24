@@ -14,11 +14,12 @@ constexpr std::size_t kMaxBatch = 64;
 }  // namespace
 
 Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
-               const std::filesystem::path& log_file, ReportSink sink)
+               const std::filesystem::path& log_file, ReportSink sink, EventSink events)
     : instrument_(std::move(instrument)),
       ring_(ring),
       log_(log_file, instrument_.symbol),
-      sink_(std::move(sink)) {
+      sink_(std::move(sink)),
+      event_sink_(std::move(events)) {
   if (log_.committed() != 0)
     throw std::runtime_error("event log " + log_file.string() + " already holds " +
                              std::to_string(log_.committed()) +
@@ -59,6 +60,8 @@ std::size_t Engine::batch() {
   log_.commit();
   for (const ExecutionReport& r : pending_) sink_(r);
   pending_.clear();
+  if (event_sink_) event_sink_(batch_events_);
+  batch_events_.clear();
   return n;
 }
 
@@ -72,6 +75,7 @@ void Engine::process(const Command& c) {
       },
       c);
   log_.append(events_);
+  if (event_sink_) batch_events_.insert(batch_events_.end(), events_.begin(), events_.end());
   for (const Event& e : events_) report(e);
 }
 

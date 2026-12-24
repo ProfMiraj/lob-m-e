@@ -144,6 +144,8 @@ WebSocket:
 - Client detects gap: request resnapshot, mark stale until snapshot arrives.
 - Server throttles/coalesces book/metrics updates for rendering; trades tape bounded.
 
+As built (T17 part 1): the contract, with tested examples, is `docs/api.md`; the handlers are `core/src/api/` and open no socket. The engine's `EventSink` hands each committed batch's events to the API read model on the matching thread, which feeds `md::Publisher`, flushes one diff per batch and keeps a copy of the published state for API threads. The server (HTTP, WebSocket framing, health probe) is part 2.
+
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
 Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
 

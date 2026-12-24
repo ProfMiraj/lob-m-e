@@ -30,6 +30,10 @@ struct ExecutionReport {
 // Called on the matching thread, only after the log has committed the report's command. Must
 // not throw or block for long: it holds up every later command.
 using ReportSink = std::function<void(const ExecutionReport&)>;
+// Called on the matching thread once per batch, after the batch's reports, with its events in
+// emission order: a consumer of emitted events (design-doc/02 5), such as market data. Same rules
+// as ReportSink. Its call tells a consumer that every report of the batch is out.
+using EventSink = std::function<void(const std::vector<Event>&)>;
 
 class Engine {
  public:
@@ -37,7 +41,7 @@ class Engine {
   // eventlog::Writer throws, and std::runtime_error if the log already holds records: resuming
   // order ids and sequences from a log is recovery (T12).
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
-         ReportSink sink);
+         ReportSink sink, EventSink events = {});
   ~Engine() { stop(); }
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
@@ -63,12 +67,14 @@ class Engine {
   gateway::CommandRing& ring_;
   eventlog::Writer log_;
   ReportSink sink_;
+  EventSink event_sink_;
   MapBook book_;
   RiskState risk_;
   OrderId last_id_{0};
   std::unordered_map<OrderId, Owner> owners_;  // orders still open: events name only their id
   std::vector<Event> events_;                  // of the command being processed
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit
+  std::vector<Event> batch_events_;            // of the batch, for event_sink_
   std::atomic<bool> stopping_{false};
   std::thread thread_;
 };

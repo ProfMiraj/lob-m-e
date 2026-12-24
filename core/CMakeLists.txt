@@ -28,8 +28,12 @@ find_package(Threads REQUIRED)
 # Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
 add_library(lob_engine STATIC src/engine/engine.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
+# API edge (T17): routes, JSON and the read model, with no transport (part 2 adds the server).
+# Matching, book and risk never link it (design-doc/02 2).
+add_library(lob_api STATIC src/api/json.cpp src/api/api.cpp)
+target_link_libraries(lob_api PUBLIC lob_engine)
 add_executable(lob_core src/main.cpp)
-target_link_libraries(lob_core PRIVATE lob_engine)
+target_link_libraries(lob_core PRIVATE lob_api)
 enable_testing()
 # New tests need no CMake edit: just add core/tests/test_<name>.cpp (ctest name <name>).
 file(GLOB LOB_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
@@ -45,8 +49,11 @@ foreach(src ${LOB_TEST_SOURCES})
 endforeach()
 target_link_libraries(test_event_log PRIVATE lob_log)
 target_link_libraries(test_engine PRIVATE lob_engine)
+target_link_libraries(test_api PRIVATE lob_api)
+# The contract's examples are the test's cases (clause 1 of #17).
+target_compile_definitions(test_api PRIVATE LOB_API_DOC="${CMAKE_CURRENT_SOURCE_DIR}/../docs/api.md")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine ${LOB_TEST_TARGETS})
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_api ${LOB_TEST_TARGETS})
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()
