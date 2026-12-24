@@ -17,8 +17,8 @@ Status: derived from locked design 2026-12-24 (`01-parts-and-inner-machinery.md`
 | T10 | Snapshot and restore | G2 Determinism & recovery | Snapshot | T09 | Snapshot equivalence tests |
 | T11 | Replay and determinism proof | G2 Determinism & recovery | Replay | T09,T10 | Replay test + hash report |
 | T12 | Crash recovery drill | G2 Determinism & recovery | Recovery | T11 | Scripted kill/restart drill in docs/runbooks |
-| T13 | SPSC ring buffer | G3 Gateway & market data | Ring buffer | T02 | Unit + TSan test run |
-| T14 | Gateway: validation, tick conversion, sequencing | G3 Gateway & market data | Gateway | T01,T13 | Gateway integration tests |
+| T13 | SPSC ring buffer | G3 Gateway & market data | Ring buffer | None (generic template) | Unit + TSan test run |
+| T14 | Gateway: validation, tick conversion, sequencing | G3 Gateway & market data | Gateway | T01,T02,T13 | Gateway integration tests |
 | T15 | Matching thread wiring and execution reports | G3 Gateway & market data | Wiring | T06,T09,T14 | Integration test with simulator commands |
 | T16 | Market data: snapshot + diffs with gap detection | G3 Gateway & market data | Market data | T15 | Protocol tests with simulated gap |
 | T17 | HTTP/WebSocket API edge | G3 Gateway & market data | API | T15,T16 | API integration tests / curl script |
@@ -211,7 +211,7 @@ Acceptance criteria:
 - **Goal:** G3 Gateway & market data
 - **Feature:** Ring buffer
 - **Scope:** Fixed-capacity preallocated SPSC ring, acquire/release atomics, cache-line padding, bounded overload signal, no steady-state allocation.
-- **Dependencies:** T02
+- **Dependencies:** None (generic `SpscRing<T, Capacity>`; T14 instantiates it with T02 commands)
 - **Proof/test:** Unit + TSan test run
 - **Labels:** core, g3-gateway
 
@@ -225,7 +225,7 @@ Acceptance criteria:
 - **Goal:** G3 Gateway & market data
 - **Feature:** Gateway
 - **Scope:** Ingress validation, decimal->ticks, duplicate client ID, sequence+timestamp stamping, ring producer, overload reject, report routing.
-- **Dependencies:** T01,T13
+- **Dependencies:** T01,T02,T13
 - **Proof/test:** Gateway integration tests
 - **Labels:** core, g3-gateway
 

@@ -61,8 +61,8 @@ Week one implements one shard. Interfaces assume partition by symbol:
 1. Client sends New/Cancel/Amend via API/WebSocket/simulator.
 2. Gateway authenticates session/account in production-shaped design, validates shape, symbol, side, quantity, decimal price.
 3. Gateway converts price to integer ticks, rejects off-tick/invalid with reason event/response, no ring entry for malformed transport input; business rejects are sequenced events.
-4. Gateway stamps sequence and ingress timestamp, checks duplicate client order ID.
-5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop.
+4. Gateway checks duplicate client order ID (key: account + client order ID), stamps sequence and ingress timestamp (wall clock, ns since Unix epoch).
+5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop. A sequence and a client order ID are used only when the push succeeds, so gateway rejects (steps 2-5) are responses without a sequence, the ring sees a gap-free sequence, and an overloaded client may retry with the same ID. Reject codes are `lob::RejectReason` (T02); malformed, out-of-range and off-tick prices all return `InvalidTick` (T14, `core/src/gateway/gateway.*`).
 6. Matching thread dequeues in sequence order. This order is the fairness order.
 7. Risk/STP/validity checks against current derived state before mutation.
 8. If rejected: emit reject event, update metrics, return report. Book unchanged.
