@@ -1,6 +1,7 @@
 // T07 property test: seeded random command streams through the core's command path (lob::submit:
-// risk checks, then match, cancel or amend, with STP) over Book A, and the invariant checker
-// (lob/invariants.hpp) after every command.
+// risk checks, then match, cancel or amend, with STP) and the invariant checker
+// (lob/invariants.hpp) after every command. T20: each seed runs on Book A, then on Book B (its band
+// the instrument's), and both runs must give the same counts.
 // Usage: test_property [commands [seed...]]. The ctest run is the default: 3000 commands for each
 // of seeds 1, 2, 3. CI's property-long job runs 100000 commands per seed. A broken invariant
 // prints its seed and command index and exits 1; `test_property <commands> <seed>` replays it.
@@ -8,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 #include <vector>
+#include "books.hpp"
 #include "check.hpp"
 #include "lob/invariants.hpp"
 #include "lob/risk.hpp"
@@ -26,9 +29,10 @@ struct Stats {
 };
 
 // The command mix is stream.hpp's (shared with the differential test, T08).
+template <class B>
 Stats run(std::uint64_t seed, std::uint64_t commands) {
   const Instrument ins{"TEST", {1, 2}, 1, {90, 110}, {kNoLimit, kNoLimit, kNoLimit, kNoLimit}};
-  MapBook book;
+  B book = test::make_book<B>(ins.band);
   RiskState risk;
   InvariantChecker invariants;
   test::Stream stream(seed);
@@ -38,7 +42,8 @@ Stats run(std::uint64_t seed, std::uint64_t commands) {
     std::visit([&](const auto& c) { submit(book, risk, ins, c, stream.last_id(), out); },
                stream.next(seq, book));
     if (const char* broken = invariants.check(book, seq, out)) {
-      std::fprintf(stderr, "FAILED seed %" PRIu64 " command %" PRIu64 ": %s\n", seed, seq, broken);
+      std::fprintf(stderr, "FAILED %s seed %" PRIu64 " command %" PRIu64 ": %s\n",
+                   test::book_name<B>(), seed, seq, broken);
       std::fprintf(stderr, "replay: test_property %" PRIu64 " %" PRIu64 "\n", commands, seed);
       std::exit(1);
     }
@@ -63,13 +68,17 @@ int main(int argc, char** argv) {
   CHECK(commands > 0);
   std::vector<Stats> stats;
   for (const std::uint64_t seed : seeds) {
-    const Stats& st = stats.emplace_back(run(seed, commands));
-    std::printf("seed %" PRIu64 ": %" PRIu64 " commands, %" PRIu64 " events, %" PRIu64
-                " trades, %" PRIu64 " STP cancels, %" PRIu64 " rejects, %zu resting: invariants "
-                "held after every command\n",
-                seed, commands, st.events, st.trades, st.stp, st.rejects, st.resting);
+    const Stats& st = stats.emplace_back(run<MapBook>(seed, commands));
+    const Stats b = run<ArrayBook>(seed, commands);
+    for (const auto& [book, x] : {std::pair{test::book_name<MapBook>(), st},
+                                  std::pair{test::book_name<ArrayBook>(), b}})
+      std::printf("seed %" PRIu64 " %s: %" PRIu64 " commands, %" PRIu64 " events, %" PRIu64
+                  " trades, %" PRIu64 " STP cancels, %" PRIu64 " rejects, %zu resting: "
+                  "invariants held after every command\n",
+                  seed, book, commands, x.events, x.trades, x.stp, x.rejects, x.resting);
+    CHECK(b == st);  // the same stream on either book: the same counts
   }
   // A seed replays: the same seed gives the same run.
-  CHECK(run(seeds.front(), commands) == stats.front());
+  CHECK(run<MapBook>(seeds.front(), commands) == stats.front());
   return 0;
 }
