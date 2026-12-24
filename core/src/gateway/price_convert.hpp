@@ -10,6 +10,8 @@ struct PriceResult {
   PriceTicks ticks{0};
   PriceError error{PriceError::None};
 };
+// Throws std::invalid_argument unless units > 0 and 0 <= scale <= 18.
+void check_tick(TickSize tick);
 // "355.06" at tick {1, 2} gives 35506. Off-tick prices are rejected, never rounded.
 // Accepts [-]digits[.digits] only. Throws std::invalid_argument for an invalid tick.
 PriceResult to_ticks(std::string_view text, TickSize tick);
