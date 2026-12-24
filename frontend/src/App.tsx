@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import Overview from './pages/Overview';
 import Book from './pages/Book';
 import Trade from './pages/Trade';
@@ -6,24 +6,70 @@ import Replay from './pages/Replay';
 import Benchmarks from './pages/Benchmarks';
 import Ops from './pages/Ops';
 import Design from './pages/Design';
-// Scaffold router (no router dependency yet, T22): pathname switch only.
-// Finance-terminal rule D8: dense, dark, tabular numerals, colour-as-meaning.
+
+// D12 routes; `key` is the keyboard shortcut (design doc 4.8). No router dependency: pathname switch.
+const ROUTES = [
+  { path: '/', key: '1', label: 'Overview', Page: Overview },
+  { path: '/book', key: '2', label: 'Book', Page: Book },
+  { path: '/trade', key: '3', label: 'Trade', Page: Trade },
+  { path: '/replay', key: '4', label: 'Replay', Page: Replay },
+  { path: '/benchmarks', key: '5', label: 'Benchmarks', Page: Benchmarks },
+  { path: '/ops', key: '6', label: 'Ops', Page: Ops },
+  { path: '/design', key: '7', label: 'Design', Page: Design },
+];
+
+// One history entry per move; the popstate listener re-renders, so Back/Forward work too.
+function go(path: string) {
+  if (path !== window.location.pathname) window.history.pushState(null, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+const typing = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+
+function onNavClick(e: MouseEvent, path: string) {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab/window: browser default
+  e.preventDefault();
+  go(path);
+}
+
 export default function App() {
   const [path, setPath] = useState(window.location.pathname);
   useEffect(() => {
     const onPop = () => setPath(window.location.pathname);
+    const onKey = (e: KeyboardEvent) => {
+      const route = ROUTES.find((r) => r.key === e.key);
+      if (!route || e.altKey || e.ctrlKey || e.metaKey || typing(e.target)) return;
+      e.preventDefault();
+      go(route.path);
+    };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
-  const page = (() => { switch (path) {
-    case '/': return <Overview />;
-    case '/book': return <Book />;
-    case '/trade': return <Trade />;
-    case '/replay': return <Replay />;
-    case '/benchmarks': return <Benchmarks />;
-    case '/ops': return <Ops />;
-    case '/design': return <Design />;
-    default: return <Overview />;
-  } })();
-  return (<div className="terminal"><header><strong>lob-m-e</strong><nav><a href="/">Overview</a> <a href="/book">Book</a> <a href="/trade">Trade</a> <a href="/replay">Replay</a> <a href="/benchmarks">Benchmarks</a> <a href="/ops">Ops</a> <a href="/design">Design</a></nav></header><main>{page}</main></div>);
+  const current = ROUTES.find((r) => r.path === path) ?? ROUTES[0];
+  return (
+    <div className="terminal">
+      <header className="topbar">
+        <strong>LOB-M-E</strong>
+        <nav aria-label="Routes">
+          {ROUTES.map((r) => (
+            <a key={r.path} href={r.path} aria-current={r === current ? 'page' : undefined}
+              aria-keyshortcuts={r.key} onClick={(e) => onNavClick(e, r.path)}>
+              <kbd aria-hidden="true">{r.key}</kbd>{r.label}
+            </a>
+          ))}
+        </nav>
+        <span className="stale">FEED NOT CONNECTED</span>
+      </header>
+      <main><current.Page /></main>
+      <footer className="statusbar">
+        <span>KEYS 1-7 ROUTE · TAB MOVES FOCUS</span>
+        <span>DISPLAY ONLY · BACKEND OWNS TRUTH</span>
+      </footer>
+    </div>
+  );
 }

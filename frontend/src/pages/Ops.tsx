@@ -1,3 +1,14 @@
+import Panel from '../Panel';
+
 export default function Ops() {
-  return (<section><h1>Ops</h1><p>LLM ops: incidents, retrieval, MCP results, HITL approvals (placeholder, T32).</p><p>Route: <code>/ops</code>. Backend truth only; no matching maths in frontend.</p></section>);
+  return (
+    <section>
+      <h1>Ops</h1>
+      <div className="grid">
+        <Panel title="Incidents" cols={['Opened', 'Summary', 'Severity', 'State']} pending="T32" />
+        <Panel title="Approval queue" cols={['Action', 'Requested by', 'Evidence', 'Decision']} pending="T32 HITL" />
+        <Panel title="Audit" cols={['Time', 'Actor', 'Action']} pending="T32" />
+      </div>
+    </section>
+  );
 }

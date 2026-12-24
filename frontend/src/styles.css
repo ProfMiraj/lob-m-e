@@ -1,4 +1,53 @@
-:root{color-scheme:dark}body{margin:0;background:#0a0e14;color:#d6deeb;font-family:ui-sans-serif,system-ui,sans-serif}
-.terminal header{display:flex;gap:1rem;align-items:center;padding:.5rem 1rem;border-bottom:1px solid #1e293b}
-.terminal nav{display:flex;gap:.75rem}.terminal a{color:#7dd3fc;text-decoration:none;text-transform:uppercase;font-size:.75rem;letter-spacing:.05em}
-.terminal main{padding:1rem;font-variant-numeric:tabular-nums}code{font-family:ui-monospace,monospace}
+/* lob-m-e terminal design system (D8, design doc 4.8): dense, dark, tabular numerals,
+   colour reserved for meaning, square 1px rules. No cards, hero, radius or shadow. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0d10;
+  --panel: #11151a;
+  --line: #232a33;
+  --fg: #d7dde4;
+  --dim: #7d8894;
+  --bid: #3ccf7a;   /* bid, buy, up */
+  --ask: #ff5c5c;   /* ask, sell, down */
+  --warn: #ffb020;  /* warning, degraded */
+  --stale: #76808c; /* no data, stale (4.57:1 on --panel, WCAG AA) */
+  --info: #5fb3ff;  /* focus, selection, current route */
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.bid { color: var(--bid); }
+.ask { color: var(--ask); }
+.warn { color: var(--warn); }
+.stale { color: var(--stale); }
+.info { color: var(--info); }
+:focus-visible { outline: 1px solid var(--info); outline-offset: -1px; }
+
+.terminal { display: grid; grid-template-rows: auto 1fr auto; min-height: 100vh; }
+.topbar, .statusbar {
+  display: flex; align-items: center; gap: 12px; padding: 0 6px;
+  background: var(--panel); text-transform: uppercase;
+}
+.topbar { height: 24px; border-bottom: 1px solid var(--line); }
+.topbar nav { display: flex; gap: 2px; flex: 1; }
+.topbar a { color: var(--dim); text-decoration: none; padding: 2px 6px; }
+.topbar a:hover { color: var(--fg); }
+.topbar a[aria-current='page'] { color: var(--bg); background: var(--info); }
+kbd { font: inherit; color: var(--info); margin-right: 4px; }
+a[aria-current='page'] kbd { color: inherit; }
+.statusbar { height: 20px; justify-content: space-between; border-top: 1px solid var(--line); color: var(--dim); }
+
+main { padding: 4px; }
+h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 4px; }
+.panel { background: var(--panel); border: 1px solid var(--line); min-height: 96px; }
+.panel.wide { grid-column: 1 / -1; }
+.panel h2 { margin: 0; padding: 2px 6px; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--line); }
+.panel table { width: 100%; border-collapse: collapse; }
+.panel th, .panel td { padding: 1px 6px; text-align: left; white-space: nowrap; }
+.panel th { color: var(--dim); font-weight: normal; border-bottom: 1px solid var(--line); }

@@ -1,3 +1,15 @@
+import Panel from '../Panel';
+
 export default function Overview() {
-  return (<section><h1>Overview</h1><p>Status, throughput, p50/p99, mid/spread, recent trades (placeholder, T22-T24).</p><p>Route: <code>/</code>. Backend truth only; no matching maths in frontend.</p></section>);
+  return (
+    <section>
+      <h1>Overview</h1>
+      <div className="grid">
+        <Panel title="System status" cols={['Component', 'State', 'Since']} pending="T23 GET /health" />
+        <Panel title="Latency" cols={['Path', 'p50 µs', 'p99 µs', 'Samples']} pending="T23 GET /metrics" />
+        <Panel title="Top of book" cols={['Symbol', 'Bid', 'Ask', 'Mid', 'Spread']} pending="T23 market data" />
+        <Panel title="Recent trades" cols={['Time', 'Symbol', 'Side', 'Price', 'Qty']} pending="T23 GET /trades" />
+      </div>
+    </section>
+  );
 }

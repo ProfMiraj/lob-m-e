@@ -11,3 +11,4 @@ deploy/.env
 event-log/
 snapshots/
 .DS_Store
+*.tsbuildinfo
