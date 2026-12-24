@@ -7,7 +7,9 @@ The harness (T18) is `lob_bench`. The Book A baseline report (T19) is
 There are two binaries from the same sources: `lob_bench` runs Book A (`MapBook`), and
 `lob_bench_b` runs Book B (`ArrayBook`). The book is fixed at compile time (`engine::Book` in
 `src/engine/engine.hpp`), so the timed path has no branch on it. The service binary, `lob_core`,
-always runs Book A. Below, `lob_bench` means either binary.
+always runs Book A. The Book B engine has no recovery and no snapshots, because the log library holds
+Book A: a call that passes it a recovered state or a snapshot file does not compile. Below,
+`lob_bench` means either binary.
 
 Method contract: design-doc/01 section 8. Benchmarks are kept apart from live metrics
 (design-doc/02): `lob_bench` runs its own book, ring, engine and event log, and it never feeds
