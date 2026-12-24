@@ -79,6 +79,8 @@ struct Snapshot {
 // consumer of emitted events). flush() turns the changes since the last flush into one diff;
 // the caller decides how often (throttling). Flush only between commands: an accepted GTC limit
 // counts on its level until its own fills in the same command take it off.
+// Publisher is not thread-safe: apply, flush and snapshot must run on one thread (the matching
+// thread); the edge requests snapshots through that thread.
 class Publisher {
  public:
   void apply(const Event& e) {
