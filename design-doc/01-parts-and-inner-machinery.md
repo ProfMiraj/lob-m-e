@@ -140,7 +140,7 @@ Invariants:
 - Time-in-force: GTC and IOC in week one, FOK only if time.
 - Partial fills supported at order and level granularity.
 
-Order lifecycle states: received -> validated/risk-checked -> accepted/resting or partially filled -> filled / cancelled / rejected / expired. Amend creates amended event and possible re-queue. Terminal states never transition. In code (`lob::OrderState`, T02): Received -> Accepted | Rejected; Accepted/PartiallyFilled -> PartiallyFilled | Filled | Cancelled | Expired; Filled, Cancelled, Rejected, Expired are terminal. Validation and risk checks happen before `accept`/`reject` and are not stored states. Every lifecycle operation returns the event it emits; a refused one returns OrderRejected (`AlreadyTerminal` from a terminal state, `InvalidState` otherwise) and changes nothing.
+Order lifecycle states: received -> validated/risk-checked -> accepted/resting or partially filled -> filled / cancelled / rejected / expired. Amend creates amended event and possible re-queue. Terminal states never transition. In code (`lob::OrderState`, T02): Received -> Accepted | Rejected; Accepted/PartiallyFilled -> PartiallyFilled | Filled | Cancelled | Expired; Filled, Cancelled, Rejected, Expired are terminal. Validation and risk checks happen before `accept`/`reject` and are not stored states. Every lifecycle operation returns the event it emits; a refused one returns OrderRejected (`AlreadyTerminal` from a terminal state; `InvalidQuantity` for an over-fill, a fill of zero or fewer lots, or an amend to the filled quantity or below; `InvalidState` otherwise) and changes nothing.
 
 Reject reasons (event with reason code, no book mutation): invalid tick/quantity/instrument, duplicate client ID, unknown order for cancel/amend, already terminal, risk limit, price collar/fat-finger, STP, market halted, overload/ring full, sequence/session error. In code: `lob::RejectReason` (T02), one value per reason above plus `InvalidState`, the engine guard for an operation that is not allowed from a non-terminal state (for example a fill on a Received order).
 
@@ -155,6 +155,8 @@ B tick-indexed array: vector of levels indexed by tick offset from base price.
 - Needs bounded band, empty-level scanning, rebasing on drift, memory waste if sparse/wide.
 
 Same interface, differential tests against reference/simple model, benchmark identical workloads, report before/after. Hash-map order index in both.
+
+In code (`core/include/lob/book.hpp`, T03): the shared interface is the C++20 concept `lob::OrderBook` (add, remove, find, best, depth, orders in priority order, size), so matching (T04) is one template over it with no virtual calls, and B (T20) must satisfy the same concept. A is `lob::MapBook`: `std::map` levels per side, a `std::list` FIFO per level (not intrusive; an intrusive queue is a candidate for measured optimisation, not assumed), each level keeping its aggregate quantity, and an `std::unordered_map` index from order ID to the order's list node. The book stores only live orders with quantity remaining; validation, risk, crossing and events stay with the engine. Fill and amend operations join the concept with T04 and T05.
 
 ## 8. Performance and measurement contract
 

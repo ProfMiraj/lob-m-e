@@ -148,7 +148,8 @@ using Event =
 static_assert(std::is_trivially_copyable_v<Event>);
 
 // ---- Lifecycle operations. Each returns the event it emits: a refused operation returns
-// OrderRejected (AlreadyTerminal or InvalidState) and changes nothing.
+// OrderRejected (AlreadyTerminal or InvalidState; InvalidQuantity for an over-fill, a fill of
+// zero or fewer lots, or an amend to the filled quantity or below) and changes nothing.
 namespace detail {
 inline OrderRejected refuse(const Order& o, const EventHeader& h,
                             RejectReason why = RejectReason::InvalidState) {
