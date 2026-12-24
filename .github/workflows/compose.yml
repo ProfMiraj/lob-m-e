@@ -109,17 +109,21 @@ jobs:
         run: |
           ./backup.sh "$RUNNER_TEMP/offbox"
           ls -l "$RUNNER_TEMP"/offbox/*
+          test "$(stat -c %a "$RUNNER_TEMP"/offbox/*/core.tar.gz)" = 600   # umask 077
 
       - name: Destroy containers and volumes
         run: |
           docker compose down -v
           test -z "$(docker volume ls -q --filter label=com.docker.compose.project=deploy)"
 
-      - name: Restore refuses a tampered set
+      - name: Restore refuses a corrupted set
         run: |
-          cp -r "$RUNNER_TEMP"/offbox/* "$RUNNER_TEMP/tampered"
-          echo x >> "$RUNNER_TEMP/tampered/core.tar.gz"
-          if ./restore.sh "$RUNNER_TEMP/tampered"; then echo "restore accepted a tampered set"; exit 1; fi
+          cp -r "$RUNNER_TEMP"/offbox/* "$RUNNER_TEMP/corrupted"
+          echo x >> "$RUNNER_TEMP/corrupted/core.tar.gz"
+          if ./restore.sh "$RUNNER_TEMP/corrupted"; then echo "restore accepted a corrupted archive"; exit 1; fi
+          cp -r "$RUNNER_TEMP"/offbox/* "$RUNNER_TEMP/unlisted"
+          sed -i '/  ops\.tar\.gz$/d' "$RUNNER_TEMP/unlisted/SHA256SUMS"
+          if ./restore.sh "$RUNNER_TEMP/unlisted"; then echo "restore accepted an archive with no checksum line"; exit 1; fi
 
       - name: Restore and start
         run: |

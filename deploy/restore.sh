@@ -9,7 +9,14 @@ set -euo pipefail
 set_dir=$(cd "${1:?usage: restore.sh SET_DIR}" && pwd)
 cd "$(dirname "$0")"
 
-(cd "$set_dir" && sha256sum --quiet --strict -c SHA256SUMS)
+(
+  cd "$set_dir"
+  # sha256sum -c checks only the files listed, so each file restore needs must have a line.
+  for f in core.tar.gz ops.tar.gz COMMIT; do
+    grep -Eq "^[0-9a-f]{64}  ${f//./\\.}\$" SHA256SUMS || { echo "restore: no checksum line for $f" >&2; exit 1; }
+  done
+  sha256sum --quiet --strict -c SHA256SUMS
+)
 
 if [ -n "$(docker compose ps -aq)" ]; then
   echo "restore: the stack still has containers; run 'docker compose down' first (without -v)" >&2
