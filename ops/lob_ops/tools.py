@@ -160,7 +160,10 @@ def audit_path() -> Path:
 
 
 AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
-_BULKY = ("tool", "args", "error", "action", "result", "citations")  # fields that can be large (last 3: HITL, T32)
+# Fields a caller or backend controls, so they can be large. Over the cap, only the ones
+# over FIELD_MAX_BYTES are replaced: a short tool name stays queryable as-is.
+_BULKY = ("tool", "actor", "approver", "args", "error", "action", "result", "citations")
+FIELD_MAX_BYTES = 1024
 
 
 def _audit(record: dict) -> None:
@@ -168,8 +171,8 @@ def _audit(record: dict) -> None:
     if len(line) > AUDIT_MAX_BYTES:
         record = dict(record)
         for k in _BULKY:
-            if k in record:
-                v = json.dumps(record[k], default=str)
+            v = json.dumps(record[k], default=str) if k in record else ""
+            if len(v) > FIELD_MAX_BYTES:
                 record[k] = {"truncated_bytes": len(v), "head": v[:512]}
         line = json.dumps(record, sort_keys=True, default=str)
     with audit_path().open("a", encoding="utf-8") as f:
