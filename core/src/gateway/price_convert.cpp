@@ -4,13 +4,13 @@
 #include <limits>
 #include <stdexcept>
 namespace lob::gateway {
-namespace {
 void check_tick(TickSize tick) {
   // scale <= 18 keeps every on-scale digit inside int64.
   if (tick.units <= 0 || tick.scale < 0 || tick.scale > 18) {
     throw std::invalid_argument("invalid tick size");
   }
 }
+namespace {
 bool all_digits(std::string_view s) {
   for (const char c : s) {
     if (c < '0' || c > '9') return false;
