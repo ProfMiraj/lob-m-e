@@ -44,6 +44,8 @@ describe('T22 clause 2: dense terminal, no consumer cards or hero', () => {
     expect(container.querySelectorAll('.panel').length).toBeGreaterThan(0);
     expect(container.querySelector('[class*=card], [class*=hero], img')).toBeNull();
     // Shell only: no prices or quantities until the backend feed (T23/T24) supplies them.
+    // /design is exempt: it shows the design record (dates, budgets), not market data.
+    if (path === '/design') return;
     for (const td of container.querySelectorAll('.panel td')) {
       expect(td.textContent).not.toMatch(/\d+\.\d+|\b\d{2,}\b/);
     }

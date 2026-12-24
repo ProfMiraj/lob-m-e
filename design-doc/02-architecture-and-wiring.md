@@ -68,7 +68,7 @@ Week one implements one shard. Interfaces assume partition by symbol:
 8. If rejected: emit reject event, update metrics, return report. Book unchanged.
 9. If accepted: match against opposite book by price-time priority, generating trades at resting prices, updating remaining quantities, removing filled orders/levels, updating order index.
 10. Remainder handled by type/TIF: rest, cancel, or terminal.
-11. Events appended to log with sequence; acknowledgement/report semantics tied to flush policy.
+11. Events appended to log with sequence; acknowledgement/report semantics tied to flush policy (as built: 6.1, 6.2).
 12. Derived state updated: book, depth, position, risk usage.
 13. Market data diffs and execution reports published. Frontend coalesces/throttles rendering.
 14. Optional downstream publisher copies events to Kafka. Failure here does not block matching; lag metric/alert, catch-up from log.
@@ -111,6 +111,25 @@ Code `core/src/log/event_log.{hpp,cpp}` (namespace `lob::eventlog`); tests `core
 - **Writer:** the matching thread is the only writer. The file is opened with `O_APPEND`; the writer never truncates or rewrites it. Opening an existing log scans it first; a log that is not `Clean` is refused. Recovery (T12) decides whether to cut it back to the valid prefix.
 - **Acknowledgement policy: group commit.** `append(events)` takes one command's events, buffers them in memory and returns the number of its last record. `commit()` writes the buffer, calls `fsync`, and returns `committed()`. The matching thread (T15) appends each command of a batch, commits once, then releases the execution reports of every command whose last record number is at most `committed()`. A batch of one command is "ack after log flush". Nothing is acknowledged before it is durable. A crash loses only commands that were never committed, so never acknowledged. The writer's destructor does not commit. A failed write or fsync makes every later call throw: a retried fsync can report success for data the kernel already dropped, so the shard stops and recovers from the log. Ack before flush is not built. No latency or throughput figure is claimed; batch size is T15's choice, measured in T18.
 - **Durability scope:** on Linux (the deploy target) `fsync` flushes the file and, when the file is new, its directory entry. On macOS `fsync` does not flush the drive cache, so local runs make no durability claim.
+
+### 6.2 Matching thread as built (T15)
+
+Code `core/src/engine/engine.{hpp,cpp}` (namespace `lob::engine`); tests `core/tests/test_engine.cpp`; binary `core/src/main.cpp`.
+
+- **One thread per instrument.** `Engine` starts the thread in its constructor. The thread is the only consumer of the instrument's `gateway::CommandRing` and the only writer of its book (`MapBook`), risk state and event log (section 5).
+- **Loop.** The thread pops up to 64 commands from the ring (a batch). For each command it does the following, in this order:
+  1. A `NewOrder` takes the next order id. Ids are dense: 1, 2, 3, with no gaps. A rejected new order also takes an id. The engine keeps the last id issued.
+  2. `lob::submit` runs the risk checks, then the book operation (steps 7-12 above).
+  3. The command's events go to `eventlog::Writer::append`.
+  4. The events become execution reports, held back for now.
+
+  After the batch, `commit()` writes the log and calls `fsync` once (group commit, 6.1). Then the reports of the whole batch go to the `ReportSink`, in order. No report leaves before its command is durable. When the ring is empty, the thread sleeps 50 us before it polls again. The batch size of 64 and the 50 us sleep are not tuned: T18 measures them.
+- **Execution reports** (`ExecutionReport`) are derived from events. Each report goes to one order's owner. `OrderAccepted`, `OrderAmended`, `OrderCancelled` and `OrderExpired` give one report each. A `Trade` gives two: one for the aggressor, then one for the resting order. An `OrderRejected` gives one report to the account in the event, which is the requester. Each report carries the command's sequence, the account, the client order id, the order id, the price, the quantity, the lots still open and the reject or STP reason. Trades and cancels name only an order id, so the engine keeps the account and client order id of each open order. It drops them when the order reaches zero open lots. The sink runs on the matching thread and must not throw. T17 routes reports to the client connections.
+- **Gateway rejects** are responses from `Gateway::submit`. They never reach the ring, so they have no event and no report (6.1).
+- **Shutdown (drain).** Stop the producer first (the gateway or API). Then `stop()` sets a flag and joins the thread. The thread reads the flag before it pops. After it sees the flag, it keeps taking batches until a pop finds the ring empty. So every command pushed before `stop()` is matched, logged, committed and reported before `stop()` returns, and the ring is left empty. A second `stop()` does nothing. The destructor calls `stop()`. `lob_core` blocks SIGINT and SIGTERM, waits for one, calls `stop()` and exits with 0. Tested in `stop_drains_the_ring`; the end-to-end path is tested in `order_trade_report_end_to_end`.
+- **Failure (fail-stop).** A log write or `fsync` failure, or a broken invariant (an exception on the matching thread), ends the process. No command after the last commit was acknowledged. Recovery from the log is T12.
+- **No restart yet.** `Engine` refuses a log that already holds records. Taking up order ids and gateway sequences from the log is recovery (T12). Until then, a restart on a non-empty `$LOB_LOG_DIR` fails with a message, and the operator moves the old log away.
+- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), account ownership checks on cancel and amend (decision pending), market data (T16), the HTTP and WebSocket edge, the container entry point and health (T17), and metrics (T28).
 
 ## 7. API and frontend wiring
 
@@ -170,7 +189,7 @@ Benchmarks separate from live metrics: controlled seeded workloads, known hardwa
 ## 11. Testing wiring
 
 - Unit: book levels, FIFO, amend/cancel, STP, risk, tick conversion.
-- Property/invariant: random command streams, invariants after each operation.
+- Property/invariant: random command streams, invariants after each operation (T07: seeded, `core/tests/test_property.cpp`; CI `property-long` runs 100000 commands per seed).
 - Differential: A vs B book, core vs simple reference matcher, same events/trades/final book.
 - Replay: live run hash equals replay hash, snapshot+delta equals full replay.
 - Recovery: kill process, restart, recovered state equals pre-kill acknowledged state.

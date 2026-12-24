@@ -1,9 +1,10 @@
-// T04 acceptance: the matching loop (lob::match over Book A). Scenario tests, with the T04
-// invariant checks run after every command; T07 builds the general checker and random streams.
-#include <map>
+// T04 acceptance: the matching loop (lob::match over Book A). Scenario tests, with the invariant
+// checker (T07) and the T04 checks run after every command.
+#include <cstdio>
 #include <variant>
 #include <vector>
 #include "check.hpp"
+#include "lob/invariants.hpp"
 #include "lob/matching.hpp"
 using namespace lob;
 namespace {
@@ -32,17 +33,20 @@ const OrderCancelled* cancelled(const std::vector<Event>& es) {
 
 // Each order is its own account (account = sequence), so STP (T06) never stops a fill here.
 // Submits commands in sequence order (order id = sequence, so ids follow arrival) and checks,
-// after each one: every clause on this command's events, and the book against all trades so far.
+// after each one: the general invariants (lob/invariants.hpp, T07), then every T04 clause on this
+// command's events.
 struct Venue {
   MapBook book;
+  InvariantChecker invariants;
   Sequence seq = 0;
-  std::map<OrderId, Quantity> quantity, filled;
 
   std::vector<Event> submit(Side s, OrderType t, TimeInForce tif, PriceTicks p, Quantity q) {
     const NewOrder c{++seq, 1000 + static_cast<TimestampNs>(seq), seq, seq, s, t, tif, p, q};
     std::vector<Event> out;
     match(book, c, seq, out);
-    quantity[seq] = q;
+    const char* broken = invariants.check(book, c.sequence, out);
+    if (broken) std::fprintf(stderr, "invariant broken: %s\n", broken);
+    CHECK(!broken);
     check(c, out);
     return out;
   }
@@ -52,49 +56,34 @@ struct Venue {
     const bool buy = c.side == kBuy;
     CHECK(std::holds_alternative<OrderAccepted>(out.front()));
     const Trade* last = nullptr;
-    Quantity cancelled_lots = 0;
+    Quantity filled = 0;
     for (const Event& e : out) {
-      CHECK(std::visit([](const auto& x) { return x.header.sequence; }, e) == c.sequence);
       if (const auto* t = std::get_if<Trade>(&e)) {
         // Price-time: at the resting price, within the limit, best level first, FIFO within a
         // level, and each resting order filled out before the next one is touched.
-        CHECK(t->aggressor_id == id && t->aggressor_side == c.side && t->quantity > 0);
+        CHECK(t->aggressor_id == id && t->aggressor_side == c.side);
         CHECK(c.type == kMarket || (buy ? t->price <= c.price : t->price >= c.price));
         if (last) {
           CHECK(last->resting_remaining == 0);
           CHECK(buy ? last->price <= t->price : last->price >= t->price);
           CHECK(last->price != t->price || last->resting_id < t->resting_id);
         }
-        // No over-fill; every lot traded is counted on both orders.
-        filled[id] += t->quantity;
-        filled[t->resting_id] += t->quantity;
-        CHECK(t->aggressor_remaining == quantity[id] - filled[id]);
-        CHECK(t->resting_remaining == quantity[t->resting_id] - filled[t->resting_id]);
-        CHECK(t->aggressor_remaining >= 0 && t->resting_remaining >= 0);
+        filled += t->quantity;
         last = t;
       } else if (const auto* x = std::get_if<OrderCancelled>(&e)) {
         CHECK(&e == &out.back() && x->order_id == id);
         CHECK(c.type == kMarket || c.tif != kGtc);  // only a market or IOC remainder is cancelled
-        cancelled_lots = x->remaining;
       }
     }
     // A partly filled resting order stays at the front of its level.
     const Side other = buy ? kSell : kBuy;
     if (last && last->resting_remaining > 0) CHECK(book.orders(other).front().id == last->resting_id);
-    // Quantity conserved: traded + cancelled + resting = the order's quantity.
-    const Order* rest = book.find(id);
-    CHECK(filled[id] + cancelled_lots + (rest ? rest->remaining : 0) == c.quantity);
     // A remainder is left only when nothing on the other side crosses; a market one never rests.
-    if (filled[id] < c.quantity) {
+    if (filled < c.quantity) {
       const auto p = book.best(other);
       CHECK(!p || (c.type == kLimit && (buy ? *p > c.price : *p < c.price)));
     }
-    if (c.type == kMarket) CHECK(!rest);
-    // The book: uncrossed, and each resting order's remaining is its quantity less its trades.
-    const auto bid = book.best(kBuy), ask = book.best(kSell);
-    CHECK(!bid || !ask || *bid < *ask);
-    for (Side s : {kBuy, kSell})
-      for (const Order& o : book.orders(s)) CHECK(o.remaining == quantity[o.id] - filled[o.id]);
+    if (c.type == kMarket) CHECK(!book.find(id));
   }
 };
 
