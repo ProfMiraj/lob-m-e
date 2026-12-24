@@ -1,10 +1,78 @@
 # Benchmarks
 
-Placeholder for tickets T18-T21. No benchmark numbers exist yet; do not quote any.
-
-Method contract (design-doc/01 section 8): seeded workloads, warmup,
-repetitions, core latency (ring dequeue -> event emission) and end-to-end
-latency (gateway receipt -> publication) reported separately, p50/p90/p99/
-p99.9/max, throughput, CPU/compiler/flags/OS recorded. Oracle VM numbers are
-operability evidence only, never benchmark claims. Reports land in
+The harness (T18) is `lob_bench`. No benchmark numbers are published yet, so do not quote any.
+The Book A baseline report comes with T19, and the A/B report with T21. Both go in
 `docs/benchmarks/`.
+
+Method contract: design-doc/01 section 8. Benchmarks are kept apart from live metrics
+(design-doc/02): `lob_bench` runs its own book, ring, engine and event log, and it never feeds
+the service's metrics.
+
+## What one run does
+
+1. It generates the command stream from `--mix`, `--seed` and `--commands` (`workload.cpp`).
+   Each mix is a named order flow:
+   - `balanced`: 50% new, 30% cancel, 20% amend.
+   - `aggressive`: crossing-heavy, 70% new.
+   - `cancel-heavy`: 60% cancel.
+   The JSON records each mix's percentages.
+2. It runs `--warmup` repetitions and discards them. Then it runs `--reps` measured repetitions.
+   Each repetition runs the whole stream twice, from a fresh state each time:
+   - **core**: `lob::submit` on Book A, timed around each call, on one thread. There is no ring
+     and no log.
+   - **end_to_end**: the clock starts just before `Gateway::submit` pushes the command into the
+     SPSC ring. It stops when the `Engine` releases the first `ExecutionReport` for that command,
+     which happens after the event log commit (`fsync`).
+3. It checks that every repetition, core and end-to-end alike, gives the same counts (events,
+   trades, rejects and reports) and the same number of log records. If they differ, it exits 1.
+4. It writes the JSON result (`--json`) and prints a short summary.
+
+Each section has its own p50, p90, p99, p99.9, max and throughput (commands/s). Percentiles are
+exact: the nearest rank over the sorted samples. Each section gives them pooled over all
+measured repetitions, and again for each repetition in `per_rep`, so that a report can show the
+median and the spread.
+
+Every result records its method in the `method` object:
+- the seed, mix, mix percentages, N, warmup, reps and rate;
+- the command-stream hash;
+- the clock and its measured resolution;
+- CPU, cores, OS and kernel;
+- compiler, build type and flags;
+- the git SHA, and whether the invariant checker is on (it is always `false`, and
+  `bench.cpp` will not build with it on);
+- the log fsync mode and log directory, thread pinning, and the UTC start time.
+
+## Reproducibility
+
+The same `--seed`, `--mix` and `--commands` give the same command stream (`stream_hash`) and the
+same counts, on any machine. Latencies are measurements, and they differ from run to run.
+`test_bench` in ctest checks this at a small N.
+
+## How to run the full benchmark (T19, on known hardware only)
+
+```bash
+# A fresh build directory: the git SHA is read when CMake configures.
+cmake -S core -B build-bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bench --target lob_bench
+# One run at a time, on an otherwise idle machine. Put the log on the disk you mean to measure.
+build-bench/lob_bench --mix balanced --seed 1 --commands 1000000 --warmup 2 --reps 10 \
+  --log-dir /path/on/that/disk --json docs/benchmarks/<date>-balanced-seed1.json
+```
+
+- Run each mix you report with the same seed. Keep the JSON. The report cites its
+  `stream_hash`, `git_sha` and command line.
+- With `--rate 0` (the default), the producer pushes as fast as the ring accepts. The result is
+  the saturated throughput. The end-to-end latency then includes the time a command waits in the
+  4096-slot ring. To measure latency at a set load, give `--rate` (commands/s) below that
+  throughput. The clock then starts at each command's due time, so a producer that falls behind
+  counts against the latency.
+- Only values above `clock_resolution_ns` mean anything. Apple silicon's `steady_clock` moves in
+  41.67 ns steps.
+- `fsync` cost depends on the disk and the OS. macOS `fsync(2)` does not flush the drive cache.
+  Compare runs only on the same machine and the same log disk.
+- The Oracle VM gives operability evidence only. Never publish its numbers as benchmark results.
+- Make no claim without the JSON it comes from.
+
+CI's `bench-smoke` job runs a run of a few seconds (N = 20000, seed 1) only to prove that the
+harness works and that it writes every method field. Runner hardware is unknown, so CI asserts no
+latency or throughput value.
