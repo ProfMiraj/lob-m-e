@@ -151,3 +151,99 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v
+
+  kafka-profile:
+    # T29: the kafka profile is off by default. With it on, the publisher reads the
+    # event log read-only, keeps publishing through a Kafka outage by catching up
+    # from its checkpoint, and the core stays healthy with Kafka down.
+    name: kafka profile, outage and catch-up
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash  # adds -o pipefail
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Profile off by default; core does not depend on Kafka
+        run: |
+          docker compose config --services | tee "$RUNNER_TEMP/default-services"
+          if grep -qxE 'kafka|kafka-publisher' "$RUNNER_TEMP/default-services"; then
+            echo "kafka must be off by default"; exit 1
+          fi
+          docker compose --profile kafka config --format json | python3 -c '
+          import json, sys
+          c = json.load(sys.stdin)
+          s = c["services"]
+          assert "kafka" not in (s["core"].get("depends_on") or {}), "core depends on kafka"
+          log = [v for v in s["kafka-publisher"]["volumes"] if v["target"] == "/data/event-log"]
+          assert log and log[0].get("read_only"), "the publisher must mount the event log read-only"
+          for name in ("kafka", "kafka-publisher"):
+              assert list(s[name]["networks"]) == ["kafka"], name + " must be on the kafka network only"
+          assert c["networks"]["kafka"].get("internal"), "the kafka network must be internal"
+          print("core has no kafka dependency; the publisher mounts the event log read-only;"
+                " kafka and the publisher sit on an internal network of their own")'
+
+      - name: Start core, Kafka and the publisher
+        run: docker compose --profile kafka up -d --build --wait --wait-timeout 300 core kafka kafka-publisher
+
+      - name: Publish, Kafka outage, catch up from the log
+        run: |
+          metrics() {
+            docker compose exec -T kafka-publisher python -c \
+              "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9101/metrics').read().decode())"
+          }
+          wait_for() {  # every pattern must match the metrics within 3 minutes
+            for _ in $(seq 90); do
+              ok=0
+              if m=$(metrics); then ok=1; for p in "$@"; do grep -qF -- "$p" <<<"$m" || ok=0; done; fi
+              if [ "$ok" = 1 ]; then echo "$m"; return 0; fi
+              sleep 2
+            done
+            echo "$m"; return 1
+          }
+          synth() {  # copy under a dot name (the publisher skips it), then rename: never a half-written log
+            (cd ../ops && python3 -m lob_ops.kafka_publisher synth "$RUNNER_TEMP/TEST.evlog" "$1")
+            docker compose cp "$RUNNER_TEMP/TEST.evlog" core:/data/event-log/.TEST.evlog.part
+            docker compose exec -T core mv /data/event-log/.TEST.evlog.part /data/event-log/TEST.evlog
+          }
+          fr=$(cd ../ops && python3 -c "from lob_ops.kafka_publisher import encode_frame; print(len(encode_frame(1, 'TEST', 1)))")
+          healthy() { test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q core)")" = healthy; }
+
+          synth 100
+          wait_for 'lag_bytes{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 100'
+
+          docker compose stop kafka
+          synth 250  # the core keeps appending while Kafka is down
+          wait_for "lag_bytes{file=\"TEST.evlog\",status=\"clean\"} $((150 * fr))" 'lob_kafka_publisher_kafka_up 0'
+          healthy
+          echo "core healthy with Kafka down"
+
+          docker compose start kafka
+          wait_for 'lag_bytes{file="TEST.evlog",status="clean"} 0' 'published_record{file="TEST.evlog",status="clean"} 250' 'lob_kafka_publisher_kafka_up 1'
+
+          # At-least-once: a batch in flight while Kafka restarts can land twice.
+          # Required: every record 1..250 present, none missing. Duplicates are reported.
+          docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+            --bootstrap-server localhost:9092 --topic lob.events --from-beginning --timeout-ms 15000 \
+            --property print.key=false --property print.value=false --property print.headers=true \
+            > "$RUNNER_TEMP/headers.txt" 2>/dev/null || true
+          grep -o 'record:[0-9]*' "$RUNNER_TEMP/headers.txt" | cut -d: -f2 | sort -n > "$RUNNER_TEMP/records.txt"
+          seq 1 250 > "$RUNNER_TEMP/want.txt"
+          uniq "$RUNNER_TEMP/records.txt" | diff - "$RUNNER_TEMP/want.txt"
+          echo "topic holds records 1..250, no gap; $(($(wc -l < "$RUNNER_TEMP/records.txt") - 250)) duplicate(s) from the outage (consumers dedupe on symbol, record)"
+
+      - name: Publisher log (failed publishes explain any duplicates)
+        if: always()
+        run: docker compose --profile kafka logs --no-color --tail 60 kafka-publisher
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile kafka logs --no-color --tail 200
+
+      - name: Tear down
+        if: always()
+        run: docker compose --profile kafka down -v
