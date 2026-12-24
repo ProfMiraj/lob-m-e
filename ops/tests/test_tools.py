@@ -1,0 +1,156 @@
+"""T30 tool contract: no mutation path, every call audited, works without an LLM."""
+import io
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from lob_ops import mcp_server, tools
+
+READ_METHODS = {"book", "events", "replay_status", "benchmark_summary"}
+
+
+class FakeBackend:
+    def __init__(self):
+        self.calls = []
+
+    def book(self, symbol, depth):
+        self.calls.append(("book", symbol, depth))
+        return {"symbol": symbol, "bids": [[35506, 10]], "asks": [[35507, 5]]}
+
+    def events(self, **f):
+        self.calls.append(("events", f))
+        if f.get("order_id") == 7:
+            return [{"type": "OrderRejected", "order_id": 7, "reason": "PriceCollar"}]
+        return []
+
+    def replay_status(self):
+        return {"match": True}
+
+    def benchmark_summary(self):
+        return {"report": "none yet"}
+
+
+@pytest.fixture
+def audit(tmp_path, monkeypatch):
+    p = tmp_path / "audit.log"
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(p))
+    return lambda: [json.loads(l) for l in p.read_text().splitlines()]
+
+
+ARGS = {"get_book": {"symbol": "VOD"}, "explain_reject": {"order_id": 7}, "search_events": {"account": 1},
+        "replay_status": {}, "benchmark_summary": {}}
+
+
+def test_no_tool_can_mutate():
+    # The backend interface and the HTTP backend expose only read methods...
+    proto = {m for m in vars(tools.Backend) if not m.startswith("_")}
+    http = {m for m in vars(tools.HttpBackend) if not m.startswith("_")}
+    assert proto == READ_METHODS and http == READ_METHODS
+    assert tuple(tools.TOOLS) == tools.ALLOWED_TOOLS
+    # ...and the only request the module can build is GET.
+    src = Path(tools.__file__).read_text()
+    assert re.findall(r'method="(\w+)"', src) == ["GET"]
+
+
+def test_http_backend_sends_get_only(monkeypatch):
+    seen = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(tools.urllib.request, "urlopen",
+                        lambda req, timeout: seen.append((req.get_method(), req.full_url)) or Resp(b"{}"))
+    be = tools.HttpBackend("http://core:8080")
+    be.book("VOD", 5), be.events(order_id=1), be.replay_status(), be.benchmark_summary()
+    assert {m for m, _ in seen} == {"GET"} and len(seen) == 4
+
+
+def test_every_call_audited(audit):
+    be = FakeBackend()
+    for name, args in ARGS.items():
+        tools.call(be, name, args, actor="tester")
+    with pytest.raises(tools.ToolError):
+        tools.call(be, "cancel_order", {"order_id": 1}, actor="tester")  # not allowlisted
+    with pytest.raises(tools.ToolError):
+        tools.call(be, "get_book", {"symbol": "VOD", "depth": 0}, actor="tester")  # invalid arg
+    recs = audit()
+    assert [r["tool"] for r in recs] == list(ARGS) + ["cancel_order", "get_book"]
+    assert [r["outcome"] for r in recs][-2:] == ["denied", "invalid"]
+    assert all(r["actor"] == "tester" and "ts" in r for r in recs)
+
+
+def test_tools_work_without_llm(audit):
+    be = FakeBackend()
+    assert tools.call(be, "get_book", {"symbol": "VOD", "depth": 3})["bids"] == [[35506, 10]]
+    assert tools.call(be, "explain_reject", {"order_id": 7})["reason"] == "PriceCollar"
+    assert tools.call(be, "explain_reject", {"order_id": 8}) == {"order_id": 8, "rejected": False}
+    assert "tick" in tools.call(be, "explain_reject", {"reason": "InvalidTick"})["explanation"]
+
+
+def test_mcp_stdio_lists_and_calls_audited(audit):
+    lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+              "params": {"name": "get_book", "arguments": {"symbol": "VOD"}}},
+             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "amend_order", "arguments": {}}}]
+    out = io.StringIO()
+    mcp_server.serve(FakeBackend(), io.StringIO("\n".join(map(json.dumps, lines))), out)
+    replies = [json.loads(l) for l in out.getvalue().splitlines()]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4]
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == list(tools.ALLOWED_TOOLS)
+    assert replies[2]["result"]["isError"] is False and replies[3]["result"]["isError"] is True
+    assert [r["outcome"] for r in audit()] == ["ok", "denied"]
+
+
+def test_every_core_reject_reason_explained():
+    hdr = Path(__file__).resolve().parents[2] / "core/include/lob/model.hpp"
+    body = re.search(r"enum class RejectReason[^{]*\{(.*?)\};", hdr.read_text(), re.S).group(1)
+    names = re.findall(r"^\s*([A-Z]\w*)", body, re.M)
+    assert names and set(names) <= set(tools.REJECT_EXPLANATIONS)
+
+
+def test_malformed_calls_each_write_one_denied_or_invalid_line(audit):
+    be = FakeBackend()
+    for name, args in [(["get_book"], {}), ({"a": 1}, {}), ("get_book", ["VOD"]), ("get_book", {"sym": "VOD"})]:
+        with pytest.raises(tools.ToolError):
+            tools.call(be, name, args, actor="tester")
+    assert [r["outcome"] for r in audit()] == ["denied", "denied", "invalid", "invalid"]
+
+
+def test_mcp_malformed_requests_audited_and_server_survives(audit):
+    lines = ['{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": ["get_book"]}}',
+             '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["get_book"]}',
+             "5",
+             '{"jsonrpc": "2.0", "id": 3, "method": "ping"}']
+    out = io.StringIO()
+    mcp_server.serve(FakeBackend(), io.StringIO("\n".join(lines)), out)
+    replies = [json.loads(l) for l in out.getvalue().splitlines()]
+    assert [r["result"]["isError"] for r in replies[:2]] == [True, True]
+    assert replies[2]["error"]["code"] == -32600 and replies[3] == {"jsonrpc": "2.0", "id": 3, "result": {}}
+    assert [r["outcome"] for r in audit()] == ["denied", "denied"]
+
+
+def test_oversized_args_audit_line_is_capped(audit):
+    with pytest.raises(tools.ToolError):
+        tools.call(FakeBackend(), "get_book", {"symbol": "X" * 5_000_000}, actor="tester")
+    rec = audit()[-1]
+    assert rec["outcome"] == "invalid" and rec["args"]["truncated_bytes"] > 5_000_000
+    assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+    for name in ("y" * 5_000_000, ["y" * 5_000_000]):
+        with pytest.raises(tools.ToolError):
+            tools.call(FakeBackend(), name, {}, actor="tester")
+        rec = audit()[-1]
+        assert rec["outcome"] == "denied" and rec["tool"]["truncated_bytes"] > 5_000_000
+        assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+
+
+def test_http_backend_refuses_non_http_scheme():
+    with pytest.raises(ValueError):
+        tools.HttpBackend("file:///etc/passwd")
