@@ -1,6 +1,6 @@
 # Deploy
 
-Docker Compose + Caddy (T25). Oracle VM, backups and restore come with T26. £0 guardrails: self-hosted only, capped resources, VM disposable, backups off-box.
+Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM-loss recovery: [ORACLE.md](ORACLE.md) (T26). £0 guardrails: self-hosted only, capped resources, VM disposable, backups off-box.
 
 | Service | What runs today | Health check |
 |---|---|---|
@@ -42,6 +42,17 @@ The CI workflow `.github/workflows/compose.yml` runs these same steps on every P
 ## Stop
 
 `docker compose down` stops the stack and keeps the volumes. `docker compose down -v` also deletes the volumes: the event log, the snapshots and the ops audit log are lost.
+
+## Back up and restore
+
+```bash
+./backup.sh /path/outside/the/project      # writes a new set <dir>/<UTC stamp>/
+docker compose down -v                     # only on purpose: deletes the volumes
+./restore.sh /path/outside/the/project/<UTC stamp>
+docker compose up -d --wait
+```
+
+`restore.sh` refuses a set with a bad checksum, a stack that still has containers, and volumes that hold data. The off-box target, the schedule and the drill: [ORACLE.md](ORACLE.md), section 7. CI runs the whole drill on arm64 (`restore-drill` in `.github/workflows/compose.yml`), with Caddy on 8080/8443 through `docker-compose.ci.yml`.
 
 ## Kafka (off by default)
 
