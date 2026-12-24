@@ -100,6 +100,13 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 ### 4.8 React finance-terminal frontend
 Routes locked D12. Display/interaction only, no matching or money maths beyond formatting. WebSocket snapshot + throttled diffs, sequence-gap resnapshot, stale-data indicators, tabular numerals, colour reserved for meaning.
 
+Shell and design system (T22, `frontend/src/styles.css`, `frontend/src/Panel.tsx`):
+- Layout: top bar (routes, feed state), page of panels in a grid with 4px gutters, status bar. A panel is a 1px-ruled box with an uppercase title and a table. No cards, hero, rounded corners or shadows.
+- Type: 12px monospace base, `font-variant-numeric: tabular-nums` on `body`, 1px/6px cell padding.
+- Colour tokens, one meaning each: `--bid` bid/buy/up, `--ask` ask/sell/down, `--warn` warning/degraded, `--stale` no data/stale, `--info` focus/selection/current route. Text tokens meet WCAG AA (4.5:1) on the panel background.
+- Keyboard: keys `1`-`7` open `/`, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`, ignored with Alt/Ctrl/Meta or while typing in a field. Nav links carry `aria-keyshortcuts`; Tab/Enter and browser Back/Forward work. No router dependency: a pathname switch with `history.pushState`.
+- Until T23/T24 wire the backend, each panel shows its column headers and an explicit `NO DATA · <task>` line, never sample values. The top bar says `FEED NOT CONNECTED`.
+
 ### 4.9 Deployment/operability
 Oracle Always Free Arm VM, Docker Compose services, Caddy HTTPS reverse proxy, GitHub CI, health checks, structured logs, metrics, backups of event log/snapshots off-box, restart recovery by replay. Kafka optional profile downstream.
 

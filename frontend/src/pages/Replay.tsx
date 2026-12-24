@@ -1,3 +1,13 @@
+import Panel from '../Panel';
+
 export default function Replay() {
-  return (<section><h1>Replay</h1><p>Replay/backtest runs and hash comparison (placeholder, T24).</p><p>Route: <code>/replay</code>. Backend truth only; no matching maths in frontend.</p></section>);
+  return (
+    <section>
+      <h1>Replay</h1>
+      <div className="grid">
+        <Panel title="Runs" cols={['Run', 'Events', 'Started', 'Status']} pending="T24 POST /replay" />
+        <Panel title="Hash comparison" cols={['Run', 'Live hash', 'Replay hash', 'Match']} pending="T24" />
+      </div>
+    </section>
+  );
 }

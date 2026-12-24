@@ -1,0 +1,83 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import App from './App';
+import css from './styles.css?raw';
+
+// [path, page heading, shortcut key] — D12 routes, keys per design doc 4.8.
+const ROUTES = [
+  ['/', 'Overview', '1'],
+  ['/book', 'Book', '2'],
+  ['/trade', 'Trade', '3'],
+  ['/replay', 'Replay', '4'],
+  ['/benchmarks', 'Benchmarks', '5'],
+  ['/ops', 'Ops', '6'],
+  ['/design', 'Design', '7'],
+] as const;
+
+const at = (path: string) => {
+  window.history.pushState(null, '', path);
+  return render(<App />);
+};
+const heading = () => screen.getByRole('heading', { level: 1 }).textContent;
+
+beforeEach(() => window.history.pushState(null, '', '/'));
+afterEach(cleanup);
+
+describe('T22 clause 1: all seven routes render', () => {
+  it.each(ROUTES)('%s renders the %s page and marks its nav link current', (path, name) => {
+    at(path);
+    expect(heading()).toBe(name);
+    expect(screen.getByRole('link', { current: 'page' }).getAttribute('href')).toBe(path);
+  });
+});
+
+describe('T22 clause 2: dense terminal, no consumer cards or hero', () => {
+  it('stylesheet: no card/hero, no rounded or shadowed boxes, small base font, tabular numerals', () => {
+    expect(css).not.toMatch(/\.(card|hero)\b|border-radius|box-shadow/);
+    const body = css.match(/body\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(body).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(Number(body.match(/font(?:-size)?:\s*(\d+)px/)?.[1])).toBeLessThanOrEqual(13);
+  });
+
+  it.each(ROUTES)('%s uses panels, no card/hero markup, and shows no sample numbers', (path) => {
+    const { container } = at(path);
+    expect(container.querySelectorAll('.panel').length).toBeGreaterThan(0);
+    expect(container.querySelector('[class*=card], [class*=hero], img')).toBeNull();
+    // Shell only: no prices or quantities until the backend feed (T23/T24) supplies them.
+    for (const td of container.querySelectorAll('.panel td')) {
+      expect(td.textContent).not.toMatch(/\d+\.\d+|\b\d{2,}\b/);
+    }
+  });
+});
+
+describe('T22 clause 3: keyboard navigation to routes', () => {
+  it('keys 1-7 open each route', () => {
+    at('/');
+    for (const [path, name, key] of ROUTES) {
+      fireEvent.keyDown(window, { key });
+      expect(window.location.pathname).toBe(path);
+      expect(heading()).toBe(name);
+    }
+  });
+
+  it('ignores a key pressed with a modifier or typed into a field', () => {
+    at('/');
+    fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+    const input = document.body.appendChild(document.createElement('input'));
+    fireEvent.keyDown(input, { key: '2' });
+    input.remove();
+    expect(window.location.pathname).toBe('/');
+    expect(heading()).toBe('Overview');
+  });
+
+  it('nav links announce their key and route in place', () => {
+    at('/');
+    for (const [path, name, key] of ROUTES) {
+      const link = screen.getByRole('link', { name });
+      expect(link.getAttribute('aria-keyshortcuts')).toBe(key);
+      fireEvent.click(link);
+      expect(window.location.pathname).toBe(path);
+      expect(heading()).toBe(name);
+    }
+  });
+});
