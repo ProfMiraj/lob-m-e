@@ -59,7 +59,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 - Matching loop: cross check, fill generation, level depletion, remainder handling.
 - Risk/STP checks before mutation.
 - Event emission: accepted, rejected, trade, cancelled, amended, expired.
-- Invariant checker (debug/test builds): uncrossed book, quantity conservation, no over-fill, FIFO order, index/book correspondence.
+- Invariant checker (test builds, switch `LOB_INVARIANTS`, T07): uncrossed book, quantity conservation, no over-fill, FIFO order, index/book correspondence, level totals.
 
 ### 4.2 Gateway
 - Network/API ingress, format validation, decimal-to-tick conversion, on-tick check.
@@ -128,6 +128,12 @@ Invariants:
 - Risk checked before mutation that could breach it.
 - Sequence strictly increasing, gap-free for accepted commands, every decision produces event(s).
 - Replay produces bit-identical state/hash.
+
+Checked in code (`lob::InvariantChecker`, `core/include/lob/invariants.hpp`, T07). After each command the checker compares the book, read only through `lob::OrderBook`, with the events of every command so far. It checks that: each command has at least one event, and all of them carry its sequence; each order conserves quantity (traded + cancelled + resting = its current quantity, amendments included), so nothing is over-filled, and each trade's, amend's and cancel's remaining agrees; the book, its index (`find`, `front`, `best`, `size`) and the accepted, still-live orders agree; orders within a level are in time priority (accept order; an amend that moves an order puts it last); each level's total and count match its orders, and levels are in price order; the book is uncrossed. Price-time priority between levels during a sweep, and STP, are checked by the scenario tests (T04, T06), not by the checker.
+
+The checker has a compile-time switch, `LOB_INVARIANTS`. It is off unless a target defines it to 1. CMake defines it on every core test target only, so `lob_core` and the release benchmark build (T18) compile `check` to `return nullptr` and keep no state (`core/tests/test_invariants_off.cpp` shows this).
+
+The property test (`core/tests/test_property.cpp`) sends seeded random command streams through `lob::submit` and runs the checker after every command. The streams mix new limit and market orders (GTC, IOC, and FOK, which is rejected), cancels and amends of resting, terminal and unknown ids, prices just outside the band, and four accounts, so STP fires often. ctest runs 3000 commands for each of seeds 1, 2 and 3. CI's `property-long` job runs 100000 commands for each of seeds 101 to 105 and logs one line per seed. A failure prints its seed and command index, and `test_property <commands> <seed>` replays it. The generator uses only the raw output of `std::mt19937_64`, never a `std::` distribution (those differ between standard libraries), so a stream depends only on the seed and the code.
 
 ## 6. Matching semantics (locked)
 
