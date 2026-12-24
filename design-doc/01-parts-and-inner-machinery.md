@@ -74,7 +74,11 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 - Bounded: full means backpressure/reject, never unbounded queue or silent drop.
 
 ### 4.4 Event log, snapshot, replay
-- Append-only log: every event the core emits (a command is rebuilt from its `OrderAccepted`), a dense record number, gap-free sequence, CRC/framing, flush policy documented (design-doc/02 6.1, T09).
+- Append-only log: every event the core emits, a dense record number, gap-free sequence, CRC/framing, flush policy documented (design-doc/02 6.1, T09). Commands are not logged. What the events let us rebuild:
+  - An accepted `NewOrder` can be rebuilt from its `OrderAccepted`, which carries the whole order.
+  - A rejected `NewOrder` cannot be rebuilt. `OrderRejected` keeps only the ids, account, reason, sequence and ingress time; side, type, time in force, price and quantity are lost.
+  - Cancel and amend commands cannot be rebuilt in full. `OrderCancelled` and `OrderAmended` carry no requester account, and a refused amend loses the price and quantity that were asked for.
+  - State replay from events does not need these fields. T11 decides whether re-running commands needs them.
 - Snapshot: book/position/risk state at sequence N.
 - Recovery: load snapshot, replay events after N; or full replay from genesis.
 - Determinism proof: replay hash equals live hash for same log.

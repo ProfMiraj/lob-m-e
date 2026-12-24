@@ -148,6 +148,8 @@ void tail_damage_detected() {
   // A zero-filled tail, as a file system can leave after a crash.
   const auto zeros = damaged([&] { fs::resize_file(f, size + 16); }, eventlog::Status::Corrupt);
   CHECK(zeros.records == 6 && zeros.valid_bytes == size);
+  // A read error is not an end of file: a directory reads as 0 bytes on libc++ (EISDIR).
+  CHECK(throws<std::runtime_error>([&] { eventlog::scan(tmp.path); }));
 }
 
 // Clause: ack semantics match the documented policy (design-doc/02 6.1, group commit). Nothing
@@ -248,6 +250,9 @@ void sequence_gap_free() {
   CHECK(throws<std::invalid_argument>([&] { w.append(other_kinds(v.seq - 1)); }));
   CHECK(throws<std::invalid_argument>([&] { w.append(other_kinds(v.seq + 2)); }));
   CHECK(w.commit() == 9);
+  // A new log starts at sequence 1: an event with no sequence stamp (0) is refused.
+  eventlog::Writer z(tmp.path / "zero.log", "XYZ");
+  CHECK(throws<std::invalid_argument>([&] { z.append(one(0)); }));
 }
 }  // namespace
 
