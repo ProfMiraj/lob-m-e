@@ -143,6 +143,12 @@ def test_oversized_args_audit_line_is_capped(audit):
     rec = audit()[-1]
     assert rec["outcome"] == "invalid" and rec["args"]["truncated_bytes"] > 5_000_000
     assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+    for name in ("y" * 5_000_000, ["y" * 5_000_000]):
+        with pytest.raises(tools.ToolError):
+            tools.call(FakeBackend(), name, {}, actor="tester")
+        rec = audit()[-1]
+        assert rec["outcome"] == "denied" and rec["tool"]["truncated_bytes"] > 5_000_000
+        assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
 
 
 def test_http_backend_refuses_non_http_scheme():
