@@ -41,8 +41,10 @@ struct Invalid : std::runtime_error {
 
 // Writes s to file atomically: a temp file next to it, fsync, rename, fsync of the directory.
 // config_version is the caller's instrument config version, stored as given. Throws
-// std::logic_error if s is inside a command, std::system_error on an I/O error.
-void write(const std::filesystem::path& file, const State& s, std::uint64_t config_version);
+// std::logic_error if s is inside a command or covers records log has not committed (a crash could
+// lose them, leaving a snapshot ahead of the log), std::system_error on an I/O error.
+void write(const std::filesystem::path& file, const State& s, const eventlog::Writer& log,
+           std::uint64_t config_version);
 
 struct Loaded {
   State state;

@@ -180,17 +180,20 @@ void State::apply(const eventlog::Record& rec) {
   sequence = h.sequence;
 }
 
-void write(const std::filesystem::path& file, const State& s, std::uint64_t config_version) {
-  if (!s.between_commands())
-    throw std::logic_error("snapshot at record " + std::to_string(s.record) +
-                           " is inside a command");
+void write(const std::filesystem::path& file, const State& s, const eventlog::Writer& log,
+           std::uint64_t config_version) {
+  const std::string at = "snapshot at record " + std::to_string(s.record);
+  if (!s.between_commands()) throw std::logic_error(at + " is inside a command");
+  if (s.record > log.committed())
+    throw std::logic_error(at + " is past the log's committed record " +
+                           std::to_string(log.committed()));
   const Bytes b = encode(s, config_version);
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
   std::filesystem::create_directories(dir);
   const std::filesystem::path tmp = file.string() + ".tmp";
   const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (fd < 0) fail("open " + tmp.string());
-  // Any failure leaves the old snapshot as it was and removes the temp file.
+  // A failure before the rename leaves the old snapshot as it was and removes the temp file.
   const auto abandon = [&](bool close_fd, const std::string& what) {
     const int err = errno;
     if (close_fd) ::close(fd);
@@ -210,7 +213,8 @@ void write(const std::filesystem::path& file, const State& s, std::uint64_t conf
   if (::fsync(fd) != 0) abandon(true, "fsync " + tmp.string());
   if (::close(fd) != 0) abandon(false, "close " + tmp.string());
   if (::rename(tmp.c_str(), file.c_str()) != 0) abandon(false, "rename " + tmp.string());
-  // The rename is durable only once the directory is.
+  // The rename is durable only once the directory is. If this fsync fails, the file holds the new
+  // snapshot but a crash may bring back the old one.
   const int d = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
   const bool synced = d >= 0 && ::fsync(d) == 0;
   const int err = errno;

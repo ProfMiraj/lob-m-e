@@ -53,7 +53,7 @@ Run workload(std::uint64_t seed) {
   for (std::uint64_t i = 0; i < kCommands; ++i) {
     if (i == at) {
       e.log.commit();
-      snapshot::write(r.snap, e.s, seed);
+      snapshot::write(r.snap, e.s, e.log, seed);
     }
     e.step();
   }

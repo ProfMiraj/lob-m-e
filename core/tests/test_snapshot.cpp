@@ -28,6 +28,10 @@ using Bytes = std::vector<unsigned char>;
 constexpr std::size_t kHead = 2 + 2 + 8;
 constexpr std::size_t kFirstOrder = kHead + 4 * 8 + 1 + 8;
 constexpr std::size_t kOrderBytes = 3 * 8 + 3 * 4 + 5 * 8 + 1;
+// Field offsets in a written order: id, client id, account (8 bytes each), side, type, tif (4
+// each), price, quantity, remaining, sequence, ingress time (8 each), state (1).
+constexpr std::size_t kSideAt = 3 * 8, kRemainingAt = kSideAt + 3 * 4 + 2 * 8;
+constexpr std::size_t kStateAt = kOrderBytes - 1;
 
 struct TempDir {
   fs::path path = fs::temp_directory_path() / ("lob-snapshot-" + std::to_string(::getpid()));
@@ -98,7 +102,7 @@ void snapshot_plus_delta_equals_full_replay() {
     for (std::uint64_t i = 0; i <= kCommands; ++i) {
       if (i == at) {
         e.log.commit();
-        snapshot::write(snap, e.s, seed);
+        snapshot::write(snap, e.s, e.log, seed);
         CHECK(same(snapshot::read(snap).state, e.s));
         most_resting = std::max(most_resting, e.s.book.size());
       }
@@ -115,8 +119,8 @@ void snapshot_plus_delta_equals_full_replay() {
     CHECK(same(full, e.s));
     CHECK(same(restored.state, full));
     // Equal states write equal bytes, so an equal hash.
-    snapshot::write(name + ".full", full, seed);
-    snapshot::write(name + ".restored", restored.state, seed);
+    snapshot::write(name + ".full", full, e.log, seed);
+    snapshot::write(name + ".restored", restored.state, e.log, seed);
     CHECK(bytes(name + ".full") == bytes(name + ".restored"));
   }
   // The streams emitted every event kind and snapshots held resting orders.
@@ -135,7 +139,8 @@ bool rejected(const Bytes& b, const std::string& why) {
 }
 Bytes written(const snapshot::State& s) {
   const fs::path f = tmp.path / "written.snap";
-  snapshot::write(f, s, 3);
+  static const eventlog::Writer none(tmp.path / "none.log", "TEST");  // nothing committed
+  snapshot::write(f, s, none, 3);
   return bytes(f);
 }
 
@@ -145,8 +150,8 @@ void invalid_snapshot_rejected() {
   for (int i = 0; i < 60; ++i) e.step();
   e.log.commit();
   const fs::path good = tmp.path / "good.snap";
-  snapshot::write(good, e.s, 3);
-  snapshot::write(good, e.s, 3);  // over the old one: rename replaces it, no temp file left
+  snapshot::write(good, e.s, e.log, 3);
+  snapshot::write(good, e.s, e.log, 3);  // over the old one: rename replaces it, no temp file left
   CHECK(e.s.book.size() > 0 && !fs::exists(good.string() + ".tmp"));
   CHECK(same(snapshot::read(good).state, e.s));
   const Bytes b = bytes(good);
@@ -188,12 +193,35 @@ void invalid_snapshot_rejected() {
   };
   CHECK(!rejected(written(state({order(1, 1, kBuy, 99), order(2, 2, kSell, 101)})), ""));
   CHECK(rejected(written(state({order(1, 1, kBuy, 101), order(2, 2, kSell, 100)})), "crossed"));
+  // An order that cannot rest: each term of the check, one at a time.
   auto o = order(1, 1, kBuy, 99);
   o.type = OrderType::Market;
+  CHECK(rejected(written(state({o})), "cannot rest"));
+  for (TimeInForce tif : {TimeInForce::ImmediateOrCancel, TimeInForce::FillOrKill}) {
+    o = order(1, 1, kBuy, 99);
+    o.tif = tif;
+    CHECK(rejected(written(state({o})), "cannot rest"));
+  }
+  o = order(1, 1, kBuy, 99);
+  o.remaining = o.quantity + 1;
   CHECK(rejected(written(state({o})), "cannot rest"));
   snapshot::State s = state({order(1, 1, kBuy, 99)});
   s.last_id = 0;  // id 1 was never issued
   CHECK(rejected(written(s), "cannot rest"));
+  s = state({order(0, 1, kBuy, 99)});
+  s.last_id = 5;  // id 0 is never issued
+  CHECK(rejected(written(s), "cannot rest"));
+  // The book refuses these, so they are patched into a valid one-order snapshot.
+  const auto patched = [&](std::size_t at, auto value) {
+    Bytes y = written(state({order(1, 1, kBuy, 99)}));
+    std::memcpy(y.data() + kFirstOrder + at, &value, sizeof value);
+    rehash(y);
+    return y;
+  };
+  CHECK(rejected(patched(kRemainingAt, Quantity{0}), "cannot rest"));
+  CHECK(rejected(patched(kRemainingAt, Quantity{-1}), "cannot rest"));
+  CHECK(rejected(patched(kStateAt, OrderState::Filled), "cannot rest"));
+  CHECK(rejected(patched(kSideAt, std::int32_t{7}), "cannot rest"));
   s = state({order(1, 1, kBuy, 99)});
   ++s.risk.accounts[1].open_buy;
   CHECK(rejected(written(s), "open lots"));
@@ -239,7 +267,20 @@ void no_snapshot_inside_a_command() {
     inside = !part.between_commands();
   });
   CHECK(inside);
-  CHECK(throws<std::logic_error>([&] { snapshot::write(tmp.path / "mid.snap", part, 1); }));
+  CHECK(throws<std::logic_error>([&] { snapshot::write(tmp.path / "mid.snap", part, e.log, 1); }));
+}
+
+// A snapshot never covers records the log has not committed: a crash could lose them.
+void no_snapshot_past_the_committed_log() {
+  Engine e(tmp.path / "uncommitted.log", 5);
+  for (int i = 0; i < 10; ++i) e.step();
+  const fs::path f = tmp.path / "uncommitted.snap";
+  CHECK(e.s.record > e.log.committed());
+  CHECK(throws<std::logic_error>([&] { snapshot::write(f, e.s, e.log, 1); }));
+  CHECK(!fs::exists(f));
+  e.log.commit();
+  snapshot::write(f, e.s, e.log, 1);
+  CHECK(same(snapshot::read(f).state, e.s));
 }
 
 void default_dir_from_env() {
@@ -255,6 +296,7 @@ int main() {
   invalid_snapshot_rejected();
   replay_refuses_a_disagreeing_log();
   no_snapshot_inside_a_command();
+  no_snapshot_past_the_committed_log();
   default_dir_from_env();
   return 0;
 }
