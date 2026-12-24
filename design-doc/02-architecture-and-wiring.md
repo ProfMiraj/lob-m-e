@@ -64,7 +64,7 @@ Week one implements one shard. Interfaces assume partition by symbol:
 4. Gateway stamps sequence and ingress timestamp, checks duplicate client order ID.
 5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop.
 6. Matching thread dequeues in sequence order. This order is the fairness order.
-7. Risk/STP/validity checks against current derived state before mutation.
+7. Risk/STP/validity checks against current derived state before mutation. In code (T06): `lob::submit` in `core/include/lob/risk.hpp` runs the risk checks (halt, quantity, FOK, price band, order size, notional, worst-case position, rate) before any mutation. STP needs the resting order each fill would meet, so it runs inside the fill loop (`lob::execute`), before each fill; a self-cross cancels the incoming remainder.
 8. If rejected: emit reject event, update metrics, return report. Book unchanged.
 9. If accepted: match against opposite book by price-time priority, generating trades at resting prices, updating remaining quantities, removing filled orders/levels, updating order index.
 10. Remainder handled by type/TIF: rest, cancel, or terminal.

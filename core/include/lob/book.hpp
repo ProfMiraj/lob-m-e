@@ -33,6 +33,7 @@ concept OrderBook = requires(B& b, const B& cb, const Order& o, Order& a, const 
   { b.amend(id, p, q, h) } -> std::same_as<Event>;
   { cb.find(id) } -> std::same_as<const Order*>;
   { cb.best(s) } -> std::same_as<std::optional<PriceTicks>>;
+  { cb.front(s) } -> std::same_as<const Order*>;
   { cb.depth(s, n) } -> std::same_as<std::vector<LevelView>>;
   { cb.orders(s) } -> std::same_as<std::vector<Order>>;
   { cb.size() } -> std::same_as<std::size_t>;
@@ -138,6 +139,13 @@ class MapBook {
     return on(*this, s, [](const auto& levels) -> std::optional<PriceTicks> {
       if (levels.empty()) return std::nullopt;
       return levels.begin()->first;
+    });
+  }
+  // The first resting order in priority on side s, the one fill matches next (T06: STP looks at
+  // it before each fill); nullptr if the side is empty.
+  const Order* front(Side s) const {
+    return on(*this, s, [](const auto& levels) -> const Order* {
+      return levels.empty() ? nullptr : &levels.begin()->second.orders.front();
     });
   }
   // Up to n levels of one side, best first.

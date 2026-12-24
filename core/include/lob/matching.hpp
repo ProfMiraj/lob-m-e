@@ -12,11 +12,18 @@ constexpr bool crosses(const Order& o, PriceTicks p) {
 
 // Matches live order o against the book while the best opposite price crosses, then rests a GTC
 // limit remainder or cancels any other remainder. Shared by match and amend_order.
+// STP cancel-newest (T06, design-doc/01 6), checked before each fill: if the next resting order
+// is o's own account's, o's remainder is cancelled (reason SelfTradePrevention), whatever its
+// type or time in force, and the resting order stays. Fills before it stand.
 template <OrderBook B>
 void execute(B& book, Order& o, const EventHeader& h, std::vector<Event>& out) {
   while (o.remaining > 0) {
-    const auto p = book.best(opposite(o.side));
-    if (!p || !crosses(o, *p)) break;
+    const Order* r = book.front(opposite(o.side));
+    if (!r || !crosses(o, r->price)) break;
+    if (r->account == o.account) {
+      out.push_back(cancel(o, h, RejectReason::SelfTradePrevention));
+      return;
+    }
     out.push_back(book.fill(o, h));
     // A refused fill (a book bug) makes no progress: stop with it in out rather than spin.
     if (!std::holds_alternative<Trade>(out.back())) break;
@@ -30,9 +37,9 @@ void execute(B& book, Order& o, const EventHeader& h, std::vector<Event>& out) {
 // Accepts c as order `id` and matches it against the book by price-time priority, each fill at
 // the resting price. Appends to out, in emission order and all with c's sequence: OrderAccepted,
 // one Trade per fill, then OrderCancelled for the remainder of a market order (any time in
-// force) or an IOC limit. A GTC limit remainder rests. Preconditions, the caller's checks before
-// this (T06): c is valid (positive quantity, on tick), passed risk and STP, and has time in
-// force GTC or IOC (FOK is not built, design-doc/01 6); `id` is not resting already.
+// force), an IOC limit or an STP stop (execute). A GTC limit remainder rests. Preconditions: c
+// passed the risk checks (lob::submit, risk.hpp, T06: positive quantity, in band, limits, GTC or
+// IOC since FOK is not built); `id` is not resting already. STP is execute's per-fill check.
 template <OrderBook B>
 void match(B& book, const NewOrder& c, OrderId id, std::vector<Event>& out) {
   Order o = to_order(c, id);
@@ -43,7 +50,7 @@ void match(B& book, const NewOrder& c, OrderId id, std::vector<Event>& out) {
 // Cancel and amend act only on a resting order. Any other id is rejected AlreadyTerminal if it
 // was issued (ids 1..last_id, issued densely by the engine: an issued id that is not resting has
 // reached a terminal state), UnknownOrder otherwise. Price and quantity validity, and risk on the
-// new values, are the caller's checks (T06), as for match.
+// new values, are the caller's checks (lob::submit, risk.hpp, T06), as for match.
 namespace detail {
 template <OrderBook B, class C>
 const Order* target(const B& book, const C& c, OrderId last_id, std::vector<Event>& out) {
