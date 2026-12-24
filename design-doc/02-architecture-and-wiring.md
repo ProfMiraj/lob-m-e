@@ -201,6 +201,6 @@ Cut first if time squeezes: frontend polish, strategy complexity, post-trade LLM
 - Event log format/flush/group-commit exact policy.
 - Binary vs text command protocol for simulator/gateway.
 - Array book band size/rebasing thresholds from measured workloads.
-- Retrieval store choice within £0/resource budget.
+- Retrieval store choice within £0/resource budget. Resolved in T31: BM25 over markdown sections, standard library only, no separate store; scores in `docs/retrieval/eval-report.md`.
 - Oracle home region capacity at signup.
 These are implementation choices inside locked architecture, to be measured/documented when built, not silently assumed.
