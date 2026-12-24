@@ -27,7 +27,7 @@ It prints the reason on stderr, exits with 1 and changes no file. Each reason me
 
 | Message | Meaning | Action |
 |---|---|---|
-| `is damaged after record N` | Bytes before the end of the log changed: a disk or copy fault, not a crash of the process | Restore the last backup (deploy/ORACLE.md, section 7). Orders acknowledged after that backup are lost |
+| `is damaged after record N` | The log holds bytes that are not a valid record: a disk or copy fault, or a power loss that left garbage in the last write. A crash of the process alone cannot cause it | After a power loss, first check if record N is the last one that a client had an answer for. If it is, only the last write is bad, and the log up to the byte in the message is complete. Else restore the last backup (deploy/ORACLE.md, section 7). Orders acknowledged after that backup are lost |
 | `committed records are missing` | The log ends before the snapshot was taken, or it is gone | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log |
 | `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
 
@@ -52,7 +52,7 @@ sh docs/runbooks/crash-recovery-drill.sh build > drill.txt; echo $?; cat drill.t
 
 Then the script changes one byte of the log and starts `lob_core` again. It must refuse and exit with 1.
 
-What the drill does not prove: `SIGKILL` stops the process, not the machine, so the kernel still writes what the process gave it. A power loss can also tear the last write. `test_recovery` covers that case: it cuts a log at every byte of its last 10 commands and recovers each one. No test cuts the power of a real disk.
+What the drill does not prove: `SIGKILL` stops the process, not the machine, so the kernel still writes what the process gave it. A power loss can also tear the last write. If the write is cut short, recovery works: `test_recovery` cuts a log at every byte of its last 10 commands and recovers each one. If the disk leaves zeros or garbage in the last write instead, `lob_core` cannot tell that from damage, so it refuses to start (see the table above). No test cuts the power of a real disk.
 
 ## Drill record
 
