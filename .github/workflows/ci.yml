@@ -107,7 +107,10 @@ jobs:
           persist-credentials: false
       - name: docker build (no push)
         run: |
-          docker build --pull -t "lob-m-e/$SERVICE:ci" "$SERVICE"
+          extra=()
+          # frontend renders design-doc/ on /design (T24): only that folder joins as a named context.
+          if [ "$SERVICE" = frontend ]; then extra=(--build-context design-doc=design-doc); fi
+          docker build --pull "${extra[@]}" -t "lob-m-e/$SERVICE:ci" "$SERVICE"
           docker image inspect -f "lob-m-e/$SERVICE:ci is {{.Os}}/{{.Architecture}}" "lob-m-e/$SERVICE:ci"
         env:
           SERVICE: ${{ matrix.service }}
