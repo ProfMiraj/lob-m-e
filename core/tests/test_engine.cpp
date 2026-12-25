@@ -154,19 +154,20 @@ void simulator_stream() {
   constexpr Sequence kCommands = 1000;
   OrderId news = 0;
   const char* prices[] = {"99.98", "99.99", "100.00", "100.01", "100.02"};
+  // The account follows from the order id, so each cancel and amend comes from the order's owner.
+  const auto account = [](OrderId id) -> AccountId { return 1 + id % 4; };
   for (Sequence i = 1; i <= kCommands; ++i) {
-    const AccountId a = rng() % 4 + 1;
     const auto pick = rng() % 10;
     const OrderId id = rng() % (news + 2);  // 0 to one past the last: some unknown, some terminal
     const auto q = static_cast<Quantity>(rng() % 9 + 1);
     const char* price = prices[rng() % 5];
     if (pick < 6) {
       ++news;
-      send(gw, order(a, i, rng() % 2 ? Side::Buy : Side::Sell, price, q));
+      send(gw, order(account(news), i, rng() % 2 ? Side::Buy : Side::Sell, price, q));
     } else if (pick < 8) {
-      send(gw, gateway::CancelRequest{"VOD", a, id});
+      send(gw, gateway::CancelRequest{"VOD", account(id), id});
     } else {
-      send(gw, gateway::AmendRequest{"VOD", a, id, price, q});
+      send(gw, gateway::AmendRequest{"VOD", account(id), id, price, q});
     }
   }
   eng.stop();

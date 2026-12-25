@@ -45,13 +45,14 @@ struct Core {
     ++seq;
     return run(NewOrder{seq, at, seq, a, s, t, tif, p, q});
   }
+  // From the owner of the order, which must rest.
   std::vector<Event> amend(OrderId id, PriceTicks p, Quantity q) {
     ++seq;
-    return run(AmendOrder{seq, kT0, 0, id, p, q});
+    return run(AmendOrder{seq, kT0, book.find(id)->account, id, p, q});
   }
   std::vector<Event> cancel(OrderId id) {
     ++seq;
-    return run(CancelOrder{seq, kT0, 0, id});
+    return run(CancelOrder{seq, kT0, book.find(id)->account, id});
   }
   // Every field of every resting order in priority order, every level total, all risk state.
   struct State {

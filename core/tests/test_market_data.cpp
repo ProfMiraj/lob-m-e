@@ -44,13 +44,18 @@ struct Venue {
     run(NewOrder{seq, kT0, seq, a, s, t, tif, p, q});
   }
   void order(Side s, PriceTicks p, Quantity q) { submit(seq + 1, s, kLimit, kGtc, p, q); }
+  // The account of a resting order, else 0: a cancel and an amend come from the owner.
+  AccountId owner(OrderId id) const {
+    const Order* o = book.find(id);
+    return o ? o->account : 0;
+  }
   void amend(OrderId id, PriceTicks p, Quantity q) {
     ++seq;
-    run(AmendOrder{seq, kT0, 0, id, p, q});
+    run(AmendOrder{seq, kT0, owner(id), id, p, q});
   }
   void cancel(OrderId id) {
     ++seq;
-    run(CancelOrder{seq, kT0, 0, id});
+    run(CancelOrder{seq, kT0, owner(id), id});
   }
 };
 

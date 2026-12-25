@@ -53,15 +53,20 @@ struct Venue {
     check(c.sequence, out);
     return out;
   }
+  // The account of a resting order, else 1: a cancel and an amend come from the owner.
+  AccountId owner(OrderId id) const {
+    const Order* o = book.find(id);
+    return o ? o->account : 1;
+  }
   std::vector<Event> cancel(OrderId id) {
-    const CancelOrder c{++seq, stamp(), 1, id};
+    const CancelOrder c{++seq, stamp(), owner(id), id};
     std::vector<Event> out;
     cancel_order(book, c, last_id, out);
     check(c.sequence, out);
     return out;
   }
   std::vector<Event> amend(OrderId id, PriceTicks p, Quantity q) {
-    const AmendOrder c{++seq, stamp(), 1, id, p, q};
+    const AmendOrder c{++seq, stamp(), owner(id), id, p, q};
     std::vector<Event> out;
     amend_order(book, c, last_id, out);
     check(c.sequence, out);

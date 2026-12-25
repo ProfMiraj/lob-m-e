@@ -970,9 +970,11 @@ void replays_match_the_live_core() {
   for (int t = 0; t < 4; ++t)
     clients.emplace_back([&, t] {
       for (ClientOrderId c = 1; !done; ++c) {
-        CHECK(v.send("POST", "/orders", order_body(t + 1, c, t % 2 ? "sell" : "buy")).status == 200);
-        if (c % 7 == 0)  // refused or not: some of them take an order off the book
-          (void)v.send("DELETE", "/orders/" + std::to_string(4 * c), {},
+        const api::Response r =
+            v.send("POST", "/orders", order_body(t + 1, c, t % 2 ? "sell" : "buy"));
+        CHECK(r.status == 200);
+        if (c % 7 == 0)  // refused if the order is filled already
+          (void)v.send("DELETE", "/orders/" + std::to_string(test::field(r.body, "order_id")), {},
                        "symbol=DEMO&account=" + std::to_string(t + 1));
       }
     });
