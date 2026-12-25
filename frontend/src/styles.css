@@ -72,6 +72,7 @@ button.act:is(:disabled, [aria-disabled='true']), .panel button.act:is(:disabled
 
 .grid > form { display: contents; }
 .bar p { margin: 0; }
+.bar > :empty { margin-left: -8px; } /* a status line without text takes no gap */
 .panel input, .panel select {
   font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--dim); padding: 1px 4px; max-width: 100%;
 }
