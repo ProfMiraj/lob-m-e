@@ -291,7 +291,7 @@ curl -sk https://localhost/api/health
 
 On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy. Then the answer of the core, with `"status":"ok"`.
 
-Open `https://localhost/`. The browser warns, because the certificate is from a local authority of Caddy: accept it. On the screen: the same pages, with `FEED LIVE` and an empty book. This core has a log of its own. Send an order on `/trade`, as in step 9. Then stop the containers:
+Open `https://localhost/`. The browser warns, because the certificate is from a local authority of Caddy: accept it. On the screen: the same pages, with `FEED LIVE`. This core has a log of its own on a volume: the book is empty at the first start, and later it has the orders of your last start. Send an order on `/trade`, as in step 9. Then stop the containers:
 
 ```bash
 docker compose -f deploy/docker-compose.yml down
