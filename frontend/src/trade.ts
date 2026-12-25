@@ -10,7 +10,7 @@ type Report = { kind: string; order_id: number; price?: string; quantity: number
 export type Command = { text: string; method: 'POST' | 'PATCH' | 'DELETE'; path: string; json?: unknown; clientId?: string };
 // retry: nothing reached the core, so the same command can go again. unknown: the core may run it, now or later.
 type Outcome = 'done' | 'rejected' | 'retry' | 'unknown';
-export type Result = { n: number; command: Command; account?: number; outcome: Outcome; answer: Answer; reports: Report[] };
+export type Result = { n: number; command: Command; symbol: string; account?: number; outcome: Outcome; answer: Answer; reports: Report[] };
 export const DUPLICATE = 'duplicate_client_order_id';
 
 type View = {
@@ -26,7 +26,7 @@ type View = {
 
 const READ_MS = 2000;
 const READ_TIMEOUT_MS = 3000;
-const KEPT = 100; // results
+const KEPT = 100; // results, and each older one that is not known
 
 function outcome({ status, body }: Answer, reports: Report[]): Outcome {
   if (status === 200 && reports.length > 0) return 'done';
@@ -73,9 +73,9 @@ class Desk {
     this.set({ pending: command, current: false, cause: problem() });
     const answer = await request(command.method, command.path, { json: command.json });
     const reports = Array.isArray(answer.body?.reports) ? (answer.body.reports as Report[]) : [];
-    const { account, results } = this.view; // no other account while a command is open
-    const result = { n: (results[0]?.n ?? 0) + 1, command, account, outcome: outcome(answer, reports), answer, reports };
-    this.set({ pending: undefined, results: [result, ...results].slice(0, KEPT) });
+    const { symbol, account, results } = this.view; // "Use account" is closed while a command is open
+    const result = { n: (results[0]?.n ?? 0) + 1, command, symbol, account, outcome: outcome(answer, reports), answer, reports };
+    this.set({ pending: undefined, results: [result, ...results].filter((r, i) => i < KEPT || r.outcome === 'unknown') });
     if (command.clientId !== undefined) {
       // After any other outcome the id that was sent is the next one, also if the form got another id meanwhile:
       // a second send is then refused as a duplicate, never a second order.

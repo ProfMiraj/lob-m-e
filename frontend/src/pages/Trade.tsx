@@ -7,27 +7,29 @@ import { DUPLICATE, desk, type Order, type Result } from '../trade';
 const LABEL = { done: '', rejected: 'REJECTED', retry: 'NOT TAKEN', unknown: 'RESULT NOT KNOWN' };
 const kinds = (r: Result) => r.reports.map((p) => (p.reason ? `${p.kind} (${p.reason})` : p.kind)).join(', ');
 
-// What the user needs to know after the backend's own words. sameId: the form still has the account and the client id
-// of this order.
-function advice({ outcome, answer, command }: Result, sameId: boolean): string {
-  if (outcome === 'retry') return ' · Nothing reached the core. The same command is safe to send again.';
+// What the user needs to know after the backend's own words. here: the page still has the account and the symbol of
+// this command. If not, it offers no "Send again", because that would act for an account that is not on the screen.
+function advice({ outcome, answer, command, symbol, account }: Result, here: boolean, clientId: string): string {
+  if (outcome === 'retry') {
+    return ' · Nothing reached the core. ' + (here ? 'The same command is safe to send again.' : `It was for account ${account}, symbol ${symbol}.`);
+  }
   if (answer.body?.error === DUPLICATE) return ' · The core already has an order with this client id. This command made no second order.';
   if (outcome !== 'unknown') return '';
   const state = answer.status === 504 && answer.body?.error === 'report_timeout'
     ? 'The command is in the queue of the core, but its report did not arrive in time.' : 'The command may have reached the core.';
-  const id = sameId ? ' The client id stays, so the core refuses a second copy of this order.'
+  const id = here && command.clientId === clientId ? ' The client id stays, so the core refuses a second copy of this order.'
     : ' The form has another client id or account now, so Send order makes a new order.';
   return ` · ${state} Read the working orders before you do anything else.${command.clientId === undefined ? '' : id}`;
 }
 
-function LastCommand({ result, pending, sameId }: { result?: Result; pending?: string; sameId: boolean }) {
+function LastCommand({ result, pending, here, clientId }: { result?: Result; pending?: string; here: boolean; clientId: string }) {
   let text = 'NO COMMAND SENT';
   if (pending) text = `SENDING · ${pending}`;
   else if (result) {
     const { command, outcome, reports, answer } = result;
     text = `${command.text} · ` + (outcome === 'done'
       ? `${kinds(result)} · ORDER ${reports[0].order_id} · SEQUENCE ${answer.body?.sequence}`
-      : `${LABEL[outcome]} · ${problem(answer)}${advice(result, sameId)}`);
+      : `${LABEL[outcome]} · ${problem(answer)}${advice(result, here, clientId)}`);
   }
   const warn = !pending && result && result.outcome !== 'done';
   return <p role="status" aria-label="Last command" className={warn ? 'warn' : pending || !result ? 'stale' : undefined}>{text}</p>;
@@ -46,7 +48,8 @@ export default function Trade() {
   const [amending, setAmending] = useState<number>();
   const busy = pending !== undefined;
   const newest = results[0] as Result | undefined;
-  const retry = newest?.outcome === 'retry' ? newest.command : undefined;
+  const here = newest?.account === account && newest?.symbol === symbol;
+  const retry = newest?.outcome === 'retry' && here ? newest.command : undefined;
 
   const use = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -126,8 +129,7 @@ export default function Trade() {
     <section>
       <h1>Trade</h1>
       <div className="bar">
-        <LastCommand result={newest} pending={pending?.text}
-          sameId={newest?.account === account && newest?.command.clientId === clientId} />
+        <LastCommand result={newest} pending={pending?.text} here={here} clientId={clientId} />
         {retry && !pending && <Act onClick={() => desk.send(retry)}>Send again</Act>}
       </div>
       {orders && (

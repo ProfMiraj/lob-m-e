@@ -323,7 +323,40 @@ describe('/trade: a command that the core did not take can be sent again', () =>
   });
 });
 
+describe('/trade: Send again and the account', () => {
+  const change = async (label: string, value: string) => {
+    type(label, value);
+    await press('Use account');
+  };
+
+  it.each([['account', 'Account', '8', '7'], ['symbol', 'Symbol', 'OTHER', 'DEMO']])('is only offered for the %s of the command', async (_, label, other, own) => {
+    await useAccount();
+    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
+    backend.routes[NEW] = OVERLOAD;
+    await sendOrder();
+    expect(last().textContent).toContain('The same command is safe to send again.');
+    await change(label, other);
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    expect(last().textContent).toContain('Nothing reached the core. It was for account 7, symbol DEMO.');
+    expect(rows(REJECTS)[0][1]).toBe('NOT TAKEN');
+    await change(label, own);
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeTruthy();
+  });
+});
+
 describe('/trade: a result that is not known', () => {
+  it('stays in the list, however many commands follow', async () => {
+    await useAccount();
+    backend.routes[NEW] = TIMEOUT;
+    await sendOrder();
+    await press('New id');
+    backend.routes[NEW] = TICK;
+    for (let i = 0; i < 101; i++) await press('Send order');
+    const results = rows(REJECTS).map((r) => r[1]);
+    expect(results).toHaveLength(101); // the newest 100, and the unknown one
+    expect(results.at(-1)).toBe('RESULT NOT KNOWN');
+  });
+
   it.each([
     ['504 report_timeout', TIMEOUT, 'report_timeout'],
     ['500 internal_error', [500, { error: 'internal_error', message: 'internal error' }] as [number, unknown], 'internal_error'],
