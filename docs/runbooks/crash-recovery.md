@@ -67,22 +67,23 @@ What the drill does not prove: `SIGKILL` stops the process, not the machine, so 
 
 ## Drill record
 
-One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The run is older than step 6, so its output has no line for it. `lob_core` had no `ts` and `level` in its lines then (added in T28). The output of the script, unchanged:
+One run on an Apple M2 with macOS, Release build, while the machine did other work. The output of the script, unchanged:
 
 ```text
-crash recovery drill, 2026-12-24T22:37:30Z, Darwin arm64
-cycle 1: {"event":"recovered","records":34612,"last_sequence":24256,"snapshot_record":30071,"cut_bytes":0,"recovery_us":35373,"state_hash":"da2f43302eb25560"}
-42224 acknowledgements, sequences 1 to 24192, all in the recovered log, which ends at sequence 24256
+crash recovery drill, 2026-12-25T11:29:00Z, Darwin arm64
+cycle 1: {"ts":"2026-12-25T11:29:00.160Z","level":"info","event":"recovered","records":32075,"last_sequence":22464,"snapshot_record":30071,"cut_bytes":0,"recovery_us":35687,"state_hash":"6ee22e1d139809d1"}
+39134 acknowledgements, sequences 1 to 22400, all in the recovered log, which ends at sequence 22464
 cycle 1: a full replay from record 1 gives the same state hash
-cycle 2: {"event":"recovered","records":74680,"last_sequence":52160,"snapshot_record":70024,"cut_bytes":0,"recovery_us":124311,"state_hash":"364d5a5cd2cd9dd6"}
-49041 acknowledgements, sequences 24257 to 52098, all in the recovered log, which ends at sequence 52160
+cycle 2: {"ts":"2026-12-25T11:29:00.864Z","level":"info","event":"recovered","records":80407,"last_sequence":56128,"snapshot_record":80027,"cut_bytes":0,"recovery_us":90240,"state_hash":"3536392c2769102d"}
+59204 acknowledgements, sequences 22465 to 56072, all in the recovered log, which ends at sequence 56128
 cycle 2: a full replay from record 1 gives the same state hash
-cycle 3: {"event":"recovered","records":156585,"last_sequence":109120,"snapshot_record":150058,"cut_bytes":0,"recovery_us":217112,"state_hash":"da14bce96b9dfbc2"}
-100567 acknowledgements, sequences 52161 to 109076, all in the recovered log, which ends at sequence 109120
+cycle 3: {"ts":"2026-12-25T11:29:01.646Z","level":"info","event":"recovered","records":166447,"last_sequence":116032,"snapshot_record":160050,"cut_bytes":0,"recovery_us":193424,"state_hash":"d3fe8c804f9769cf"}
+105601 acknowledgements, sequences 56129 to 115987, all in the recovered log, which ends at sequence 116032
 cycle 3: a full replay from record 1 gives the same state hash
-commit 882f85d8fe1a2f382281061f9d31a67b23a3824f
+a second lob_core on the log of a running one: exited with 3, in each cycle
+commit 9b560e531b4c3fc2023e055f1cc077a8d8310902
 damaged log: lob_core refused to start and exited with 1
 DRILL PASSED
 ```
 
-Recovery took 35 ms, 124 ms and 217 ms for logs of 34,612, 74,680 and 156,585 records. These are three single measurements on a busy machine, not a benchmark. No kill in this run left a torn write (`cut_bytes` is 0). `test_recovery` covers torn writes.
+Recovery took 36 ms, 90 ms and 193 ms for logs of 32,075, 80,407 and 166,447 records. These are three single measurements on a busy machine, not a benchmark. No kill in this run left a torn write (`cut_bytes` is 0). `test_recovery` covers torn writes.
