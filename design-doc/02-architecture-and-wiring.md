@@ -177,6 +177,14 @@ WebSocket:
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
 Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
 
+### 7.1 Server decision (T17, decided 2026-12-25)
+
+`lob_core` serves HTTP and WebSocket with its own small server on POSIX sockets, without a library. The server is only a transport: it hands each request to `api::Api::handle` and knows no route, so another server can replace it later.
+
+- **Why:** the core has no third-party dependency today. A build downloads nothing, and no library needs security updates. Caddy stands in front: it ends TLS and speaks HTTP/1.1 to the core. So the core needs only a subset: bodies with a `Content-Length` of at most 4096 bytes, keep-alive, and WebSocket text frames.
+- **The cost:** we own the parsers of bytes that we do not trust. So every limit is fixed (header bytes, header count, body, frame size, time, connections), the server refuses a request outside the subset and never guesses, and tests with malformed input run on the parsers under the sanitizers.
+- **Rejected:** Boost.Beast, the proven choice, because it adds a large set of headers to every build and image. uWebSockets, because it adds its own event loop and a C library to track.
+
 ## 8. LLM ops wiring
 
 ```text
