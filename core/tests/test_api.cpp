@@ -6,6 +6,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -180,8 +181,9 @@ void contract_examples_hold() {
   }
   CHECK(!last);
   for (const std::string_view route :
-       {"POST /orders", "PATCH /orders/", "DELETE /orders/", "GET /book/", "GET /trades",
-        "GET /position", "GET /metrics", "GET /health", "POST /replay", "GET /benchmarks"}) {
+       {"POST /orders", "GET /orders", "PATCH /orders/", "DELETE /orders/", "GET /book/",
+        "GET /trades", "GET /position", "GET /metrics", "GET /health", "POST /replay",
+        "GET /benchmarks"}) {
     bool seen = false;
     for (const std::string& r : requests) seen = seen || r.starts_with(route);
     expect(seen, "an example for every route", std::string(route), "none");
@@ -414,6 +416,44 @@ void open_order_limit() {
   CHECK(is_error(order(v, 1, 7, "buy", "limit", "gtc"), 503, "too_many_open_orders"));
   CHECK(order(v, 2, 4, "sell", "limit", "ioc").status == 200 && resting(v) == 1);
   CHECK(order(v, 1, 7, "buy", "limit", "gtc").status == 200);
+}
+
+// GET /orders shows each command that was answered before it: the page reads it after each one. It
+// holds the account's own open orders only, in the order of their ids. restart_after_any_command
+// compares them with the core's book.
+void open_orders_of_an_account() {
+  Venue v("orders");
+  const auto shown = [&](AccountId a) {
+    const api::Response r = v.send("GET", "/orders", {}, "account=" + std::to_string(a));
+    CHECK(r.status == 200);
+    return r.body;
+  };
+  std::string open;  // what account 1 must see
+  for (int i = 1; i <= 30; ++i) {
+    const std::string id = std::to_string(2 * i - 1);
+    CHECK(v.send("POST", "/orders", order_body(1, i)).status == 200);
+    open += (i > 1 ? "," : "") + (R"({"order_id":)" + id) + R"(,"client_id":)" + std::to_string(i) +
+            R"(,"side":"buy","price":"100.00","quantity":1,"remaining":1})";
+    CHECK(shown(1) == R"({"account":1,"orders":[)" + open + R"(],"more":false})");
+    // Gone again at once: another account's order that is cancelled.
+    CHECK(v.send("POST", "/orders", order_body(2, i)).status == 200);
+    CHECK(shown(2).find(R"("order_id":)" + std::to_string(2 * i)) != std::string::npos);
+    CHECK(v.send("DELETE", "/orders/" + std::to_string(2 * i), {}, "symbol=DEMO&account=2")
+              .status == 200);
+    CHECK(shown(2) == R"({"account":2,"orders":[],"more":false})");
+  }
+  CHECK(is_error(v.send("GET", "/orders"), 400, "missing_field"));
+  CHECK(is_error(v.send("GET", "/orders", {}, "account=10000"), 400, "invalid_value"));
+  CHECK(is_error(v.send("GET", "/orders", {}, "account=1&symbol=DEMO"), 400, "unknown_field"));
+
+  // A long list ends with the newest order.
+  api::ReadModel m;
+  for (Sequence s = 1; s <= 12; ++s) rest(m, s);  // of account 1
+  const auto newest = m.open_orders(1, 10);
+  CHECK(newest.more && newest.orders.size() == 10);
+  CHECK(newest.orders.front().id == 3 && newest.orders.back().id == 12);
+  CHECK(!m.open_orders(1, 12).more && m.open_orders(1, 12).orders.size() == 12);
+  CHECK(m.open_orders(0, 10).orders.empty() && m.open_orders(2, 10).orders.empty());
 }
 
 // Accounts are 0 to 9999: each one that trades costs memory in the core and in each snapshot.
@@ -690,6 +730,22 @@ void restart_after_any_command() {
       CHECK(m->market_data_sequence() >= live.market_data_sequence());
       for (AccountId a = 1; a <= 3; ++a) CHECK(m->position(a) == live.position(a));
     }
+    // The open orders of each account are those of the core's own book.
+    std::map<AccountId, std::map<OrderId, Order>> book;
+    for (const Side side : {Side::Buy, Side::Sell})
+      for (const Order& o : core.s.book.orders(side)) book[o.account].emplace(o.id, o);
+    for (AccountId a = 1; a <= 3; ++a)
+      for (const api::ReadModel* m : std::initializer_list<const api::ReadModel*>{
+               &live, &now, resumed ? &*resumed : &now}) {
+        const auto open = m->open_orders(a, 1000);
+        CHECK(!open.more && open.orders.size() == book[a].size());
+        auto want = book[a].begin();
+        for (Order o : open.orders) {
+          o.state = want->second.state;  // the read model does not keep it
+          CHECK(o == want->second);
+          ++want;
+        }
+      }
   }
   CHECK(core.kinds.size() == std::variant_size_v<Event>);
   CHECK(core.trades.size() > md::kTapeLength);  // so the tape was full and dropped old trades
@@ -719,6 +775,7 @@ int main() {
   overload_and_timeout();
   order_rate_limit();
   open_order_limit();
+  open_orders_of_an_account();
   account_range();
   concurrent_clients();
   matching_does_not_wait();

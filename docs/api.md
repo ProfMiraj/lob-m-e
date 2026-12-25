@@ -125,7 +125,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 
 - 200: the core did it. The reports show what happened.
 - 4xx or 503 with an `error`: refused. The command changed nothing, and it will not do so later.
-- 500, 504 or no answer: the result is not known. Read `GET /book` or `GET /position`, or send a new
+- 500, 504 or no answer: the result is not known. Read `GET /orders` or `GET /position`, or send a new
   order again with the same `client_id`: it never executes twice.
 
 | Status | `error` | When |
@@ -409,7 +409,7 @@ POST /orders
    "remaining": 0, "reason": "price_collar"}]}
 ```
 
-## Book, trades and position
+## Book, trades, position and open orders
 
 These routes read a copy of the market state that takes up each batch after it is in the log. They
 never touch the engine's book, and the matching thread never waits for them. A read shows the effect
@@ -488,6 +488,24 @@ GET /position?account=2
 ```response
 200 OK
 {"account": 2, "position": -3}
+```
+
+### GET /orders?account=
+
+The open orders of an account, in the order of their ids. Query parameter `account`, required. Read
+directly after the answer to an order command, it shows what that command did. `quantity` is the
+order's total, filled lots included, and `remaining` is what is still open. The answer has at most
+1000 orders. If the account has more, it has the newest 1000, and `more` is `true`.
+
+```request
+GET /orders?account=7
+```
+
+```response
+200 OK
+{"account": 7, "orders": [
+  {"order_id": 4, "client_id": 3, "side": "buy", "price": "100.00", "quantity": 3,
+   "remaining": 3}], "more": false}
 ```
 
 ## Amend and cancel
@@ -588,7 +606,8 @@ routes then show the state after the last command in the log. `restart_keeps_the
 
 - **Orders.** An order that rested before the restart keeps its `order_id` and its place in the
   queue. It fills, and a client can amend or cancel it, like any other order.
-- **`GET /book` and `GET /position`** give the same levels and positions as without the restart.
+- **`GET /book`, `GET /position` and `GET /orders`** give the same levels, positions and open orders as
+  without the restart.
 - **`GET /trades`** gives the last trades in the event log (at most 100), so also trades from before
   the restart. The snapshot file holds no trades. Recovery reads the whole log in any case, so the
   trades cost no extra read, and it keeps only these 100.
@@ -628,12 +647,12 @@ GET /benchmarks
 ## Routing errors
 
 ```request
-GET /orders
+GET /orders/4
 ```
 
 ```response
 405 Method Not Allowed
-Allow: POST
+Allow: PATCH, DELETE
 {"error": "method_not_allowed", "message": "the route does not take this method; see the Allow header"}
 ```
 

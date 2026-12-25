@@ -23,6 +23,7 @@
 namespace lob::api {
 inline constexpr std::size_t kMaxBody = 4096;    // bytes; a larger body is 413, never parsed
 inline constexpr std::size_t kDiffBuffer = 256;  // diffs kept for WebSocket catch-up
+inline constexpr std::size_t kMaxList = 1000;    // orders in one answer: the newest
 inline constexpr std::chrono::milliseconds kReportTimeout{2000};
 // Orders need no login, so these two bound what one client can make the core keep. Each order
 // command adds records to the log and, for a new order, a client id to the gateway; an account that
@@ -80,6 +81,12 @@ class ReadModel {
   md::Snapshot snapshot() const {
     return read_book([](const md::Snapshot& s) { return s; });
   }
+  // The open orders of an account by id, the newest `most` of them; `more`: it has older ones too.
+  struct OpenOrders {
+    std::vector<Order> orders;
+    bool more;
+  };
+  OpenOrders open_orders(AccountId a, std::size_t most) const;
   Quantity position(AccountId a) const;  // signed lots from trades: + long, - short
   Sequence committed() const;            // the last command whose batch is reported
   Sequence market_data_sequence() const;
@@ -91,6 +98,8 @@ class ReadModel {
   std::vector<md::Diff> after(Sequence s) const;  // the diffs after s, which diffs_ must hold
   void catch_up() const;                          // with view_mu_: view_ takes the diffs it lacks
   void trim() const;                              // with mu_: drops the diffs nobody needs
+  void opened(const Order& o);                    // with mu_: accounts_ and orders_ have it
+  void closed(OrderId id);                        // with mu_: they no longer do
 
   md::Publisher publisher_;  // on_batch's thread only
 
@@ -101,6 +110,7 @@ class ReadModel {
   Sequence sequence_{0};              // of the last diff
   mutable Sequence view_sequence_{0};  // view_ has the diffs up to here, or its reader adds them
   std::unordered_map<OrderId, AccountId> accounts_;  // open orders: a Trade names only ids
+  std::map<std::pair<AccountId, OrderId>, Order> orders_;  // the same orders; `state` is not kept
   std::map<AccountId, Quantity> positions_;
   std::map<Sequence, std::vector<engine::ExecutionReport>> waiting_;
   Sequence committed_{0};
@@ -129,6 +139,7 @@ class Api {
 
  private:
   Response new_order(const Request& r, std::string_view);
+  Response orders(const Request& r, std::string_view);
   Response amend(const Request& r, std::string_view id);
   Response cancel(const Request& r, std::string_view id);
   Response book(const Request& r, std::string_view symbol);

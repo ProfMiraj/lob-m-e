@@ -1,5 +1,6 @@
 // API edge, part 1 (T17). Routes, statuses and bodies: docs/api.md, whose examples test_api runs.
 #include "api/api.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <iterator>
@@ -139,7 +140,7 @@ ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_tr
   std::vector<Order> resting = s.book.orders(Side::Buy);
   const std::vector<Order> asks = s.book.orders(Side::Sell);
   resting.insert(resting.end(), asks.begin(), asks.end());
-  for (const Order& o : resting) accounts_.emplace(o.id, o.account);
+  for (const Order& o : resting) opened(o);
   for (const auto& [account, risk] : s.risk.accounts) positions_.emplace(account, risk.position);
   // The log does not hold market data sequences. A diff covers at least one command, so none sent
   // before the restart is past the log's last command: from there, a client never sees the
@@ -159,18 +160,27 @@ void ReadModel::on_batch(const std::vector<Event>& events,
     for (const engine::ExecutionReport& r : reports)
       if (const auto it = waiting_.find(r.sequence); it != waiting_.end()) it->second.push_back(r);
     for (const Event& e : events) {
+      const auto open = [this](OrderId id) -> Order& { return orders_.at({accounts_.at(id), id}); };
       if (const auto* a = std::get_if<OrderAccepted>(&e)) {
-        accounts_.emplace(a->order.id, a->order.account);
+        opened(a->order);
       } else if (const auto* t = std::get_if<Trade>(&e)) {
         const Quantity bought = t->aggressor_side == Side::Buy ? t->quantity : -t->quantity;
-        positions_[accounts_.at(t->aggressor_id)] += bought;
-        positions_[accounts_.at(t->resting_id)] -= bought;
-        if (t->aggressor_remaining == 0) accounts_.erase(t->aggressor_id);
-        if (t->resting_remaining == 0) accounts_.erase(t->resting_id);
+        const auto fill = [&](OrderId id, Quantity lots, Quantity remaining) {
+          positions_[accounts_.at(id)] += lots;
+          open(id).remaining = remaining;
+          if (remaining == 0) closed(id);
+        };
+        fill(t->aggressor_id, bought, t->aggressor_remaining);
+        fill(t->resting_id, -bought, t->resting_remaining);
+      } else if (const auto* m = std::get_if<OrderAmended>(&e)) {
+        Order& o = open(m->order_id);
+        o.price = m->price;
+        o.quantity = m->quantity;
+        o.remaining = m->remaining;
       } else if (const auto* c = std::get_if<OrderCancelled>(&e)) {
-        accounts_.erase(c->order_id);
+        closed(c->order_id);
       } else if (const auto* x = std::get_if<OrderExpired>(&e)) {
-        accounts_.erase(x->order_id);
+        closed(x->order_id);
       }
     }
     if (diff) {
@@ -186,6 +196,17 @@ void ReadModel::on_batch(const std::vector<Event>& events,
   // No reader of the book for kDiffBuffer diffs. A reader that has the lock now does it itself.
   if (view_is_behind)
     if (const std::unique_lock lock(view_mu_, std::try_to_lock); lock) catch_up();
+}
+
+void ReadModel::opened(const Order& o) {
+  accounts_.emplace(o.id, o.account);
+  orders_.emplace(std::pair(o.account, o.id), o);
+}
+
+void ReadModel::closed(OrderId id) {
+  const auto it = accounts_.find(id);
+  orders_.erase({it->second, id});
+  accounts_.erase(it);
 }
 
 std::vector<md::Diff> ReadModel::after(Sequence s) const {
@@ -232,6 +253,21 @@ std::optional<std::vector<engine::ExecutionReport>> ReadModel::wait(
   return std::move(node.mapped());
 }
 
+ReadModel::OpenOrders ReadModel::open_orders(AccountId a, std::size_t most) const {
+  OpenOrders out{{}, false};
+  {
+    const std::lock_guard lock(mu_);
+    // From the newest back: ids grow, and the next account's orders come after them.
+    for (auto it = orders_.lower_bound({a + 1, 0}); it != orders_.begin();) {
+      if ((--it)->first.first != a) break;
+      if ((out.more = out.orders.size() == most)) break;
+      out.orders.push_back(it->second);
+    }
+  }
+  std::reverse(out.orders.begin(), out.orders.end());
+  return out;
+}
+
 Quantity ReadModel::position(AccountId a) const {
   const std::lock_guard lock(mu_);
   const auto it = positions_.find(a);
@@ -274,11 +310,12 @@ Response Api::handle(const Request& r) {
     Response (Api::*run)(const Request&, std::string_view);
   };
   static constexpr Route kRoutes[] = {
-      {"POST", "/orders", &Api::new_order},   {"PATCH", "/orders/{}", &Api::amend},
-      {"DELETE", "/orders/{}", &Api::cancel}, {"GET", "/book/{}", &Api::book},
-      {"GET", "/trades", &Api::trades},       {"GET", "/position", &Api::position},
-      {"GET", "/metrics", &Api::metrics},     {"GET", "/health", &Api::health},
-      {"POST", "/replay", &Api::replay},      {"GET", "/benchmarks", &Api::benchmarks},
+      {"POST", "/orders", &Api::new_order},   {"GET", "/orders", &Api::orders},
+      {"PATCH", "/orders/{}", &Api::amend},   {"DELETE", "/orders/{}", &Api::cancel},
+      {"GET", "/book/{}", &Api::book},        {"GET", "/trades", &Api::trades},
+      {"GET", "/position", &Api::position},   {"GET", "/metrics", &Api::metrics},
+      {"GET", "/health", &Api::health},       {"POST", "/replay", &Api::replay},
+      {"GET", "/benchmarks", &Api::benchmarks},
   };
   try {
     if (r.body.size() > kMaxBody) throw Error(413, "body_too_large", "the body is over 4096 bytes");
@@ -394,6 +431,26 @@ Response Api::new_order(const Request& r, std::string_view) {
     throw Error(503, "too_many_open_orders",
                 "the book holds its limit of open orders; nothing was sent: cancel one or try later");
   return command(c);
+}
+
+Response Api::orders(const Request& r, std::string_view) {
+  const AccountId a = account(query_id(parse_query(r.query, {"account"}), "account"));
+  const ReadModel::OpenOrders open = model_.open_orders(a, kMaxList);
+  std::vector<std::string> out;
+  for (const Order& o : open.orders)
+    out.push_back(Object()
+                      .num("order_id", o.id)
+                      .num("client_id", o.client_id)
+                      .str("side", side_name(o.side))
+                      .raw("price", price(instrument_, o.price))
+                      .num("quantity", o.quantity)
+                      .num("remaining", o.remaining)
+                      .done());
+  return reply(200, Object()
+                        .num("account", a)
+                        .raw("orders", array(out))
+                        .raw("more", open.more ? "true" : "false")
+                        .done());
 }
 
 Response Api::amend(const Request& r, std::string_view id) {

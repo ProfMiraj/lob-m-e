@@ -167,7 +167,7 @@ Code `core/src/log/recovery.{hpp,cpp}` (namespace `lob::recovery`, in library `l
 ## 7. API and frontend wiring
 
 HTTP API (edge, not hot path):
-- `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry.
+- `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry, `GET /orders?account=`.
 - `GET /book/{symbol}?depth=`, `GET /trades`, `GET /position`, `GET /metrics`, `GET /health`.
 - `POST /replay`, `GET /benchmarks`, ops endpoints under `/ops/*` with approval actions audited.
 
