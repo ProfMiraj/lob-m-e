@@ -39,6 +39,12 @@ def test_the_conclusion_the_rule_and_the_limits_are_the_words_of_the_report():
         assert f"\n## {section}\n## " in report
 
 
+def test_the_reader_learns_the_state_of_the_machine_and_which_engine_was_measured():
+    text = json.loads(COMMITTED.read_text())["report"]["text"]
+    assert "\n## Machine state\n" in text and "This Mac was not idle." in text
+    assert "- **Engine**: the end-to-end path ran the engine of that commit, from before crash recovery" in text
+
+
 def test_no_folder_of_the_benchmark_machine_is_published():
     text = COMMITTED.read_text()
     assert "log_dir" not in text and "/private/" not in text

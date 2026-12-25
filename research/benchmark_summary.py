@@ -2,10 +2,11 @@
 
     python3 research/benchmark_summary.py
 
-It copies the committed Book A and Book B results (T21) and five parts of their report: the
-conclusion, the verdicts, the decision rule, the note on percentiles and the limits. It computes
-nothing, so it holds no average and no ratio of its own. It leaves out `per_rep`, for size (the
-report uses it), and `log_dir`, a folder on the machine that ran the benchmark.
+It copies the committed Book A and Book B results (T21) and seven parts of their report: the
+conclusion and the sections in SECTIONS. "Method" names the engine that was measured, and "Machine
+state" says that the machine was not idle. The script computes nothing, so the file holds no average
+and no ratio of its own. It leaves out `per_rep`, for size (the report uses it), and `log_dir`, a
+folder on the machine that ran the benchmark.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parents[1] / "docs" / "benchmarks"
 REPORT = "2026-12-24-book-a-vs-book-b.md"
 RESULTS = "2026-12-24-ab-*.json"
-SECTIONS = ("Verdicts", "Decision rule", "Percentiles, not judged", "Limits")  # besides the text before the first section
+SECTIONS = ("Verdicts", "Decision rule", "Method", "Percentiles, not judged", "Machine state", "Limits")
 
 
 def run(path: Path) -> dict:

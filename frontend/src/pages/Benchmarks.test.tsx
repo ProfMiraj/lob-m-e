@@ -94,7 +94,9 @@ describe('/benchmarks: the runs as the files hold them', () => {
     expect(verdicts).toEqual([
       ...Array(3).fill(['core', 'B faster']), ...Array(3).fill(['end to end', 'no difference shown']),
     ]);
-    for (const name of ['Decision rule', 'Percentiles, not judged', 'Limits']) expect(within(report).getByRole('heading', { name })).toBeTruthy();
+    expect(report.textContent).toContain('This Mac was not idle.');
+    expect(report.textContent).toContain('This report did not measure the engine after that change.');
+    for (const name of ['Decision rule', 'Method', 'Percentiles, not judged', 'Machine state', 'Limits']) expect(within(report).getByRole('heading', { name })).toBeTruthy();
     expect(screen.getAllByRole('region')[0]).toBe(report);
   });
 });
