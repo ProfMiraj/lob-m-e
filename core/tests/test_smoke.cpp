@@ -6,6 +6,6 @@ int main() {
   CHECK(inst.tick.units == 1 && inst.tick.scale == 2);
   CHECK(inst.lot_size == 1);
   CHECK(inst.stp == lob::StpMode::CancelNewest);
-  CHECK(lob::kVersion == "0.1.0-scaffold");
+  CHECK(lob::kVersion == "0.1.0");
   return 0;
 }

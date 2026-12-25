@@ -38,10 +38,16 @@ using CommandRing = SpscRing<Command, 4096>;
 // Wall clock, ns since the Unix epoch: the clock of every command's ingress stamp.
 TimestampNs now_ns();
 
+// Where the gateway goes on after a restart (T12, recovery::Recovered); the defaults: a new log's.
+struct Start {
+  Sequence next_sequence{1};
+  std::set<std::pair<AccountId, ClientOrderId>> client_ids{};  // the ones already used
+};
+
 class Gateway {
  public:
   // Throws std::invalid_argument for an invalid instrument tick (check_tick).
-  Gateway(Instrument instrument, CommandRing& ring);
+  Gateway(Instrument instrument, CommandRing& ring, Start start = {});
   // nullopt: the command is in the ring with the next sequence. A reason: nothing
   // reached core and no sequence was used (the reject is a response, not an event).
   [[nodiscard]] std::optional<RejectReason> submit(const NewOrderRequest& request);
@@ -54,8 +60,8 @@ class Gateway {
   std::optional<RejectReason> push(const Command& command);
   Instrument instrument_;
   CommandRing& ring_;
-  Sequence next_sequence_{1};
-  // shortcut: std::set allocates per order and keeps every ID for the session;
+  Sequence next_sequence_;
+  // shortcut: std::set allocates per order and keeps every ID in the log;
   // swap for a preallocated hash set if T18 shows it on the latency path.
   std::set<std::pair<AccountId, ClientOrderId>> seen_;
 };

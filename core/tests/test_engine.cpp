@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <vector>
 #include "check.hpp"
 #include "engine/engine.hpp"
+#include "log/replay.hpp"
 using namespace lob;
 using engine::Engine;
 using engine::ExecutionReport;
@@ -177,11 +179,36 @@ void simulator_stream() {
   CHECK(s.status == eventlog::Status::Clean);
   CHECK(s.last_sequence == kCommands);
 }
+
+// A live hash (T17) is of the state between two batches, with the record that it stands at. A thread
+// that hangs gives none in time, and the next question gets its answer. Not tested: that a late
+// answer is not taken for the next one. For that, a test would have to hold the thread inside
+// answer_hash().
+void live_hash_between_batches() {
+  const fs::path file = tmp.path / "hash" / "VOD.log";
+  auto ring = std::make_unique<gateway::CommandRing>();
+  gateway::Gateway gw(vod(), *ring);
+  std::promise<void> in_sink, go;
+  Engine eng(vod(), *ring, file, [&](const ExecutionReport& r) {
+    if (r.sequence != 1) return;
+    in_sink.set_value();
+    go.get_future().wait();
+  });
+  CHECK(eng.live_hash()->record == 0);
+  send(gw, order(1, 1, Side::Buy, "100.00", 5));
+  in_sink.get_future().wait();
+  CHECK(!eng.live_hash());
+  go.set_value();
+  const auto now = eng.live_hash();
+  CHECK(now && now->record == 1 && now->sequence == 1);
+  CHECK(now->hash == replay::hash(replay::run(file)));  // no trade yet, so the same hash
+}
 }  // namespace
 
 int main() {
   order_trade_report_end_to_end();
   stop_drains_the_ring();
   simulator_stream();
+  live_hash_between_batches();
   return 0;
 }

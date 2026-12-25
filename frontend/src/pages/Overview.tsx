@@ -1,49 +1,22 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import Panel from '../Panel';
+import { usePoll } from '../api';
 import { FEED_TEXT, feed } from '../feed';
+import LatencyPanel from '../latency';
 import { FeedLine, TradesPanel } from '../market';
-
-const POLL_MS = 10000;
-const TIMEOUT_MS = 3000;
 
 type Health = { status: string; version: string };
 
-// GET /health while the page is open. undefined: no answer yet. null: the last request got no usable answer.
-function useCoreHealth() {
-  const [health, setHealth] = useState<Health | null>();
-  useEffect(() => {
-    let open = true;
-    let timer: ReturnType<typeof setTimeout>;
-    let request: AbortController;
-    const poll = async () => {
-      request = new AbortController();
-      timer = setTimeout(() => request.abort(), TIMEOUT_MS);
-      let next: Health | null = null;
-      try {
-        const res = await fetch('/api/health', { signal: request.signal, cache: 'no-store' });
-        const body = await res.json();
-        if (res.ok && typeof body.status === 'string' && typeof body.version === 'string') next = body;
-      } catch {
-        // Failed, timed out or unreadable: next stays null, so an old "ok" goes away.
-      }
-      if (!open) return;
-      clearTimeout(timer);
-      setHealth(next);
-      timer = setTimeout(poll, POLL_MS);
-    };
-    poll();
-    return () => {
-      open = false;
-      clearTimeout(timer);
-      request.abort();
-    };
-  }, []);
-  return health;
-}
+const readHealth = async (res: Response): Promise<Health> => {
+  const body = await res.json();
+  if (!res.ok || typeof body.status !== 'string' || typeof body.version !== 'string') throw new Error('no health');
+  return body;
+};
+const newest = (_: Health | null | undefined, answer?: Health) => answer ?? null; // so an old "ok" goes away
 
 export default function Overview() {
   const view = useSyncExternalStore(feed.subscribe, feed.getView);
-  const health = useCoreHealth();
+  const health = usePoll('/api/health', readHealth, newest); // undefined: no answer yet. null: no usable one
   const { status, book } = view;
   const live = status === 'live';
   return (
@@ -65,8 +38,6 @@ export default function Overview() {
             <td />
           </tr>
         </Panel>
-        <Panel title="Latency" cols={['Path', 'p50 µs', 'p99 µs', 'Samples']}
-          pending="NOT IN THE CORE API YET (T28)" />
         <div className="book">
           <Panel title="Top of book" cols={['Symbol', 'Bid', 'Ask']} pending={FEED_TEXT[status]}>
             {book && (
@@ -79,6 +50,7 @@ export default function Overview() {
           </Panel>
           <TradesPanel title="Recent trades" view={view} limit={10} />
         </div>
+        <LatencyPanel />
       </div>
     </section>
   );

@@ -13,7 +13,9 @@ struct Field {
   std::string_view key;
   std::variant<std::int64_t, std::string_view> value;
 };
-// {"ts":"<UTC ISO 8601, ms>","level":...,"event":...,<fields in order>}
+// UTC in ISO 8601 with milliseconds: 2026-12-25T09:30:00.000Z.
+std::string utc(std::int64_t ns);
+// {"ts":"<utc(now_ns)>","level":...,"event":...,<fields in order>}
 std::string line(std::int64_t now_ns, std::string_view level, std::string_view event,
                  std::initializer_list<Field> fields);
 // Writes line(...) and a newline to stdout in one call, flushed; safe from any thread.

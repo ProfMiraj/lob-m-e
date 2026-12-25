@@ -255,6 +255,27 @@ void sequence_gap_free() {
   eventlog::Writer z(tmp.path / "zero.log", "XYZ");
   CHECK(throws<std::invalid_argument>([&] { z.append(one(0)); }));
 }
+
+// #12 follow-up: one holder at a time for each log, in a directory that need not exist yet. The
+// lock ends with its holder. Two processes and a kill: docs/runbooks/crash-recovery-drill.sh.
+void one_lock_per_log() {
+  const fs::path f = tmp.path / "locked" / "DEMO.log";
+  {
+    const eventlog::Lock held(f);
+    CHECK(throws<eventlog::Locked>([&] { eventlog::Lock second(f); }));
+    const eventlog::Lock other(tmp.path / "locked" / "TEST.log");
+    CHECK(!fs::exists(f));  // the log itself is not touched
+    // A restore puts another file in the place of the log: the lock still holds.
+    eventlog::Writer(tmp.path / "locked" / "new.log", "DEMO");
+    fs::rename(tmp.path / "locked" / "new.log", f);
+    CHECK(throws<eventlog::Locked>([&] { eventlog::Lock second(f); }));
+    // For the owner only: a user who can open the lock file, also only to read, can take the lock.
+    for (const char* file : {"DEMO.log.lock", "DEMO.log"})
+      CHECK(fs::status(tmp.path / "locked" / file).permissions() ==
+            (fs::perms::owner_read | fs::perms::owner_write));
+  }
+  const eventlog::Lock again(f);
+}
 }  // namespace
 
 int main() {
@@ -262,5 +283,6 @@ int main() {
   tail_damage_detected();
   ack_after_commit();
   sequence_gap_free();
+  one_lock_per_log();
   return 0;
 }

@@ -14,6 +14,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 #include "check.hpp"
 #include "log/snapshot.hpp"
@@ -24,9 +25,9 @@ namespace fs = std::filesystem;
 namespace {
 using Bytes = std::vector<unsigned char>;
 // Snapshot layout offsets (core/src/log/snapshot.cpp): versions and length, then the body's
-// five fixed fields and the order count, then the orders.
+// six fixed fields and the order count, then the orders.
 constexpr std::size_t kHead = 2 + 2 + 8;
-constexpr std::size_t kFirstOrder = kHead + 4 * 8 + 1 + 8;
+constexpr std::size_t kFirstOrder = kHead + 5 * 8 + 1 + 8;
 constexpr std::size_t kOrderBytes = 3 * 8 + 3 * 4 + 5 * 8 + 1;
 // Field offsets in a written order: id, client id, account (8 bytes each), side, type, tif (4
 // each), price, quantity, remaining, sequence, ingress time (8 each), state (1).
@@ -155,6 +156,12 @@ void invalid_snapshot_rejected() {
   CHECK(e.s.book.size() > 0 && !fs::exists(good.string() + ".tmp"));
   CHECK(same(snapshot::read(good).state, e.s));
   const Bytes b = bytes(good);
+  // For the owner only, and never through a link that is in the place of the temp file.
+  CHECK(fs::status(good).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+  fs::create_symlink(good, tmp.path / "linked.snap.tmp");
+  CHECK(throws<std::system_error>(
+      [&] { snapshot::write(tmp.path / "linked.snap", e.s, e.log, 4); }));
+  CHECK(bytes(good) == b && !fs::exists(tmp.path / "linked.snap"));
 
   // Bad hash: a bit of the body, or of the hash itself.
   Bytes x = b;
@@ -233,6 +240,16 @@ void invalid_snapshot_rejected() {
   std::memcpy(x.data() + kFirstOrder + kOrderBytes, &one, sizeof one);
   rehash(x);
   CHECK(rejected(x, "twice"));
+  // Lots that no sum can hold: of one account at two prices, and of two accounts at one price.
+  for (const Order& second : {order(2, 1, kBuy, 98), order(2, 2, kBuy, 99)}) {
+    x = written(state({order(1, 1, kBuy, 99), second}));
+    constexpr Quantity kMost = std::numeric_limits<Quantity>::max();
+    for (const std::size_t at : {kFirstOrder, kFirstOrder + kOrderBytes})
+      for (const std::size_t field : {kRemainingAt - sizeof kMost, kRemainingAt})  // quantity first
+        std::memcpy(x.data() + at + field, &kMost, sizeof kMost);
+    rehash(x);
+    CHECK(rejected(x, "too many lots"));
+  }
 }
 
 // A log that disagrees with the matching code is refused, not applied.

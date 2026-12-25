@@ -4,6 +4,7 @@
 // the build directory as the artefact.
 #include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -14,7 +15,9 @@
 #include <set>
 #include <span>
 #include <string>
+#include <vector>
 #include "check.hpp"
+#include "lob/market_data.hpp"
 #include "lob/state_hash.hpp"
 #include "log/replay.hpp"
 #include "seeded_workload.hpp"
@@ -43,10 +46,11 @@ struct Run {
   std::uint64_t live;  // state_hash of the live state and every trade it emitted
   std::uint64_t record;
   Sequence sequence;
+  std::vector<Trade> trades;
 };
 Run workload(std::uint64_t seed) {
   const std::string name = (tmp.path / ("seed" + std::to_string(seed))).string();
-  Run r{name + ".log", name + ".snap", 0, 0, 0};
+  Run r{name + ".log", name + ".snap", 0, 0, 0, {}};
   fs::remove(r.log);  // a run of the same seed again starts a new log
   Engine e(r.log, seed);
   const std::uint64_t at = 1 + e.pick(kCommands - 1);  // commands before the snapshot: 1..999
@@ -61,6 +65,7 @@ Run workload(std::uint64_t seed) {
   r.live = state_hash(e.s.book, e.s.risk, e.s.last_id, std::span<const Trade>(e.trades));
   r.record = e.s.record;
   r.sequence = e.s.sequence;
+  r.trades = e.trades;
   return r;
 }
 
@@ -71,10 +76,11 @@ std::string hex(std::uint64_t h) {
 }
 
 // Clause 1: on 10 seeded runs of 1000 commands, the hash of the replayed state equals the live
-// hash, replaying from record 1 and from a mid-run snapshot; and the seeds give 10 hashes.
+// hash, replaying from record 1 and from a mid-run snapshot; and the seeds give 10 hashes. A replay
+// keeps the last trades only, however long the log is.
 void replay_hash_equals_live_hash() {
   std::set<std::uint64_t> hashes;
-  std::size_t trades = 0;
+  std::size_t most = 0;
   for (std::uint64_t seed = 1; seed <= kSeeds; ++seed) {
     const Run r = workload(seed);
     const replay::Result full = replay::run(r.log);
@@ -84,21 +90,27 @@ void replay_hash_equals_live_hash() {
     CHECK(replay::hash(full) == r.live);
     const replay::Result mid = replay::run(r.log, r.snap);
     CHECK(mid.start > 0 && mid.start < r.record && mid.state.record == r.record);
-    CHECK(mid.trades == full.trades);
     CHECK(replay::hash(mid) == r.live);
+    CHECK(full.trades.count() == r.trades.size() && mid.last_trades == full.last_trades);
+    CHECK(full.last_trades.size() == std::min(r.trades.size(), md::kTapeLength));
+    CHECK(std::equal(full.last_trades.rbegin(), full.last_trades.rend(), r.trades.rbegin()));
     hashes.insert(r.live);
-    trades += full.trades.size();
+    most = std::max(most, r.trades.size());
   }
-  CHECK(hashes.size() == kSeeds && trades > 0);
+  CHECK(hashes.size() == kSeeds);
+  CHECK(most > md::kTapeLength);  // so some trades were dropped
 }
 
 // Clause 1, the hash is not trivially constant: one lot more on one resting order (each side),
 // on one trade, or on one account's position, one more on last_id or a live order's remaining,
 // or the halt flag changes it; undoing the change restores it.
 void hash_covers_every_part() {
-  const Run r = workload(kSeeds + 1);
+  Run r = workload(kSeeds + 1);
   replay::Result x = replay::run(r.log);
-  const auto changed = [&] { return replay::hash(x) != r.live; };
+  const auto changed = [&] {
+    return state_hash(x.state.book, x.state.risk, x.state.last_id,
+                      std::span<const Trade>(r.trades)) != r.live;
+  };
   CHECK(!changed());
   MapBook& book = x.state.book;
   for (Side side : {kBuy, kSell}) {
@@ -116,14 +128,14 @@ void hash_covers_every_part() {
     resize(-1);
     CHECK(!changed());
   }
-  CHECK(!x.trades.empty() && !x.state.risk.accounts.empty() && !x.state.risk.live.empty());
+  CHECK(!r.trades.empty() && !x.state.risk.accounts.empty() && !x.state.risk.live.empty());
   const auto bump = [&](auto& v) {
     ++v;
     CHECK(changed());
     --v;
     CHECK(!changed());
   };
-  bump(x.trades.back().quantity);
+  bump(r.trades.back().quantity);
   bump(x.state.risk.accounts.begin()->second.position);
   bump(x.state.risk.live.begin()->second.remaining);
   bump(x.state.last_id);
@@ -135,7 +147,7 @@ void hash_covers_every_part() {
 // independent FNV-1a 64 over the documented byte form gives, on every platform and compiler
 // (local arm64 clang, CI x86-64 gcc). Recompute them only if that byte form changes.
 void hash_is_platform_independent() {
-  CHECK(state_hash(MapBook{}, RiskState{}, 0, {}) == 0x3ecb33e15783bec5);
+  CHECK(state_hash(MapBook{}, RiskState{}, 0, {}) == 0xc9001c477b01692c);
   MapBook book;
   CHECK(book.add({7, 70, 3, kSell, OrderType::Limit, kGtc, 101, 5, 4, 6, kT0,
                   OrderState::PartiallyFilled}));
@@ -144,7 +156,7 @@ void hash_is_platform_independent() {
   risk.accounts[2] = {1, 0, 0, 1'800'000'000, 1};
   risk.live.emplace(7, RiskState::Live{3, kSell, 4});
   const Trade t{{2, 9, kT0 + 1}, 8, 7, kBuy, 101, 1, 0, 4};
-  CHECK(state_hash(book, risk, 8, std::span<const Trade>(&t, 1)) == 0x9011c0273feb84f4);
+  CHECK(state_hash(book, risk, 8, std::span<const Trade>(&t, 1)) == 0x3ad4a437e6c1b02d);
 }
 
 std::string quoted(const fs::path& p) { return "'" + p.string() + "'"; }

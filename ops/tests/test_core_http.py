@@ -1,57 +1,16 @@
 """The two clients of the core, one that reads and one that sends an approved action, against a core that behaves badly."""
 import http.client
 import json
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from core_stand_in import answer
 
 from lob_ops import tools
 from lob_ops.gateway import CoreGateway
 
 CANCEL = {"type": "cancel_order", "order_id": 1, "account": 3}
 CANCELLED = {"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1}]}
-
-
-@pytest.fixture
-def serve():
-    """serve(reply): a server that calls reply(handler) for each request. Gives its URL and the paths it got."""
-    servers = []
-
-    def start(reply):
-        seen = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                seen.append(self.path)
-                reply(self)
-
-            do_DELETE = do_GET
-
-            def log_message(self, *args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
-        servers.append(server)
-        return f"http://127.0.0.1:{server.server_port}", seen
-
-    yield start
-    for server in servers:
-        server.shutdown()
-        server.server_close()
-
-
-def answer(body, status=200, **headers):
-    def reply(handler):
-        handler.send_response(status)
-        for name, value in headers.items():
-            handler.send_header(name, value)
-        handler.end_headers()
-        handler.wfile.write(body)
-    return reply
 
 
 def test_a_redirect_is_not_followed(serve):

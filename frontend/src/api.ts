@@ -57,3 +57,35 @@ export function useGet(path: string): [Answer | undefined, () => Promise<void>] 
   useEffect(() => { load(); }, [load]);
   return [answer, load];
 }
+
+const POLL_MS = 10000;
+const TIMEOUT_MS = 3000;
+
+// GET when the page opens and POLL_MS after each answer, while the page is open. next() gives what the page then knows,
+// from what it knew and the answer: undefined if the request failed or timed out, or if read() threw.
+export function usePoll<T, S>(
+  path: string, read: (res: Response) => Promise<T>, next: (known: S | undefined, answer?: T) => S,
+): S | undefined {
+  const [known, setKnown] = useState<S>();
+  useEffect(() => {
+    let open = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let abort: AbortController;
+    const poll = async () => {
+      abort = new AbortController();
+      timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+      const answer = await fetch(path, { signal: abort.signal, cache: 'no-store' }).then(read).catch(() => undefined);
+      if (!open) return;
+      clearTimeout(timer);
+      setKnown((before) => next(before, answer));
+      timer = setTimeout(poll, POLL_MS);
+    };
+    poll();
+    return () => {
+      open = false;
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [path, read, next]);
+  return known;
+}

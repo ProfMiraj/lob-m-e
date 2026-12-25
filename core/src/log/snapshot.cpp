@@ -1,9 +1,10 @@
 // Snapshot (T10). Layout: u16 format version | u16 event schema version | u64 body length | body |
-// u32 CRC-32 of every byte before it. Body: u64 config version, u64 record, u64 sequence, u64
-// last_id, u8 halted, u64 order count, the resting orders (bids then asks, each side in priority
-// order, so FIFO within a level), u64 account count, the accounts by id. Each field is written on
-// its own, never a whole struct, so equal states give equal bytes. Host byte order (little-endian,
-// as the event log). The risk state's per-order map is not stored: it is the resting orders.
+// u32 CRC-32 of every byte before it. Body: u64 config version, u64 record, u64 chain (one value
+// over the CRC of each log record up to this one: it names the log), u64 sequence, u64 last_id, u8
+// halted, u64 order count, the resting orders (bids then asks, each side in priority order, so FIFO
+// within a level), u64 account count, the accounts by id. Each field is written on its own, never a
+// whole struct, so equal states give equal bytes. Host byte order (little-endian, as the event
+// log). The risk state's per-order map is not stored: it is the resting orders.
 #include "log/snapshot.hpp"
 #include <fcntl.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <string>
 #include <system_error>
@@ -44,10 +46,10 @@ struct Reader {
     return x;
   }
 };
-Bytes encode(const State& s, std::uint64_t config_version) {
+Bytes encode(const State& s, std::uint64_t config_version, std::uint64_t chain) {
   Bytes body;
   const auto f = [&](const auto& x) { put(body, x); };
-  for (std::uint64_t x : {config_version, s.record, s.sequence, s.last_id}) put(body, x);
+  for (std::uint64_t x : {config_version, s.record, chain, s.sequence, s.last_id}) put(body, x);
   put(body, static_cast<std::uint8_t>(s.risk.halted));
   std::vector<Order> orders = s.book.orders(Side::Buy);
   const std::vector<Order> asks = s.book.orders(Side::Sell);
@@ -89,9 +91,12 @@ Loaded decode(const Bytes& b) {
 
   Loaded out{};
   State& s = out.state;
-  for (std::uint64_t* x : {&out.config_version, &s.record, &s.sequence, &s.last_id}) r(*x);
+  for (std::uint64_t* x : {&out.config_version, &s.record, &out.chain, &s.sequence, &s.last_id})
+    r(*x);
   s.risk.halted = r.get<std::uint8_t>() != 0;
   std::map<AccountId, std::pair<Quantity, Quantity>> open;  // buy, sell lots resting per account
+  // All buy, all sell lots. If these fit, so does the sum of each account and of each price level.
+  std::pair<Quantity, Quantity> side_lots;
   for (auto n = r.get<std::uint64_t>(); n > 0; --n) {
     Order o{};
     order_fields(o, r);
@@ -100,6 +105,10 @@ Loaded decode(const Bytes& b) {
         o.tif != TimeInForce::GoodTillCancelled || !is_live(o.state) || o.remaining <= 0 ||
         o.remaining > o.quantity || o.id == 0 || o.id > s.last_id)
       throw Invalid("order " + id + " cannot rest on the book");
+    Quantity& lots = o.side == Side::Buy ? side_lots.first : side_lots.second;
+    if (o.remaining > std::numeric_limits<Quantity>::max() - lots)
+      throw Invalid("order " + id + " brings too many lots to its side");
+    lots += o.remaining;
     if (!s.book.add(o)) throw Invalid("order " + id + " twice");
     (o.side == Side::Buy ? open[o.account].first : open[o.account].second) += o.remaining;
     s.risk.live.emplace(o.id, RiskState::Live{o.account, o.side, o.remaining});
@@ -180,18 +189,25 @@ void State::apply(const eventlog::Record& rec) {
   sequence = h.sequence;
 }
 
+void check_log(const eventlog::Record& r, std::uint64_t record, std::uint64_t chain) {
+  if (r.number == record && r.chain != chain)
+    throw Invalid("snapshot at record " + std::to_string(r.number) + " is not from this log");
+}
+
 void write(const std::filesystem::path& file, const State& s, const eventlog::Writer& log,
            std::uint64_t config_version) {
   const std::string at = "snapshot at record " + std::to_string(s.record);
   if (!s.between_commands()) throw std::logic_error(at + " is inside a command");
-  if (s.record > log.committed())
-    throw std::logic_error(at + " is past the log's committed record " +
+  if (s.record != log.committed())
+    throw std::logic_error(at + " is not at the log's committed record " +
                            std::to_string(log.committed()));
-  const Bytes b = encode(s, config_version);
+  const Bytes b = encode(s, config_version, log.chain());
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
   std::filesystem::create_directories(dir);
   const std::filesystem::path tmp = file.string() + ".tmp";
-  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  // O_NOFOLLOW: a link that someone put there must not make this overwrite the file behind it.
+  const int fd =
+      ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) fail("open " + tmp.string());
   // A failure before the rename leaves the old snapshot as it was and removes the temp file.
   const auto abandon = [&](bool close_fd, const std::string& what) {

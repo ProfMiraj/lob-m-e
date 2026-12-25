@@ -16,7 +16,9 @@ class Histogram {
     std::string_view label;
     std::uint64_t permille;
   };
-  static constexpr std::array<Quantile, 3> kQuantiles{{{"0.5", 500}, {"0.99", 990}, {"0.999", 999}}};
+  // Quantile 1 is the maximum.
+  static constexpr std::array<Quantile, 4> kQuantiles{
+      {{"0.5", 500}, {"0.99", 990}, {"0.999", 999}, {"1", 1000}}};
   // Of every value since the start. quantile_ns[i] belongs to kQuantiles[i]: the top of the bucket
   // that holds the nearest-rank value, so never below that value and at most 1/32 above it.
   struct Summary {

@@ -7,12 +7,20 @@ services:
     build:
       context: ../core
       dockerfile: Dockerfile
+      additional_contexts:
+        benchmarks: ../docs/benchmarks  # GET /benchmarks gives its summary.json (T17)
     image: lob-m-e/core:local
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "10001:10001"  # owns /data in the image; backup.sh and restore.sh run as it too
+    stop_grace_period: 30s  # a stop takes at most about 3 s; while the log is read at the start, it waits for that
     environment:
+      LOB_LISTEN: 0.0.0.0:8080  # inside the compose network only: no port is published
+      LOB_DOMAIN: ${LOB_DOMAIN:-localhost}  # the pages of this site may send orders
       LOB_LOG_DIR: /data/event-log
       LOB_SNAPSHOT_DIR: /data/snapshots
+      LOB_BENCHMARKS_FILE: /usr/local/share/lob-m-e/benchmarks/summary.json
     volumes:
       - event-log:/data/event-log
       - snapshots:/data/snapshots
@@ -20,13 +28,11 @@ services:
       resources:
         limits: { cpus: "1.0", memory: 2G }
     healthcheck:
-      # shortcut: checks only that the data volumes are writable, because core
-      # is still a placeholder; T17 replaces it with a probe of GET /health on :8080.
-      test: ["CMD-SHELL", "test -w /data/event-log && test -w /data/snapshots"]
+      test: ["CMD", "lob_core", "--probe", "http://127.0.0.1:8080/health"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 60s  # it answers only after it has read the log: 2 s for each million orders
   frontend:
     build:
       context: ../frontend
@@ -86,9 +92,10 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       LOB_DOMAIN: ${LOB_DOMAIN:-localhost}
+    # This machine only, unless .env has LOB_PUBLISH_ADDRESS=0.0.0.0 (README.md, "Real domain").
     ports:
-      - "80:80"
-      - "443:443"
+      - "${LOB_PUBLISH_ADDRESS:-127.0.0.1}:80:80"
+      - "${LOB_PUBLISH_ADDRESS:-127.0.0.1}:443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

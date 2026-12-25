@@ -48,7 +48,7 @@ So an approval needs two people, and the service needs at least two tokens to be
 | 401 | `unauthorized` | No token, or a wrong one. |
 | 404 | `unknown_proposal` | No proposal has this id. |
 | 404 | `not_found` | No such route. |
-| 405 | `method_not_allowed` | The `Allow` header lists the methods. |
+| 405 | `method_not_allowed` | The route does not take this method. For `GET` and `POST`, the `Allow` header lists the methods of the route. For each other method it is always `GET, POST`, the methods of the service. |
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
 | 413 | `body_too_large` | The body is over 65536 bytes. It was not read. |
 | 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal again before you repeat the step. |
@@ -100,7 +100,7 @@ POST /ops-api/proposals
  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
  "evidence": {"citations": [], "low_confidence": true, "order_id": 1,
               "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
-                          "client_id": 1}]},
+                          "client_id": 1, "side": "buy", "order_type": "limit", "tif": "gtc", "price": "1.00", "quantity": 5}]},
  "state": "drafted", "approver": null, "editors": [], "result": null,
  "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
 ```
@@ -178,7 +178,7 @@ POST /ops-api/proposals/P1/decision
  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
  "evidence": {"citations": [], "low_confidence": true, "order_id": 1,
               "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
-                          "client_id": 1}]},
+                          "client_id": 1, "side": "buy", "order_type": "limit", "tif": "gtc", "price": "1.00", "quantity": 5}]},
  "state": "approved", "approver": "bob", "editors": [], "result": null,
  "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
 ```
@@ -202,7 +202,7 @@ POST /ops-api/proposals/P1/execute
   "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
   "evidence": {"citations": [], "low_confidence": true, "order_id": 1,
                "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
-                           "client_id": 1}]},
+                           "client_id": 1, "side": "buy", "order_type": "limit", "tif": "gtc", "price": "1.00", "quantity": 5}]},
   "state": "executed", "approver": "bob", "editors": [],
   "result": {"status": "accepted", "sequence": 2, "reports": [
     {"kind": "cancelled", "account": 3, "client_id": 1, "order_id": 1, "quantity": 5, "remaining": 0}]},
@@ -292,7 +292,7 @@ GET /ops-api/proposals
   "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
   "evidence": {"citations": [], "low_confidence": true, "order_id": 1,
                "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
-                           "client_id": 1}]},
+                           "client_id": 1, "side": "buy", "order_type": "limit", "tif": "gtc", "price": "1.00", "quantity": 5}]},
   "state": "executed", "approver": "bob", "editors": [],
   "result": {"status": "accepted", "sequence": 2, "reports": [
     {"kind": "cancelled", "account": 3, "client_id": 1, "order_id": 1, "quantity": 5, "remaining": 0}]},
@@ -430,9 +430,9 @@ that it makes, not for files that are already there.
   again, propose the action again and get a new approval.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
-- The tests use a stand-in core. The end-to-end test can run against a real `lob_core` when that core has
-  `GET /events` and `GET /orders`. It does not serve them yet (#17). Until then, a proposal with an `order_id`
-  gets 503 `core_unavailable` from a real core. A proposal without `order_id` works, also with a cancel in it.
+- The tests in CI use a stand-in core. The end-to-end test also runs against a real `lob_core` when
+  `LOB_TEST_CORE_URL` names one, and then compares the answers of the two. Two of its tests need a fault in
+  the core, so they run with the stand-in only.
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The
   service can check only its length and its characters. There is no login page, no expiry and no lock after
   wrong tokens, so a token that a person can guess is a token that a program can try.

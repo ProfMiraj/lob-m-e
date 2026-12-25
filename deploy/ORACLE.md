@@ -40,7 +40,7 @@ Ingress rules of the subnet's security list:
 
 Open no other port. Kafka, core (8080) and ops (8000) are reached only inside the Compose network.
 
-Oracle's Ubuntu images also ship host iptables rules that reject everything but SSH. If `https://<domain>/` does not answer once the security list is open, allow 80 and 443 on the host too:
+Oracle's Ubuntu images also ship host iptables rules that reject everything but SSH. If `https://<domain>/` does not answer once the security list is open and `.env` has `LOB_PUBLISH_ADDRESS=0.0.0.0` (section 6), allow 80 and 443 on the host too:
 
 ```bash
 sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
@@ -89,7 +89,7 @@ First time only:
 ```bash
 sudo install -d -o ubuntu /opt/lob-m-e /var/backups/lob-m-e
 git clone https://github.com/ProfMiraj/lob-m-e.git /opt/lob-m-e
-cd /opt/lob-m-e/deploy && install -m 600 .env.example .env   # then set LOB_DOMAIN in .env (deploy/README.md, "Real domain")
+cd /opt/lob-m-e/deploy && install -m 600 .env.example .env   # then set LOB_DOMAIN and LOB_PUBLISH_ADDRESS=0.0.0.0 in .env (deploy/README.md, "Real domain")
 ```
 
 Each rollout:
@@ -101,6 +101,7 @@ docker compose pull --ignore-buildable   # the pinned third-party images (Caddy)
 docker compose up -d --build --wait      # core, frontend and ops are built on the VM, natively for arm64
 git rev-parse HEAD                       # the SHA now running: write it in the deploy note
 curl -fsS -o /dev/null -w '%{http_code}\n' https://<domain>/   # 200
+curl -fsS https://<domain>/api/health    # the core: "status":"ok"
 ```
 
 The app images are built on the VM today. Pulling them from a registry instead needs them published (a push token and a registry), which is a later issue.
@@ -111,7 +112,7 @@ A deploy from GitHub Actions is not built yet. When it is, its secrets live only
 
 `deploy/backup.sh DEST` pauses core and ops for the copy, then writes a new set `DEST/<UTC stamp>/` with:
 
-- `core.tar.gz`: the `event-log` and `snapshots` volumes;
+- `core.tar.gz`: the `event-log` and `snapshots` volumes, without the lock file of the log;
 - `ops.tar.gz`: the `ops-data` volume (the approval queue and the audit log);
 - `docker-compose.yml`, `Caddyfile` and `COMMIT` (the deployed SHA);
 - `SHA256SUMS` over all of them.
@@ -199,7 +200,7 @@ Do the steps in order. The data window lost is from the newest off-box set to th
    cd /opt/lob-m-e && git checkout --detach "$(cat "$HOME/lob-m-e-restore/$latest/COMMIT")"
    cd deploy && diff docker-compose.yml "$HOME/lob-m-e-restore/$latest/docker-compose.yml" && diff Caddyfile "$HOME/lob-m-e-restore/$latest/Caddyfile"
    ```
-8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN`.
+8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN` and `LOB_PUBLISH_ADDRESS=0.0.0.0`.
 9. **Get the images:** `docker compose pull --ignore-buildable && docker compose build`
 10. **Restore the data:** `./restore.sh "$HOME/lob-m-e-restore/$latest"`. It must print `restored ...`.
 11. **Point DNS at the new VM:** set the domain's A record to the new public IP. Wait until `dig +short <domain>` prints it.
@@ -208,6 +209,7 @@ Do the steps in order. The data window lost is from the newest off-box set to th
     docker compose up -d --wait
     docker compose ps                                              # every service healthy
     curl -fsS -o /dev/null -w '%{http_code}\n' https://<domain>/   # 200
+    curl -fsS https://<domain>/api/health                          # the core: "status":"ok"
     ```
 13. **Restart backups:** install the cron line (section 7), run it once by hand, and check that the new set arrives off-box.
 14. **Catch up:** if `main` has moved past the restored commit, deploy `main`'s SHA (section 6).

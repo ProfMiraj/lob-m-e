@@ -27,6 +27,8 @@ class Metrics {
   // API edge, when the gateway refuses a request: no sequence, never logged. Overload
   // (ring full) is one of these. now_ns: wall clock.
   void on_gateway_reject(RejectReason reason, std::int64_t now_ns) noexcept;
+  // API edge, when its limit on order commands refuses one: the gateway never saw it.
+  void on_rate_limited() noexcept;
   std::uint64_t overloads() const noexcept;
   // Any thread. Prometheus text format 0.0.4; every reason is listed, at 0 until it happens.
   std::string render(std::size_t ring_depth, std::size_t ring_capacity, const engine::Stats& stats,
@@ -41,6 +43,8 @@ class Metrics {
   std::array<Counter, kKinds> reports_{};
   std::array<Counter, kReasons> core_rejects_{};
   std::array<Counter, kReasons> gateway_rejects_{};
+  Counter rate_limited_{0};
   std::atomic<std::int64_t> last_overload_ns_{0};
+  const std::int64_t start_ns_ = gateway::now_ns();
 };
 }  // namespace lob::metrics

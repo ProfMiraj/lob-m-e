@@ -4,15 +4,15 @@ Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM
 
 | Service | What runs today | Health check |
 |---|---|---|
-| `caddy` | HTTPS reverse proxy: `/api/*` and `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80 | Caddy admin API answers inside the container |
+| `caddy` | HTTPS reverse proxy: `/api/*` to core:8080 without `/api`, `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80. `/api/events` is 404: it names the accounts of all clients | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, and `/api/events` is 404 (`docker-compose.ci.yml`) |
 | `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
-| `core` | placeholder until T15/T17; event log and snapshot volumes mounted | volumes writable (T17: `GET /health`) |
+| `core` | `lob_core` on port 8080 (T17), built in `core/Dockerfile`; event log and snapshots on volumes | `GET /health`, asked by `lob_core --probe` |
 | `ops` | the approval queue on port 8000 (T32); closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |
 | `kafka` | off; profile `kafka` only (T29) | none yet |
 
 ## Run locally
 
-Needs Docker with Compose v2. Ports 80 and 443 must be free.
+Needs Docker with Compose 2.17 or later: an older one refuses the file with `additional_contexts is not allowed` (`docker compose version` prints yours). Ports 80 and 443 must be free. Only this machine can reach them, see "Real domain".
 
 ```bash
 cd deploy
@@ -29,6 +29,7 @@ Caddy serves `https://localhost` with a certificate from its own local CA. To ma
 ```bash
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/caddy-root.crt
 curl --cacert /tmp/caddy-root.crt https://localhost/
+curl --cacert /tmp/caddy-root.crt https://localhost/api/health   # the core: {"status":"ok",...}
 ```
 
 The CI workflow `.github/workflows/compose.yml` runs these same steps on every PR and every push to `main`.
@@ -36,8 +37,21 @@ The CI workflow `.github/workflows/compose.yml` runs these same steps on every P
 ## Real domain
 
 1. Point the domain's DNS A record at the VM. Open ports 80 and 443.
-2. `cp .env.example .env` and set `LOB_DOMAIN` in `.env` to the domain. `.env` is git-ignored. It can hold secrets (below), so give it mode 600. The template never holds one.
-3. `docker compose up -d --build --wait`. Caddy gets a Let's Encrypt certificate for the domain.
+2. `cp .env.example .env`. `.env` is git-ignored. It can hold secrets (below), so give it mode 600. The template never holds one. Set two variables in it:
+   - `LOB_DOMAIN`: the domain, as one plain host name, for example `lob.example.org`. No `https://`, no port, no list and no dot at the end: the core does not start with such a value, and `docker compose logs core` says so. Caddy serves this name, and the core takes orders only from the pages of this name and of `localhost`.
+   - `LOB_PUBLISH_ADDRESS=0.0.0.0`: the address of the VM where Caddy listens. Without it, Caddy listens on `127.0.0.1` only, and no other machine reaches the stack.
+3. `docker compose up -d --build --wait`. Caddy gets a Let's Encrypt certificate for the domain. It also tells browsers to use only HTTPS for this name for one year (`Strict-Transport-Security`). It never does that for `localhost`.
+
+Anybody who reaches the site can send orders for any account, because orders need no login. The limits and their effect are in design-doc/02, section 7.2.
+
+## The core container
+
+- **User.** `lob_core` runs as the user 10001, without capabilities. The log, its lock file and the snapshots have the mode 0600, so only this user and root read them. `backup.sh` and `restore.sh` run in the image of the core as the same user. `kafka-publisher` runs as root and mounts the log read-only. If the core does not start and its log says `Permission denied` or `cannot open event log`, the volumes belong to another user, for example from an older image that ran as root. [crash-recovery.md](../docs/runbooks/crash-recovery.md), section "In the compose project", has the repair, which nobody ran yet.
+- **Address.** It listens on 8080 inside the compose network. No port of it is published.
+- **Benchmarks.** The image has the folder `docs/benchmarks/`, and `GET /benchmarks` gives its `summary.json`. A new file needs a new image.
+- **Stop.** `docker compose stop core` ends the running requests, writes the log and takes at most about 3 seconds. Docker kills the core after 30 seconds. That can happen while it reads a long log at its start, and it loses nothing.
+- **Start.** The core reads the whole log before it answers: about 2 seconds for each million orders. If it refuses to start, Docker starts it again and again. `docker compose logs core` has the reason, and [crash-recovery.md](../docs/runbooks/crash-recovery.md) says what to do.
+- **Check of the log.** `docker compose exec core lob_replay /data/event-log/DEMO.log` replays it from the first record and prints the state hash.
 
 ## People who use the approval queue
 
@@ -61,6 +75,8 @@ docker compose down -v                     # only on purpose: deletes the volume
 ./restore.sh /path/outside/the/project/<UTC stamp>
 docker compose up -d --wait
 ```
+
+`backup.sh` pauses the core and the ops service, copies their volumes and lets them go on. So the event log and the snapshots are from one moment, although the core writes all the time. A request that arrives in this pause waits. Every order that a client had an answer for before the pause is in the set. The lock file of the log is not in it.
 
 `restore.sh` refuses a set with a bad checksum, a stack that still has containers, and volumes that hold data. The off-box target, the schedule and the drill: [ORACLE.md](ORACLE.md), section 7. CI runs the whole drill on arm64 (`restore-drill` in `.github/workflows/compose.yml`), with Caddy on 8080/8443 through `docker-compose.ci.yml`.
 

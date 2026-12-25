@@ -28,16 +28,20 @@ void quoted(std::string& out, std::string_view s) {
 }
 }  // namespace
 
-std::string line(std::int64_t now_ns, std::string_view level, std::string_view event,
-                 std::initializer_list<Field> fields) {
-  const std::time_t secs = static_cast<std::time_t>(now_ns / 1'000'000'000);
+std::string utc(std::int64_t ns) {
+  const std::time_t secs = static_cast<std::time_t>(ns / 1'000'000'000);
   std::tm utc{};
   gmtime_r(&secs, &utc);
   char ts[32];
   const std::size_t n = std::strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S", &utc);
-  std::snprintf(ts + n, sizeof ts - n, ".%03dZ", static_cast<int>(now_ns / 1'000'000 % 1000));
+  std::snprintf(ts + n, sizeof ts - n, ".%03dZ", static_cast<int>(ns / 1'000'000 % 1000));
+  return ts;
+}
+
+std::string line(std::int64_t now_ns, std::string_view level, std::string_view event,
+                 std::initializer_list<Field> fields) {
   std::string out = "{\"ts\":";
-  quoted(out, ts);
+  quoted(out, utc(now_ns));
   out += ",\"level\":";
   quoted(out, level);
   out += ",\"event\":";

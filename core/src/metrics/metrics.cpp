@@ -23,7 +23,8 @@ std::string decimal_seconds(std::uint64_t ns) {
 void latency(std::string& out, const std::string& metric, std::string_view help, const Histogram& h) {
   head(out, metric, "summary",
        std::string(help) + " Wall clock, so a clock step makes some values wrong. Quantiles are "
-       "over all values since the start: never below the true one, at most 1/32 above it.");
+       "over all values since the start, and quantile 1 is the maximum: never below the true "
+       "one, at most 1/32 above it.");
   const Histogram::Summary s = h.summary();
   for (std::size_t q = 0; q < s.quantile_ns.size(); ++q)
     metrics::sample(out, metric, {{"quantile", Histogram::kQuantiles[q].label}},
@@ -100,6 +101,8 @@ void Metrics::on_gateway_reject(RejectReason reason, std::int64_t now_ns) noexce
   if (reason == RejectReason::Overload) last_overload_ns_.store(now_ns, kRelaxed);
 }
 
+void Metrics::on_rate_limited() noexcept { rate_limited_.fetch_add(1, kRelaxed); }
+
 std::uint64_t Metrics::overloads() const noexcept {
   return gateway_rejects_[static_cast<std::size_t>(RejectReason::Overload)].load(kRelaxed);
 }
@@ -124,6 +127,10 @@ std::string Metrics::render(std::size_t ring_depth, std::size_t ring_capacity,
       sample(out, "lob_rejects_total",
              {{"source", source}, {"reason", name(static_cast<RejectReason>(r))}},
              (*counts)[r].load(kRelaxed));
+  head(out, "lob_rate_limited_total", "counter",
+       "Order commands over the API's limit per second. Refused before the gateway: no sequence, "
+       "and not in lob_rejects_total.");
+  sample(out, "lob_rate_limited_total", {}, rate_limited_.load(kRelaxed));
   head(out, "lob_ring_depth", "gauge", "Commands waiting in the gateway-to-core ring.");
   sample(out, "lob_ring_depth", {}, ring_depth);
   head(out, "lob_ring_capacity", "gauge", "Ring slots; a full ring rejects with Overload.");
@@ -150,6 +157,10 @@ std::string Metrics::render(std::size_t ring_depth, std::size_t ring_capacity,
   head(out, "lob_last_overload_timestamp_seconds", "gauge",
        "Wall time of the last Overload reject; 0 if none.");
   sample(out, "lob_last_overload_timestamp_seconds", {}, seconds(last_overload_ns_.load(kRelaxed)));
+  head(out, "lob_start_timestamp_seconds", "gauge",
+       "Wall time when this process began to count: a restart sets the counters and the latencies "
+       "to zero.");
+  sample(out, "lob_start_timestamp_seconds", {}, seconds(start_ns_));
   head(out, "lob_metrics_timestamp_seconds", "gauge", "Wall time of this snapshot.");
   sample(out, "lob_metrics_timestamp_seconds", {}, seconds(now_ns));
   return out;

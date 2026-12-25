@@ -1,9 +1,8 @@
 """A stand-in for lob_core with real HTTP, for the tests of the ops service.
 
-It follows docs/api.md for the two commands that the tests use: a limit order that rests, and a cancel.
-It is not a matching engine. `fault` makes the next cancels go wrong.
-
-GET /orders and GET /events are not in docs/api.md yet: the core gets them with #17. Their form here is ours.
+It follows docs/api.md for what the tests use: a limit order that rests, a cancel, the open orders of an account
+and the events of one order. It is not a matching engine. `fault` makes the next cancels go wrong.
+test_the_stand_in_answers_as_the_real_core (test_end_to_end.py) compares it with a real lob_core.
 """
 import json
 import threading
@@ -15,6 +14,17 @@ ORDER_FIELDS = ("symbol", "account", "client_id", "side", "type", "tif", "price"
 
 def error(code, message="rejected by the gateway; no sequence was used"):
     return {"error": code, "message": message}
+
+
+def answer(body, status=200, **headers):
+    """For the fixture serve (conftest.py): this one answer to each request."""
+    def reply(handler):
+        handler.send_response(status)
+        for name, value in headers.items():
+            handler.send_header(name, value)
+        handler.end_headers()
+        handler.wfile.write(body)
+    return reply
 
 
 def refusal(what, accepted, given):
@@ -92,7 +102,8 @@ class StandInCore:
                 return 400, refused
             order_id = len(self.orders) + 1
             self.orders[order_id] = {**order, "order_id": order_id, "remaining": order["quantity"]}
-            sequence = self._event("OrderAccepted", order_id, order["account"], order["client_id"])
+            sequence = self._event("OrderAccepted", order_id, order["account"], order["client_id"], side=order["side"],
+                                   order_type=order["type"], tif=order["tif"], price=order["price"], quantity=order["quantity"])
             return 200, {"sequence": sequence, "reports": [
                 {"kind": "accepted", "account": order["account"], "client_id": order["client_id"], "order_id": order_id,
                  "price": order["price"], "quantity": order["quantity"], "remaining": order["quantity"]}]}
@@ -108,10 +119,13 @@ class StandInCore:
             account = int(query["account"])
             keys = ("order_id", "client_id", "side", "price", "quantity", "remaining")
             return 200, {"account": account, "orders": [
-                {k: o[k] for k in keys} for o in self.orders.values() if o["account"] == account and o["remaining"]]}
+                {k: o[k] for k in keys} for o in self.orders.values() if o["account"] == account and o["remaining"]],
+                "more": False}
         if (method, path) == ("GET", "/events"):
-            order_id = int(query["order_id"])
-            return 200, {"events": [e for e in self.events if e["order_id"] == order_id]}
+            order_id, limit = int(query["order_id"]), int(query.get("limit", 100))
+            found = [e for e in self.events if e["order_id"] == order_id]
+            return 200, {"events": found[-limit:], "more": len(found) > limit,
+                         "oldest_record": min(1, len(self.events))}
         return 404, error("not_found", "no such route")
 
     def _cancel(self, order_id, account):
@@ -125,7 +139,7 @@ class StandInCore:
                     {"kind": "rejected", "account": account, "client_id": client_id, "order_id": order_id,
                      "quantity": 0, "remaining": 0, "reason": reason}]}
         client_id, quantity, order["remaining"] = order["client_id"], order["remaining"], 0
-        sequence = self._event("OrderCancelled", order_id, account, client_id)
+        sequence = self._event("OrderCancelled", order_id, order["account"], client_id, quantity=quantity)
         # No owner check, as in lob_core today. The report belongs to the owner, and only his own answer shows it.
         return 200, {"sequence": sequence, "reports": [] if account != order["account"] else [
             {"kind": "cancelled", "account": account, "client_id": client_id, "order_id": order_id,

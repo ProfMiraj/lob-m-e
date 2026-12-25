@@ -17,4 +17,4 @@ cmake --build build-replay --target test_replay
 (cd build-replay && TMPDIR=. ./test_replay)   # writes build-replay/replay-report.json
 ```
 
-The usage errors on the screen are part of the test. Another run gives the same records, trades and hashes. Only the process number in `log` and the time in `duration_us` differ.
+The usage errors on the screen are part of the test. Another run gives the same records, trades and hashes. Only the process number in `log` and the time in `duration_us` differ. A build from commit `167afc0` or later gives another hash for the same log, because the trades now go into the state hash as a hash of their own. It matches the live hash of its own run in the same way.

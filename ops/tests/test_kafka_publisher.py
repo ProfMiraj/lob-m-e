@@ -72,6 +72,17 @@ def test_non_log_file_is_ignored(tmp_path):
     assert prod.sent == [] and pub.status == {"drill-marker": "not_a_log", "BP.evlog": "corrupt"}
 
 
+def test_lock_file_of_the_core_is_no_log(tmp_path):
+    prod = FlakyProducer()
+    prod.up = True
+    pub = make(tmp_path, prod)
+    kp.synth(tmp_path / "log" / "DEMO.log", 2)
+    (tmp_path / "log" / "DEMO.log.lock").touch()  # empty, and in the folder for as long as the log
+    pub.step()
+    assert prod.sent == [1, 2] and pub.status == {"DEMO.log": "clean"}
+    assert "lock" not in pub.metrics()
+
+
 def test_frames_carry_documented_fields(tmp_path):
     recs, status = kp.read_frames(kp.encode_frame(42, "VOD", 7, etype=2), 0, 41, 6)
     assert status == "clean" and (recs[0].number, recs[0].symbol, recs[0].sequence, recs[0].etype) == (42, "VOD", 7, 2)

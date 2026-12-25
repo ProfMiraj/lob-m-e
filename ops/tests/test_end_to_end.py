@@ -4,8 +4,8 @@ One test for each clause of the issue, then restarts. The core is the stand-in, 
 
     LOB_TEST_CORE_URL=http://127.0.0.1:8080 python -m pytest tests/test_end_to_end.py
 
-A real core cannot pass today: the tests need GET /events and GET /orders, and the core gets these two routes
-with #17. The tests that need a fault in the core run with the stand-in only.
+Use a core with a log of its own: the tests leave orders in it. The tests that need a fault in the core run with
+the stand-in only. With a real core, one more test compares the answers of the two, so that the stand-in stays true.
 """
 import contextlib
 import itertools
@@ -116,16 +116,60 @@ def service(tmp_path, core_url):
 
 
 def rest_an_order(core_url):
-    status, answer = request("POST", f"{core_url}/orders", {
-        "symbol": "DEMO", "account": ACCOUNT, "client_id": next(client_ids), "side": "buy", "type": "limit",
-        "tif": "gtc", "price": "1.00", "quantity": 1})  # far below the market, so it rests
+    status, answer = request("POST", f"{core_url}/orders", order())
     assert status == 200, answer
     return answer["reports"][0]["order_id"]
+
+
+def order(**change):
+    return {"symbol": "DEMO", "account": ACCOUNT, "client_id": next(client_ids), "side": "buy", "type": "limit",
+            "tif": "gtc", "price": "1.00", "quantity": 1, **change}  # far below the market, so it rests
 
 
 def is_working(core_url, order_id):
     orders = request("GET", f"{core_url}/orders?account={ACCOUNT}")[1]["orders"]
     return order_id in [o["order_id"] for o in orders]
+
+
+@pytest.mark.skipif(not REAL_CORE, reason="compares the stand-in with a real core")
+def test_the_stand_in_answers_as_the_real_core(core_url):
+    body = order(account=ACCOUNT + 1)
+    bad = [order(account=10_000), order(symbol="OTHER"), order(override=1), {"symbol": "DEMO"}, body]
+
+    def life(url):
+        """The answers about one order, from its start to a second cancel. Numbers count from its own first ones."""
+        status, first = request("POST", f"{url}/orders", body)
+        assert status == 200, first
+        order_id, sequence = first["reports"][0]["order_id"], first["sequence"]
+        orders, events = f"/orders?account={ACCOUNT + 1}", f"/events?order_id={order_id}"
+        record = request("GET", url + events)[1]["events"][0]["record"]
+        base = {"order_id": order_id, "sequence": sequence, "record": record}
+
+        def own(x):
+            if isinstance(x, list):
+                return [own(y) for y in x]
+            if isinstance(x, dict):
+                return {k: v - base[k] if k in base else own(v) for k, v in x.items() if k != "oldest_record"}
+            return x
+
+        cancel = f"/orders/{order_id}?symbol=DEMO&account="
+        steps = [("GET", orders), ("GET", events), ("DELETE", cancel + "10000"),
+                 ("DELETE", f"/orders/{order_id}?symbol=DEMO"), ("DELETE", "/orders/x?symbol=DEMO&account=1"),
+                 ("DELETE", cancel + "2"),  # of another account: no report
+                 ("DELETE", cancel + str(ACCOUNT + 1)), ("DELETE", f"/orders/{order_id + 1000}?symbol=DEMO&account=1"),
+                 ("GET", orders), ("GET", events), ("GET", events + "&limit=2"), ("GET", "/nothing")]
+        answers = [("POST", request("POST", f"{url}/orders", b)) for b in bad]
+        answers += [(path, request(method, url + path)) for method, path in steps]
+        assert request("GET", url + events)[1]["oldest_record"] >= 1
+        names = [path.replace(str(order_id), "N") for path, _ in answers]
+        return [own(first), *((name, status, own(answer)) for name, (_, (status, answer)) in zip(names, answers))]
+
+    stand_in = StandInCore()
+    try:
+        for real, ours in zip(life(core_url), life(stand_in.url), strict=True):
+            assert real == ours
+    finally:
+        stand_in.close()
 
 
 def test_unapproved_proposal_cannot_execute(service, core_url):

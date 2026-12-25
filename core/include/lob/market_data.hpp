@@ -4,7 +4,7 @@
 // The publisher answers a connect or a resnapshot request with a snapshot (the market data
 // sequence it reflects), then sends one diff per publish batch, sequence + 1 each time. The
 // client applies them in sequence; on a gap it goes stale and drops diffs until a new snapshot.
-// The matching thread (T15) feeds the publisher through the API's read model (T17, src/api).
+// The API's read model (T17, src/api) feeds the publisher with the matching thread's events.
 #include <cstddef>
 #include <deque>
 #include <map>
@@ -80,8 +80,8 @@ struct Snapshot {
 // consumer of emitted events). flush() turns the changes since the last flush into one diff;
 // the caller decides how often (throttling). Flush only between commands: an accepted GTC limit
 // counts on its level until its own fills in the same command take it off.
-// Publisher is not thread-safe: apply, flush and snapshot must run on one thread (the matching
-// thread); the edge requests snapshots through that thread.
+// Publisher is not thread-safe: apply, flush and snapshot must run on one thread (the read model's
+// feed, src/api/feed.hpp); the edge gives out snapshots from a copy that takes up each diff.
 class Publisher {
  public:
   Publisher() = default;

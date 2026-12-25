@@ -16,8 +16,12 @@ mkdir "$1/$stamp"  # no -p: never write into an existing set
 set_dir=$(cd "$1/$stamp" && pwd)
 cd "$(dirname "$0")"
 
-# Pause the writers, so the event log and the snapshots are copied at one point in time.
-mapfile -t writers < <(docker compose ps --status running --services | grep -xE 'core|ops' || true)
+# Pause the writers, so the event log and the snapshots are copied at one point in time. The core can
+# stop in the middle of a write: a start on the copy cuts a last record that is not whole, and nobody
+# got an answer for it (design-doc/02 6.4).
+writers=()
+while IFS= read -r service; do writers+=("$service"); done \
+  < <(docker compose ps --status running --services | grep -xE 'core|ops' || true)
 if ((${#writers[@]})); then
   docker compose pause "${writers[@]}"
   trap 'docker compose unpause "${writers[@]}"' EXIT
@@ -25,7 +29,8 @@ fi
 
 # shortcut: tar runs in each service's own image, so the image needs sh and tar;
 # when core or ops move to a distroless image, switch to a pinned helper image.
-docker compose run --rm --no-deps -T core tar -C /data -czf - event-log snapshots > "$set_dir/core.tar.gz"
+# Without the lock file of the event log: it is empty and belongs to the running core, not to the data.
+docker compose run --rm --no-deps -T core tar -C /data --exclude='*.lock' -czf - event-log snapshots > "$set_dir/core.tar.gz"
 docker compose run --rm --no-deps -T ops tar -C /data -czf - . > "$set_dir/ops.tar.gz"
 
 cp docker-compose.yml Caddyfile "$set_dir/"

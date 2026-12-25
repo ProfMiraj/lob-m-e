@@ -33,13 +33,43 @@ class Fnv1a64 {
   std::uint64_t h_{0xcbf29ce484222325};
 };
 
+// A run's trades, for state_hash: how many, and a hash of its own over them in order (header, then
+// every field). So a replay of a long log can add them one after another and keep none.
+class TradeHash {
+ public:
+  TradeHash(std::span<const Trade> trades = {}) {
+    for (const Trade& t : trades) add(t);
+  }
+  void add(const Trade& t) {
+    // A field added to Trade or EventHeader must be added here.
+    static_assert(sizeof(Trade) == 80 && sizeof(EventHeader) == 24);
+    ++count_;
+    h_(t.header.schema_version);
+    h_(t.header.sequence);
+    h_(t.header.ingress_ns);
+    h_(t.aggressor_id);
+    h_(t.resting_id);
+    h_(t.aggressor_side);
+    h_(t.price);
+    h_(t.quantity);
+    h_(t.aggressor_remaining);
+    h_(t.resting_remaining);
+  }
+  std::uint64_t count() const { return count_; }
+  std::uint64_t value() const { return h_.value(); }
+
+ private:
+  std::uint64_t count_{0};
+  Fnv1a64 h_;
+};
+
 // Hashes, in order: per side (bids, then asks) the levels best first (price, total, count) and
 // the resting orders in priority order (order_fields); the halt flag; the accounts by id
 // (account_fields); the risk state's live orders by id (account, side, remaining); last_id; the
-// trades in order (header, then every field). Each list is preceded by its length.
+// number of trades and their own hash (TradeHash). Each list is preceded by its length.
 template <OrderBook B>
 std::uint64_t state_hash(const B& book, const RiskState& risk, OrderId last_id,
-                         std::span<const Trade> trades) {
+                         const TradeHash& trades) {
   Fnv1a64 h;
   for (Side s : {Side::Buy, Side::Sell}) {
     const auto levels = book.depth(s, std::numeric_limits<std::size_t>::max());
@@ -70,21 +100,8 @@ std::uint64_t state_hash(const B& book, const RiskState& risk, OrderId last_id,
     h(l.remaining);
   }
   h(last_id);
-  h(trades.size());
-  // A field added to Trade or EventHeader must be added here.
-  static_assert(sizeof(Trade) == 80 && sizeof(EventHeader) == 24);
-  for (const Trade& t : trades) {
-    h(t.header.schema_version);
-    h(t.header.sequence);
-    h(t.header.ingress_ns);
-    h(t.aggressor_id);
-    h(t.resting_id);
-    h(t.aggressor_side);
-    h(t.price);
-    h(t.quantity);
-    h(t.aggressor_remaining);
-    h(t.resting_remaining);
-  }
+  h(trades.count());
+  h(trades.value());
   return h.value();
 }
 }  // namespace lob

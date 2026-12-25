@@ -1,5 +1,6 @@
 // T28: rejects by reason, ring depth and latency are visible in the metrics text, the text is valid
 // Prometheus, and it is right after a recovery (T12). Log lines are JSON.
+#include <fcntl.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -25,6 +27,7 @@
 #include "metrics/histogram.hpp"
 #include "metrics/log.hpp"
 #include "metrics/metrics.hpp"
+#include "metrics/overload_log.hpp"
 #include "prom_text.hpp"
 // The disk of this test: the event log's calls link to this fsync, not to the C library's. So a test
 // can look at the engine during a log commit.
@@ -95,6 +98,7 @@ void every_reason_listed_before_it_happens() {
   CHECK(has(t, "lob_batch_receipt_timestamp_seconds 0"));
   CHECK(has(t, "lob_last_overload_timestamp_seconds 0"));
   CHECK(has(t, "# TYPE lob_rejects_total counter"));
+  CHECK(has(t, "# TYPE lob_rate_limited_total counter\nlob_rate_limited_total 0"));
 }
 
 void rejects_by_reason_and_ring_depth_visible() {
@@ -109,6 +113,8 @@ void rejects_by_reason_and_ring_depth_visible() {
   m.on_gateway_reject(RejectReason::InvalidTick, 9 * kSec);  // not an Overload
   CHECK(has(m.render(0, 4096, stats, 0), "lob_last_overload_timestamp_seconds 0"));
   m.on_gateway_reject(RejectReason::Overload, 9 * kSec);
+  m.on_rate_limited();  // not a reject of the gateway
+  m.on_rate_limited();
   stats.last_sequence = 4;
   stats.resting_orders = 2;
   stats.batch_receipt_ns = 8 * kSec;
@@ -118,6 +124,7 @@ void rejects_by_reason_and_ring_depth_visible() {
   CHECK(has(t, rejects("gateway", RejectReason::Overload) + " 1"));
   CHECK(has(t, rejects("gateway", RejectReason::InvalidTick) + " 1"));
   CHECK(has(t, rejects("core", RejectReason::Overload) + " 0"));
+  CHECK(has(t, "lob_rate_limited_total 2"));
   CHECK(has(t, "lob_reports_total{kind=\"accepted\"} 1"));
   CHECK(has(t, "lob_reports_total{kind=\"fill\"} 2"));
   CHECK(has(t, "lob_reports_total{kind=\"cancelled\"} 1"));
@@ -154,6 +161,76 @@ void overload_from_a_full_ring_is_visible() {
   CHECK(has(t, "lob_ring_depth 4096"));
   CHECK(has(t, "lob_ring_capacity 4096"));
   CHECK(has(t, "lob_last_overload_timestamp_seconds 9"));
+}
+
+// The log of lob_core during an overload. Its order limit, 50 a second, cannot fill the ring over HTTP
+// (design-doc/02 7.2), so this fills the ring through the gateway, and nothing consumes it.
+void overload_is_logged_until_the_ring_has_room() {
+  const fs::path file = tmp.path / "stdout";
+  std::fflush(stdout);
+  const int saved = ::dup(STDOUT_FILENO);
+  const int to = ::open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  CHECK(saved >= 0 && to >= 0 && ::dup2(to, STDOUT_FILENO) == STDOUT_FILENO);
+  // The log lines so far, without their time and level.
+  const auto lines = [&file] {
+    std::ifstream in(file);
+    std::vector<std::string> out;
+    for (std::string l; std::getline(in, l);) out.push_back(l.substr(l.find("\"event\"")));
+    return out;
+  };
+  const auto await = [&lines](std::size_t n) {
+    for (int i = 0; i < 600 && lines().size() < n; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(lines().size() == n);
+  };
+  auto ring = std::make_unique<lob::gateway::CommandRing>();
+  lob::gateway::Gateway gw(vod(), *ring);
+  lob::metrics::Metrics m;
+  lob::engine::Stats stats;
+  stats.last_sequence = 7;
+  lob::ClientOrderId id = 0;
+  const auto reject = [&] {  // the next command that finds a full ring
+    for (;;)
+      if (const auto r = gw.submit({"VOD", 8, ++id, lob::Side::Buy, lob::OrderType::Limit,
+                                    lob::TimeInForce::GoodTillCancelled, "1.00", 10})) {
+        CHECK(*r == RejectReason::Overload);
+        return m.on_gateway_reject(*r, 9 * kSec);
+      }
+  };
+  {
+    const lob::metrics::OverloadLog log(m, *ring, stats);
+    reject();
+    await(1);
+    CHECK(lines()[0] ==
+          R"("event":"overload","overload_rejects":1,"ring_depth":4096,"last_sequence":7})");
+    // Two more looks: nobody sends anything new, but the ring is still full.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(lines().size() == 1);
+    CHECK(ring->try_pop());
+    await(2);
+    CHECK(lines()[1] ==
+          R"("event":"overload_cleared","overload_rejects":1,"ring_depth":4095,"last_sequence":7})");
+    reject();
+  }  // stopped at once: the last look has the second overload
+  await(3);
+  CHECK(lines()[2] ==
+        R"("event":"overload","overload_rejects":2,"ring_depth":4096,"last_sequence":7})");
+  std::fflush(stdout);
+  CHECK(::dup2(saved, STDOUT_FILENO) == STDOUT_FILENO && ::close(saved) == 0 && ::close(to) == 0);
+}
+
+// The counters and the latencies are from this time on. After a restart it is another one, which is how
+// a page knows that the numbers begin again.
+void the_start_of_the_counts_is_visible() {
+  const auto seconds = [] { return static_cast<double>(lob::gateway::now_ns() / kSec); };
+  const double before = seconds();
+  const lob::metrics::Metrics m;
+  const double after = seconds();
+  for (const std::int64_t now : {lob::gateway::now_ns(), lob::gateway::now_ns() + 100 * kSec}) {
+    const double start =
+        prom::value(prom::parse(m.render(0, 4096, {}, now)), "lob_start_timestamp_seconds");
+    CHECK(start >= before && start <= after);
+  }
 }
 
 void ring_depth_counts_waiting_commands() {
@@ -225,7 +302,8 @@ void latency_is_per_command_and_commit_is_per_batch() {
 
   const auto s = eng.stats().receipt_to_report.summary();
   CHECK(s.count == kCommands);
-  const std::int64_t rank_ms[] = {500, 990, 1000};  // of the 50th, 99th and 100th command in age
+  // Of the 50th, the 99th and, two times, the 100th command in age.
+  const std::int64_t rank_ms[] = {500, 990, 1000, 1000};
   for (std::size_t i = 0; i < s.quantile_ns.size(); ++i) {
     const auto q = static_cast<std::int64_t>(s.quantile_ns[i]);
     const std::int64_t most = rank_ms[i] * kMs + took;
@@ -407,7 +485,7 @@ void text_is_valid_prometheus() {
   const lob::metrics::Metrics m;
   lob::engine::Stats stats;
   auto t = prom::parse(m.render(0, 4096, stats, 0));
-  CHECK(t.size() == 12);
+  CHECK(t.size() == 14);
   CHECK(t.at(kReceiptToReport).type == "summary" && t.at(kLogCommit).type == "summary");
   CHECK(std::isnan(prom::value(t, kLogCommit, {{"quantile", "0.999"}})));  // no value yet
   // The HELP text says what the numbers are and how far off they can be.
@@ -427,6 +505,8 @@ void text_is_valid_prometheus() {
   CHECK(has(text, kReceiptToReport + "_count 1001"));
   CHECK(has(text, kLogCommit + "_sum 1234.567890123"));
   t = prom::parse(text);
+  const double most = prom::value(t, kReceiptToReport, {{"quantile", "1"}});  // the one slow value
+  CHECK(most >= 2 && most <= 2 + 2 / 32.0);
   CHECK(prom::value(t, kLogCommit, {{"quantile", "0.5"}}) >= 1234.567890123);
 }
 
@@ -491,6 +571,8 @@ int main() {
   every_reason_listed_before_it_happens();
   rejects_by_reason_and_ring_depth_visible();
   overload_from_a_full_ring_is_visible();
+  overload_is_logged_until_the_ring_has_room();
+  the_start_of_the_counts_is_visible();
   ring_depth_counts_waiting_commands();
   quantiles_stay_within_the_stated_bound();
   latency_is_per_command_and_commit_is_per_batch();
