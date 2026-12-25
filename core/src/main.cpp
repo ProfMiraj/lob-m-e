@@ -1,6 +1,7 @@
 // lob_core: recovers one instrument's state from its snapshot and event log, runs its matching
 // engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
-// its ring through the API edge (T17); until then nothing feeds it.
+// its ring through the API edge (T17, core/src/api); until its server (T17 part 2) listens,
+// nothing feeds it.
 #include <pthread.h>
 #include <chrono>
 #include <csignal>
@@ -8,6 +9,8 @@
 #include <iostream>
 #include <memory>
 #include <utility>
+#include <vector>
+#include "api/api.hpp"
 #include "engine/engine.hpp"
 #include "log/recovery.hpp"
 int main() {
@@ -28,10 +31,16 @@ int main() {
     // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
     const auto start = std::chrono::steady_clock::now();
     auto recovered = lob::recovery::recover(log, snapshot);
-    // T17 routes the reports to the requesters, and starts its gateway at last_sequence + 1.
-    lob::engine::Engine engine(ins, *ring, log, [](const lob::engine::ExecutionReport&) {},
-                               std::move(recovered.state), snapshot);
+    // The engine feeds the API's read model: reports back to the requests, events into market
+    // data. Declared before the engine, the model outlives it.
+    lob::api::ReadModel model(recovered.state, recovered.last_trades);
+    lob::engine::Engine engine(
+        ins, *ring, log, [&model](const lob::engine::ExecutionReport& r) { model.on_report(r); },
+        [&model](const std::vector<lob::Event>& e) { model.on_batch(e); },
+        std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
+    // The only producer; part 2 serves api.handle, and starts the gateway at last_sequence + 1.
+    lob::api::Api api(ins, *ring, model);
     if (!recovered.snapshot_refused.empty())
       std::cerr << "lob-m-e core: " << recovered.snapshot_refused
                 << "; replayed the whole log instead" << std::endl;

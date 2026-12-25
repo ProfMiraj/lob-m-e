@@ -123,13 +123,13 @@ Code `core/src/engine/engine.{hpp,cpp}` (namespace `lob::engine`); tests `core/t
   3. The command's events go to `eventlog::Writer::append`.
   4. The events become execution reports, held back for now.
 
-  After the batch, `commit()` writes the log and calls `fsync` once (group commit, 6.1). Then the reports of the whole batch go to the `ReportSink`, in order. No report leaves before its command is durable. When the ring is empty, the thread sleeps 50 us before it polls again. The batch size of 64 and the 50 us sleep are not tuned: T18 measures them.
-- **Execution reports** (`ExecutionReport`) are derived from events. Each report goes to one order's owner. `OrderAccepted`, `OrderAmended`, `OrderCancelled` and `OrderExpired` give one report each. A `Trade` gives two: one for the aggressor, then one for the resting order. An `OrderRejected` gives one report to the account in the event. For a new order, or a cancel or amend of an id that is not resting, that is the requester's account. For an amend refused by the risk checks (`lob::submit`, `risk.hpp`) or by the book (`InvalidQuantity`), it is the order owner's account, not the requester's. Each report carries the command's sequence, the account, the client order id, the order id, the price, the quantity, the lots still open and the reject or STP reason. Trades and cancels name only an order id, so the engine keeps the account and client order id of each open order. It drops them when the order reaches zero open lots. The sink runs on the matching thread and must not throw. T17 routes reports to the client connections.
+  After the batch, `commit()` writes the log and calls `fsync` once (group commit, 6.1). Then the reports of the whole batch go to the `ReportSink`, in order, and after them the batch's events go to the `EventSink` (section 7). A snapshot that is due (6.4) comes last. No report leaves before its command is durable. When the ring is empty, the thread sleeps 50 us before it polls again. The batch size of 64 and the 50 us sleep are not tuned: T18 measures them.
+- **Execution reports** (`ExecutionReport`) are derived from events. Each report goes to one order's owner. `OrderAccepted`, `OrderAmended`, `OrderCancelled` and `OrderExpired` give one report each. A `Trade` gives two: one for the aggressor, then one for the resting order. An `OrderRejected` gives one report to the account in the event. For a new order, or a cancel or amend of an id that is not resting, that is the requester's account. For an amend refused by the risk checks (`lob::submit`, `risk.hpp`) or by the book (`InvalidQuantity`), it is the order owner's account, not the requester's. Each report carries the command's sequence, the account, the client order id, the order id, the price, the quantity, the lots still open and the reject or STP reason. Trades and cancels name only an order id, so the engine keeps the account and client order id of each open order. It drops them when the order reaches zero open lots. The sink runs on the matching thread and must not throw. The API read model (section 7) hands the reports to the request that waits for them.
 - **Gateway rejects** are responses from `Gateway::submit`. They never reach the ring, so they have no event and no report (6.1).
 - **Shutdown (drain).** Stop the producer first (the gateway or API). Then `stop()` sets a flag and joins the thread. The thread reads the flag before it pops. After it sees the flag, it keeps taking batches until a pop finds the ring empty. So every command pushed before `stop()` is matched, logged, committed and reported before `stop()` returns, and the ring is left empty. A second `stop()` does nothing. The destructor calls `stop()`. `lob_core` blocks SIGINT and SIGTERM, waits for one, calls `stop()` and exits with 0. Tested in `stop_drains_the_ring`; the end-to-end path is tested in `order_trade_report_end_to_end`.
 - **Failure (fail-stop).** A log write or `fsync` failure, or a broken invariant (an exception on the matching thread), ends the process. No command after the last commit was acknowledged. The next start recovers from the log (6.4).
 - **Restart.** `Engine` starts from the `snapshot::State` that recovery rebuilt (6.4): the book, the risk state, the order ids and the owners of the resting orders. It refuses a state that does not cover the whole log.
-- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), account ownership checks on cancel and amend (decision pending), market data (T16), the HTTP and WebSocket edge, the container entry point and health (T17), and metrics (T28).
+- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), account ownership checks on cancel and amend (decision pending), the HTTP and WebSocket server, the container entry point and health (T17 part 2), and metrics (T28).
 
 ### 6.3 Snapshot as built (T10)
 
@@ -148,12 +148,12 @@ Code `core/src/log/snapshot.{hpp,cpp}` (namespace `lob::snapshot`, in library `l
 
 Code `core/src/log/recovery.{hpp,cpp}` (namespace `lob::recovery`, in library `lob_log`), the snapshot schedule in `core/src/engine/engine.cpp`; tests `core/tests/test_recovery.cpp`; runbook and drill in `docs/runbooks/crash-recovery.md`.
 
-- **Order at start.** `lob_core` calls `recovery::recover(log, snapshot)`, then starts `Engine` on the state it returns, then may open the gateway. If recovery throws, the process prints the reason and exits with 1: no engine runs and no gateway opens.
+- **Order at start.** `lob_core` calls `recovery::recover(log, snapshot)`, then builds the API read model from the state it returns (section 7) and starts `Engine` on that state, then may open the gateway. If recovery throws, the process prints the reason and exits with 1: no engine runs and no gateway opens.
   1. Read the snapshot. An invalid one (6.3) is not used: the log holds every record, so recovery replays it from record 1 and reports why.
   2. Scan the log, apply the records after the snapshot (`State::apply`, 6.3), and note the last record that ends a command.
   3. Refuse to start if acknowledged records may be gone (below).
   4. Cut the log after the last whole command, with `fsync`. The bytes after it come from a commit that did not finish, so nothing in them was acknowledged.
-  5. Build the state with `replay::run` (T11), which reads the cut log again and must find it clean, and compute its state hash.
+  5. Build the state with `replay::run` (T11), which reads the cut log again and must find it clean, and compute its state hash. Keep the last 100 trades of this read for the API read model: the snapshot holds no trades.
 - **What is verified:** the CRC of every log record and of the snapshot, the content of the snapshot (6.3), and that the matching code emits exactly the logged events for every record after the snapshot. `lob_replay <log> --live-hash <hash>` repeats the check from record 1, without the snapshot.
 - **When it refuses.** The log is `Corrupt` or `OutOfOrder`, or disagrees with the matching code. Or the log ends before the snapshot's record: a snapshot covers committed records only, so those records were committed and are missing. A replay of the shorter log would lose acknowledged orders without a sign. A refusal changes no file.
 - **What survives a crash.** Every acknowledged command. A command that was logged but not yet acknowledged can survive too, so a client without an answer does not know the result of its order.
@@ -173,6 +173,8 @@ WebSocket:
 - Then diffs: level changes, trades, metrics, each sequenced.
 - Client detects gap: request resnapshot, mark stale until snapshot arrives.
 - Server throttles/coalesces book/metrics updates for rendering; trades tape bounded.
+
+As built (T17 part 1): the contract, with tested examples, is `docs/api.md`; the handlers are `core/src/api/` and open no socket. The engine's `EventSink` hands each committed batch's events to the API read model on the matching thread, which feeds `md::Publisher`, flushes one diff per batch and keeps a copy of the published state for API threads. After a restart the read model starts from the state and the last trades that recovery returns (6.4): the resting orders, the positions, the trade tape, and a market data sequence that starts at the log's last command sequence (`docs/api.md`, "After a restart"). The server (HTTP, WebSocket framing, health probe) is part 2.
 
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
 Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
@@ -228,7 +230,7 @@ Benchmarks separate from live metrics: controlled seeded workloads, known hardwa
 
 - Unit: book levels, FIFO, amend/cancel, STP, risk, tick conversion.
 - Property/invariant: random command streams, invariants after each operation (T07: seeded, `core/tests/test_property.cpp`; CI `property-long` runs 100000 commands per seed).
-- Differential: A vs B book, core vs simple reference matcher, same events/trades/final book (T08: core A vs reference, `core/tests/test_differential.cpp`; CI `property-long` runs 100000 commands per seed).
+- Differential: A vs B book, core vs simple reference matcher, same events/trades/final book (T08 and T20: core A and core B vs reference, `core/tests/test_differential.cpp`; CI `property-long` runs 100000 commands per seed).
 - Replay: live run hash equals replay hash, snapshot+delta equals full replay.
 - Recovery: kill process, restart, recovered state equals pre-kill acknowledged state.
 - Load/benchmark: seeded mixes, latency percentiles, throughput, overload behaviour.

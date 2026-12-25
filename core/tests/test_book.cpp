@@ -92,6 +92,27 @@ void fifo_preserved() {
   check_index(b);
 }
 
+// The book's own refusals that lob::match and lob::amend_order never reach, since they look at the
+// book first. Each gives its event and changes nothing. Then depth's n on the sell side.
+template <class B>
+void refused_fill_and_amend() {
+  B b = test::make_book<B>();
+  const EventHeader h{kEventSchemaVersion, 5, 6};
+  const auto refused = [&](OrderId id, ClientOrderId client, AccountId account, RejectReason why) {
+    return Event{OrderRejected{h, id, client, account, why}};
+  };
+  CHECK(b.add(resting(1, Side::Sell, 100, 5)) && b.add(resting(2, Side::Sell, 101, 2)));
+  const auto orders = b.orders(Side::Sell);
+  const auto levels = b.depth(Side::Sell, 5);
+  Order sell = resting(8, Side::Sell, 100, 1), dead = resting(9, Side::Buy, 100, 1);
+  dead.state = OrderState::Received;
+  CHECK(b.fill(sell, h) == refused(8, 8, 1, RejectReason::InvalidState));  // no bids
+  CHECK(b.fill(dead, h) == refused(9, 9, 1, RejectReason::InvalidState));
+  CHECK(b.amend(7, 100, 1, h) == refused(7, 0, 0, RejectReason::UnknownOrder));
+  CHECK(b.orders(Side::Sell) == orders && b.depth(Side::Sell, 5) == levels && b.size() == 2);
+  CHECK(b.depth(Side::Sell, 1) == (std::vector<LevelView>{{100, 5, 1}}));
+}
+
 // All three clauses on seeded random add/remove streams, checked after every operation against
 // a reference model: arrival-ordered resting orders, stable-sorted by price priority.
 std::vector<Order> expected_orders(const std::vector<Order>& ref, Side s) {
@@ -157,6 +178,7 @@ template <class B>
 void all_cases() {
   best_and_depth_known_book<B>();
   fifo_preserved<B>();
+  refused_fill_and_amend<B>();
   seeded_streams<B>();
 }
 }  // namespace

@@ -29,6 +29,7 @@
 #include <vector>
 #include "check.hpp"
 #include "engine/engine.hpp"
+#include "lob/market_data.hpp"
 #include "lob/state_hash.hpp"
 #include "log/recovery.hpp"
 #include "seeded_workload.hpp"
@@ -85,10 +86,11 @@ struct Point {
 struct Run {
   fs::path log, snap;  // the snapshot was taken after command kSnapshotAt
   std::vector<Point> points;
+  std::vector<Trade> trades;  // every trade, in order
 };
 constexpr std::size_t kCommands = 300, kSnapshotAt = 150;
 Run seeded_run(const TempDir& tmp, const std::string& name) {
-  Run r{tmp.path / (name + ".log"), tmp.path / (name + ".snap"), {}};
+  Run r{tmp.path / (name + ".log"), tmp.path / (name + ".snap"), {}, {}};
   test::Engine e(r.log, 12);
   for (std::size_t i = 1; i <= kCommands; ++i) {
     e.step();
@@ -99,6 +101,7 @@ Run seeded_run(const TempDir& tmp, const std::string& name) {
     r.points.push_back({fs::file_size(r.log), e.s.record, e.s.sequence, hex});
     if (i == kSnapshotAt) snapshot::write(r.snap, e.s, e.log, 1);
   }
+  r.trades = e.trades;
   return r;
 }
 
@@ -136,6 +139,11 @@ void snapshot_or_full_replay_give_one_state(const TempDir& tmp) {
   const auto without = recovery::recover(run.log, tmp.path / "none.snap");
   CHECK(without.snapshot_record == 0 && without.state_hash == end.hash);
   CHECK(without.snapshot_refused.empty());
+  // The last trades come from the log, so the snapshot does not hide the ones before it.
+  const auto kept = std::min(run.trades.size(), md::kTapeLength);
+  CHECK(kept > 0 && with.last_trades == without.last_trades);
+  CHECK(with.last_trades == std::vector<Trade>(run.trades.end() - static_cast<std::ptrdiff_t>(kept),
+                                               run.trades.end()));
 
   Bytes b = bytes(run.snap);
   b[b.size() / 2] ^= 1;
@@ -197,7 +205,7 @@ void engine_resumes_the_recovered_state(const TempDir& tmp) {
   CHECK(rec.last_sequence == 1 && rec.state.last_id == 1);
   std::vector<ExecutionReport> got;
   engine::Engine again(demo(), *ring, log, [&](const ExecutionReport& r) { got.push_back(r); },
-                       std::move(rec.state), snap);
+                       {}, std::move(rec.state), snap);
   CHECK(ring->try_push(order(rec.last_sequence + 1, 2, 21, kBuy)));
   again.stop();
   const std::vector<ExecutionReport> want{
@@ -243,7 +251,7 @@ int load(std::uint64_t seed) {
         std::printf("%" PRIu64 " %" PRIu64 " %d %" PRId64 "\n", r.sequence, r.order_id,
                     static_cast<int>(r.kind), r.remaining);
       },
-      std::move(rec.state), snap);
+      {}, std::move(rec.state), snap);
   std::mt19937_64 rng(seed);
   const auto pick = [&](std::uint64_t n) { return rng() % n; };
   // shortcut: stamps the sequence itself; use the Gateway once it can start past sequence 1.

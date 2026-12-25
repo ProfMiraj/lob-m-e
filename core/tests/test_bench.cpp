@@ -1,6 +1,9 @@
 // T18 acceptance: the benchmark harness (core/bench) at a tiny N. No latency value is checked:
 // only that the method is recorded, the two latency sections are separate, and a run reproduces.
+// CMake builds this file twice (T21): test_bench on Book A, test_bench_b on Book B, where main()
+// runs the T21 checks only.
 #include <unistd.h>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -9,12 +12,24 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 #include "bench/bench.hpp"
 #include "check.hpp"
+#include "engine/engine.hpp"
 using namespace lob;
 namespace fs = std::filesystem;
 namespace {
+#ifdef LOB_BOOK_B
+constexpr bool kBookB = true;
+#else
+constexpr bool kBookB = false;
+#endif
+// Only Book A's engine takes a recovered state and a snapshot file (T12). With Book B, which has no
+// snapshots, such a call does not compile (engine.hpp).
+static_assert(std::is_constructible_v<engine::Engine, Instrument, gateway::CommandRing&, fs::path,
+                                      engine::ReportSink, engine::EventSink, engine::State,
+                                      fs::path> == !kBookB);
 struct TempDir {
   fs::path path = fs::temp_directory_path() / ("lob-bench-" + std::to_string(::getpid()));
   TempDir() {
@@ -60,8 +75,8 @@ void method_recorded_with_every_result() {
   const std::string json = bench::to_json(r);
   const std::string method = object(json, "method");
   for (const char* key :
-       {"mix", "seed", "commands", "warmup", "reps", "rate_cmds_per_s", "new_pct", "cancel_pct",
-        "amend_pct", "cross_pct", "market_pct", "price_levels", "accounts", "symbols",
+       {"book", "mix", "seed", "commands", "warmup", "reps", "rate_cmds_per_s", "new_pct",
+        "cancel_pct", "amend_pct", "cross_pct", "market_pct", "price_levels", "accounts", "symbols",
         "stream_hash", "clock", "clock_resolution_ns", "percentiles", "cpu", "cores", "os",
         "compiler", "build_type", "flags", "git_sha", "invariants", "log_fsync", "log_dir",
         "pinning", "started_utc"}) {
@@ -133,6 +148,33 @@ void reproducible_from_seed_and_command() {
   }
 }
 
+// T21 clause 1: for each mix, both books take the same stream and give the same counts. The
+// values are pinned, so test_bench and test_bench_b compare with the same ones. Book A gave them
+// before the harness could run Book B. A result names its book in the method, the core definition
+// and the summary. One repetition: run() itself checks end-to-end against core.
+void both_books_give_the_pinned_stream_and_counts() {
+  const std::string book = kBookB ? "Book B ArrayBook" : "Book A MapBook";
+  struct Pinned {
+    std::string_view mix;
+    std::uint64_t stream_hash;
+    bench::Counts counts;  // events, trades, rejects, reports
+  };
+  constexpr std::array<Pinned, bench::kMixes.size()> kPinned{{
+      {"balanced", 0xcc7e52f8e3d9c3bd, {2506, 437, 492, 2943}},
+      {"aggressive", 0x2cf03f0c681ee7f9, {3223, 1005, 539, 4228}},
+      {"cancel-heavy", 0xf3a15075ff9b4961, {2061, 46, 62, 2107}},
+  }};
+  for (const auto& p : kPinned) {
+    const auto r = bench::run({std::string(p.mix), 7, 2000, 0, 1, 0, tmp.path});
+    CHECK(r.stream_hash == p.stream_hash);
+    CHECK(r.counts == p.counts);
+    const std::string json = bench::to_json(r);
+    CHECK(object(json, "method").find("\"book\": \"" + book + "\"") != std::string::npos);
+    CHECK(json.find("match, " + book + ")") != std::string::npos);
+    CHECK(bench::summary(r).find(book) != std::string::npos);
+  }
+}
+
 void bad_config_is_refused() {
   for (const auto& c : {tiny("no-such-mix"), bench::Config{"balanced", 1, 0, 0, 1, 0, tmp.path},
                         bench::Config{"balanced", 1, 10, 0, 0, 0, tmp.path}}) {
@@ -148,6 +190,11 @@ void bad_config_is_refused() {
 }  // namespace
 
 int main() {
+  both_books_give_the_pinned_stream_and_counts();
+  std::puts("bench: each mix gives the stream and counts pinned for both books");
+  // The rest tests the harness, the same code for both books. Book B has a level per tick of the
+  // wide "BENCH" band, 2 million in all, and under ASan each new book takes seconds.
+  if (kBookB) return 0;
   percentiles_are_exact();
   method_recorded_with_every_result();
   core_and_end_to_end_reported_separately();
