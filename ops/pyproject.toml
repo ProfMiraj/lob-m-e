@@ -4,7 +4,7 @@ build-backend="setuptools.build_meta"
 [project]
 name="lob-ops"
 version="0.1.0"
-description="LLM ops layer at edges: retrieval, MCP read tools, HITL (skeleton)"
+description="LLM ops layer at edges: retrieval, MCP read tools, HITL"
 requires-python=">=3.11"
 dependencies=[]
 [tool.setuptools.packages.find]

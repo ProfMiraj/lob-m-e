@@ -6,7 +6,7 @@ Claim boundary: portfolio/showcase system proving design, correctness and measur
 
 ## 1. Project definition
 
-A production-shaped, single-node limit order book and matching engine in C++20, with a Python research/ops layer and a finance-terminal React frontend, deployed always-on for £0 on an Oracle Cloud Always Free Arm VM via Docker Compose and Caddy. It accepts sequenced order commands for configured instruments, maintains a price-time-priority book in integer ticks, matches limit/market orders with partial fills, cancels and amends under deterministic rules including self-trade prevention and risk limits, records every decision in an append-only event log that replays to identical state, and reports book depth, trades, position and p50/p99 latency/throughput from measured benchmarks. It deliberately excludes price prediction, custody, clearing, settlement and multi-venue routing. Internally it is a modular monolith with a single-threaded deterministic matching core fed by a gateway through an SPSC ring buffer, symbol-sharded by design, Kafka downstream only as an optional profile, and an LLM operations layer at the edges that never touches matching, risk enforcement or the latency path.
+A production-shaped, single-node limit order book and matching engine in C++20, with a Python research/ops layer and a finance-terminal React frontend, designed to run always-on for £0 on an Oracle Cloud Always Free Arm VM via Docker Compose and Caddy (not deployed yet). It accepts sequenced order commands for configured instruments, maintains a price-time-priority book in integer ticks, matches limit/market orders with partial fills, cancels and amends under deterministic rules including self-trade prevention and risk limits, records every decision in an append-only event log that replays to identical state, and reports book depth, trades, position and p50/p99 latency/throughput from measured benchmarks. It deliberately excludes price prediction, custody, clearing, settlement and multi-venue routing. Internally it is a modular monolith with a single-threaded deterministic matching core fed by a gateway through an SPSC ring buffer, symbol-sharded by design, Kafka downstream only as an optional profile, and an LLM operations layer at the edges that never touches matching, risk enforcement or the latency path.
 
 ## 2. First principles
 
@@ -86,8 +86,8 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 
 ### 4.5 Market data / reporting
 - Depth snapshot + incremental diffs, sequence numbers, gap detection and resnapshot.
-- Trades tape, best bid/ask, spread, mid.
-- Position and risk usage per account/symbol.
+- Trades tape, best bid/ask, spread, mid. As built, the API serves no spread and no mid.
+- Position and risk usage per account/symbol. As built, the API serves the position only.
 - Metrics: throughput, core latency, end-to-end latency, reject counts by reason, queue depth.
 
 ### 4.6 Python research/ops layer
@@ -96,7 +96,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 
 ### 4.7 LLM operations layer (edges only)
 - Evaluated retrieval over incidents, runbooks, reference data, design docs. Retrieval quality gated with labelled queries, e.g. nDCG/recall, mirroring financial-series retrieval discipline.
-- Read-mostly MCP tools: show book, explain reject, search events, summarise incident, compare replay hashes. Allowlist, audit log, no direct book mutation.
+- Read-mostly MCP tools: show book, explain reject, search events, show replay status, show benchmark summary. Allowlist, audit log, no direct book mutation.
 - Incident automation with human-in-the-loop approval: LLM drafts, human approves in frontend, backend executes approved action and audits actor/action/time.
 - Post-trade/backtest analysis narrating measured numbers only, no invented alpha.
 - Failure isolation: LLM/retrieval/MCP down means matching continues.
@@ -109,7 +109,7 @@ Shell and design system (T22, `frontend/src/styles.css`, `frontend/src/Panel.tsx
 - Type: 12px monospace base, `font-variant-numeric: tabular-nums` on `body`, 1px/6px cell padding.
 - Colour tokens, one meaning each: `--bid` bid/buy/up, `--ask` ask/sell/down, `--warn` warning/degraded, `--stale` no data/stale, `--info` focus/selection/current route. Text tokens meet WCAG AA (4.5:1) on the panel background.
 - Keyboard: keys `1`-`7` open `/`, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`, ignored with Alt/Ctrl/Meta or while typing in a field. Nav links carry `aria-keyshortcuts`; Tab/Enter and browser Back/Forward work. No router dependency: a pathname switch with `history.pushState`.
-- A panel with no backend data shows its column headers and an explicit `NO DATA · <task or reason>` line, never sample values. The top bar shows the market data feed state (T23, `frontend/src/feed.ts`): `FEED NOT CONNECTED`, `FEED STALE` or `FEED LIVE`. When the feed is not live, `/` and `/book` keep the last known data in the stale colour, marked `LAST KNOWN DATA, NOT LIVE`.
+- A panel with no backend data shows its column headers and an explicit `NO DATA · <reason>` line, never sample values. The top bar shows the market data feed state (T23, `frontend/src/feed.ts`): `FEED NOT CONNECTED`, `FEED STALE` or `FEED LIVE`. When the feed is not live, `/` and `/book` keep the last known data in the stale colour, marked `LAST KNOWN DATA, NOT LIVE`.
 
 ### 4.9 Deployment/operability
 Oracle Always Free Arm VM, Docker Compose services, Caddy HTTPS reverse proxy, GitHub CI, health checks, structured logs, metrics, backups of event log/snapshots off-box, restart recovery by replay. Kafka optional profile downstream.
@@ -135,7 +135,7 @@ Invariants:
 
 Checked in code (`lob::InvariantChecker`, `core/include/lob/invariants.hpp`, T07). After each command the checker compares the book, read only through `lob::OrderBook`, with the events of every command so far. It checks that: each command has at least one event, and all of them carry its sequence; each order conserves quantity (traded + cancelled + resting = its current quantity, amendments included), so nothing is over-filled, and each trade's, amend's and cancel's remaining agrees; the book, its index (`find`, `front`, `best`, `size`) and the accepted, still-live orders agree; orders within a level are in time priority (accept order; an amend that moves an order puts it last); each level's total and count match its orders, and levels are in price order; the book is uncrossed. Price-time priority between levels during a sweep, and STP, are checked by the scenario tests (T04, T06), not by the checker.
 
-The checker has a compile-time switch, `LOB_INVARIANTS`. It is off unless a target defines it to 1. CMake defines it on every core test target only, so `lob_core` and the release benchmark build (T18) compile `check` to `return nullptr` and keep no state (`core/tests/test_invariants_off.cpp` shows this).
+The checker has a compile-time switch, `LOB_INVARIANTS`. It is off unless a target defines it to 1. Without it, `check` compiles to `return nullptr` and keeps no state (`core/tests/test_invariants_off.cpp` shows this). CMake defines it on every core test target only. `lob_core` and the release benchmark build (T18) do not use the checker.
 
 The property test (`core/tests/test_property.cpp`) sends seeded random command streams through `lob::submit` and runs the checker after every command, once over Book A and once over Book B (T20); both runs must give the same counts. The streams mix new limit and market orders (GTC, IOC, and FOK, which is rejected), cancels and amends of resting, terminal and unknown ids, prices just outside the band, and four accounts, so STP fires often. ctest runs 3000 commands for each of seeds 1, 2 and 3. CI's `property-long` job runs 100000 commands for each of seeds 101 to 105 and logs one line per seed and book. A failure prints its seed and command index, and `test_property <commands> <seed>` replays it. The generator uses only the raw output of `std::mt19937_64`, never a `std::` distribution (those differ between standard libraries), so a stream depends only on the seed and the code.
 
@@ -152,7 +152,7 @@ The property test (`core/tests/test_property.cpp`) sends seeded random command s
 
 In code (`lob::match`, `core/include/lob/matching.hpp`, T04): one template over `lob::OrderBook`. It accepts the order, fills while the best opposite price crosses, then rests a GTC limit remainder or cancels (`OrderCancelled`) the remainder of a market order, whatever its time in force, or of an IOC limit. All of one command's events carry its sequence, in emission order: accepted, trades, cancelled. The risk checks (T06) run before it; STP is checked inside its fill loop (`lob::execute`), before each fill; FOK is rejected by the risk checks.
 
-Cancel and amend in code (`lob::cancel_order`, `lob::amend_order`, same header, T05) act only on a resting order. Any other id is rejected `AlreadyTerminal` if the engine issued it and `UnknownOrder` otherwise. The engine issues order ids densely from 1, so ids 1..`last_id` were issued, and an issued id that is not resting has reached a terminal state; no list of past orders is kept. Cancel emits `OrderCancelled` with the lots left. Amend sets the new price and new total quantity (filled lots included; a total at or below the filled lots is rejected `InvalidQuantity`) under the queue-position rule above: a total no larger at the same price keeps the order's place, anything else moves it to the back of the level at its new price. If the new price crosses, the amended order trades at once as the aggressor, at resting prices, through the same loop as `match`, and its remainder rests. Events, all with the amend's sequence: `OrderAmended`, then one `Trade` per fill. Account ownership of the order is not checked yet (decision pending); `detail::target` is the one place it goes.
+Cancel and amend in code (`lob::cancel_order`, `lob::amend_order`, same header, T05) act only on a resting order. Any other id is rejected `AlreadyTerminal` if the engine issued it and `UnknownOrder` otherwise. The engine issues order ids densely from 1, so ids 1..`last_id` were issued, and an issued id that is not resting has reached a terminal state; no list of past orders is kept. Cancel emits `OrderCancelled` with the lots left. Amend sets the new price and new total quantity (filled lots included; a total at or below the filled lots is rejected `InvalidQuantity`) under the queue-position rule above: a total no larger at the same price keeps the order's place, anything else moves it to the back of the level at its new price. If the new price crosses, the amended order trades at once as the aggressor, at resting prices, through the same loop as `match`, and its remainder rests, unless STP stops it (next paragraph). Events, all with the amend's sequence: `OrderAmended`, then one `Trade` per fill, then `OrderCancelled` after an STP stop. Account ownership of the order is not checked yet (decision pending); `detail::target` is the one place it goes.
 
 STP in code (`lob::execute`, T06). The partial self-cross rule, specified by `core/tests/test_risk.cpp` (`stp_cancel_newest`): before each fill the loop looks at the first resting order in priority on the other side (`OrderBook::front`). If it crosses and belongs to the incoming order's account, the incoming order's remainder is cancelled (`OrderCancelled`, reason `SelfTradePrevention`) and the resting order stays untouched. Fills made before that point stand. The loop never skips the own order to reach orders behind it. This holds for any type and time in force, GTC included, so a remainder never rests into a crossed book, and for an amend that crosses. A whole self-cross (the own order is first) gives `OrderAccepted` then `OrderCancelled` with the full quantity and no trade. An incoming order filled by others before it reaches its own order, or whose own order does not cross, gets no STP. The incoming order is accepted before matching, so a self-cross is a cancel, not a reject.
 
@@ -185,7 +185,7 @@ Differential test in code (T08, `core/tests/test_differential.cpp`). The referen
 Report measured numbers only, with method:
 - Workload: seeded order flow mix, symbol count, book depth, cancel/amend ratio.
 - Environment: CPU, cores, compiler, flags, OS, pinning/governor if used.
-- Core latency: ring dequeue to event emission.
+- Core latency: ring dequeue to event emission. As built (T18), the clock starts at `lob::submit`, after the dequeue.
 - End-to-end latency: gateway receipt to event publication. Reported separately, never blended.
 - Percentiles p50/p90/p99/p99.9/max, throughput orders/events per second, repetitions, median and spread.
 - Oracle VM numbers labelled operability/demo only, not benchmark claims.
@@ -194,7 +194,7 @@ Report measured numbers only, with method:
 ## 9. Failure modes
 
 - Crash before log flush: acknowledgement semantics define what may be lost; no acknowledged order lost is the target, group commit trade-off documented.
-- Ring full: overload reject, metric/alert.
+- Ring full: overload reject, metric and log line.
 - Kafka down: matching continues, downstream catches up from log.
 - Frontend disconnect/gap: resnapshot.
 - LLM/retrieval down: ops degraded, matching unaffected.

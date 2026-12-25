@@ -86,7 +86,7 @@ class Feed {
   }
 
   private receive(data: string) {
-    // The contract has no heartbeat, so a quiet market looks like a dead link. Ask for a snapshot:
+    // A page sees no pings, so a quiet market looks like a dead link. Ask for a snapshot:
     // no answer means that the link is dead.
     this.after(SILENCE_MS, () => {
       this.resnapshot();

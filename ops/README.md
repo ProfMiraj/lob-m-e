@@ -1,6 +1,6 @@
 # Ops layer
 
-Python skeleton for evaluated retrieval, MCP read-only tools and HITL incident flow (T30-T33). Edges only; matching continues if this layer is down.
+Python services beside the core: evaluated retrieval, MCP read-only tools, the approval queue, the health check and the Kafka publisher (T28-T32). Edges only; matching continues if this layer is down.
 
 ## Retrieval (T31)
 
