@@ -39,6 +39,11 @@ describe('T22 clause 2: dense terminal, no consumer cards or hero', () => {
     expect(Number(body.match(/font(?:-size)?:\s*(\d+)px/)?.[1])).toBeLessThanOrEqual(13);
   });
 
+  it('stylesheet: 4px between two panels, and 1px above and below the text of a table cell', () => {
+    expect(css).toMatch(/^\.grid \{[^}]*\bgap: 4px;/m);
+    expect(css).toMatch(/^\.panel th, \.panel td \{[^}]*\bpadding: 1px 6px;/m);
+  });
+
   it('stylesheet: the border of a field has a contrast of 3:1 with both sides of it (WCAG 1.4.11)', () => {
     const colour = (name: string) => css.match(new RegExp(`--${name}: (#[0-9a-f]{6});`))![1];
     const luminance = (hex: string) => {
