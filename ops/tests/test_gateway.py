@@ -1,5 +1,6 @@
 """The client that sends an approved action to the core: a reject is a result, a missing answer is not a success."""
 import json
+import re
 
 import pytest
 from core_stand_in import StandInCore
@@ -36,6 +37,13 @@ def test_a_core_reject_is_the_result_with_its_reason(core):
     assert again["message"] == "rejected by the core; see reports"
 
 
+def test_an_order_of_another_account_is_unknown(core):
+    """The core has no owner check yet: it cancels the order, and shows account 4 no report of an order of account 3."""
+    result = CoreGateway(core.url).submit({**CANCEL, "account": 4})
+    assert core.orders[1]["remaining"] == 0
+    assert (result["status"], result["reason"], result["sequence"]) == ("unknown", "http_200", 2)
+
+
 def error(code, **more):
     return json.dumps({"error": code, "message": "text", **more}).encode()
 
@@ -54,6 +62,8 @@ def error(code, **more):
     ((200, b'{"sequence": 2, "reports": []}'), "unknown", "http_200"),  # a success must show the cancel
     ((200, b'{"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 8}]}'), "unknown", "http_200"),
     ((200, b'{"sequence": 2, "reports": 5}'), "unknown", "http_200"),
+    ((500, b'{"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1}]}'), "unknown", "http_500"),
+    ((503, error("starting")), "unknown", "starting"),  # only overload says that nothing reached the core
     ((422, b'{"error": 5}'), "unknown", "http_422"),
     ((200, b"[" * 60_000), "unknown", "http_200"),
 ])
@@ -62,7 +72,8 @@ def test_only_a_clear_answer_is_a_success_or_a_reject(core, answer, status, reas
     result = CoreGateway(core.url).submit(CANCEL)
     assert (result["status"], result["reason"]) == (status, reason)
     assert len(core.cancels) == 1
-    assert result.get("sequence") == (9 if reason == "report_timeout" else None)
+    in_the_answer = re.search(rb'"sequence": (\d)', answer[1])  # it points to the record in the core's log
+    assert result.get("sequence") == (int(in_the_answer[1]) if in_the_answer else None)
 
 
 def test_a_timeout_is_unknown_and_is_not_sent_again(core):

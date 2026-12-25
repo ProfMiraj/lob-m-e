@@ -171,6 +171,7 @@ def test_no_token_in_logs_audit_answers_or_reprs(api, core, audit, caplog, capfd
 # Approval rules over HTTP
 
 def test_the_proposer_is_the_token_and_cannot_approve(api, core):
+    core.answer("POST", "/orders", {}, json.dumps({**ORDER, "client_id": 2}).encode())  # order 2
     p = api.propose("alice")
     assert p["proposer"] == "alice" and p["state"] == "drafted"
     path = f"/ops-api/proposals/{p['id']}"
@@ -179,7 +180,7 @@ def test_the_proposer_is_the_token_and_cannot_approve(api, core):
     assert api("POST", f"{path}/execute", who="bob")[1]["error"] == "refused"  # not approved
     assert api("POST", f"{path}/decision", yes, "alice")[:2] == (
         409, {"error": "refused", "message": "approval needs a human who neither proposed nor edited it"})
-    status, edited, _ = api("POST", f"{path}/edit", {"action": {**CANCEL, "args": {"order_id": 1, "account": 4}}}, "bob")
+    status, edited, _ = api("POST", f"{path}/edit", {"action": {**CANCEL, "args": {"order_id": 2, "account": 3}}}, "bob")
     assert status == 200 and edited["editors"] == ["bob"] and edited["digest"] != p["digest"]
     assert api("POST", f"{path}/decision", {**yes, "digest": edited["digest"]}, "bob")[0] == 409  # his own edit
     assert api("POST", f"{path}/decision", yes, "carol")[0] == 409  # she read the version before the edit
@@ -188,7 +189,7 @@ def test_the_proposer_is_the_token_and_cannot_approve(api, core):
     assert (status, done["state"], done["approver"]) == (200, "approved", "carol")
     status, done, _ = api("POST", f"{path}/execute", who="alice")
     assert status == 200 and done["result"]["status"] == "accepted" and done["proposal"]["state"] == "executed"
-    assert done["proposal"]["result"] == done["result"] and core.cancels == ["/orders/1?symbol=DEMO&account=4"]
+    assert done["proposal"]["result"] == done["result"] and core.cancels == ["/orders/2?symbol=DEMO&account=3"]
     assert api("POST", f"{path}/execute", who="alice")[0] == 409 and len(core.cancels) == 1
 
 

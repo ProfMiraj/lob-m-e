@@ -99,6 +99,7 @@ class StandInCore:
                      "quantity": 0, "remaining": 0, "reason": reason}]}
         quantity, order["remaining"] = order["remaining"], 0
         sequence = self._event("OrderCancelled", order_id, account, client_id)
-        return 200, {"sequence": sequence, "reports": [
+        # No owner check, as in lob_core today. The report belongs to the owner, and only his own answer shows it.
+        return 200, {"sequence": sequence, "reports": [] if account != order["account"] else [
             {"kind": "cancelled", "account": account, "client_id": client_id, "order_id": order_id,
              "quantity": quantity, "remaining": 0}]}
