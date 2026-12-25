@@ -57,13 +57,28 @@ These are two different paths. The method, the limits, and the reason why no
 single end-to-end p99 is quoted are in the
 [Book A baseline report](docs/benchmarks/2026-12-24-book-a-baseline.md).
 
+**Measured, Book B against Book A.** The core needs less time per command with Book B
+in all three mixes. End to end, through the queue and the event log, no gain shows in
+any mix. So this does not show that Book B makes the system faster, and `lob_core`
+runs Book A.
+
+| Mix | Core, Book A to Book B, ns per command | End to end |
+|---|---|---|
+| `balanced` | 175.2 to 156.0 (-10.9%) | no difference shown |
+| `aggressive` | 166.7 to 147.7 (-11.4%) | no difference shown |
+| `cancel-heavy` | 150.8 to 120.7 (-19.9%) | no difference shown |
+
+The time per command is the time of a whole run divided by its commands, so it is not
+the latency of one command. It comes from the same Mac, in another session than the
+values above. The decision rule and the limits are in the
+[A/B report](docs/benchmarks/2026-12-24-book-a-vs-book-b.md).
+
 ## What is not built yet
 
 | Missing today | Issue |
 |---|---|
 | The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
 | A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
-| The measured comparison of Book B with Book A. `lob_core` runs Book A | [#21](https://github.com/ProfMiraj/lob-m-e/issues/21) |
 | Metrics and structured logs of the core | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
 | The engine and the ops service in their containers: both images are placeholders | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) for the engine |
 | The approval page | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |

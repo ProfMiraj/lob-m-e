@@ -58,7 +58,7 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 26 tests, then `100% tests passed`.
+On the screen: 27 tests, then `100% tests passed`.
 
 > "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
@@ -207,7 +207,11 @@ Show [the Book A baseline report](benchmarks/2026-12-24-book-a-baseline.md).
 
 > "End to end is a separate number, because it includes the queue and the log write. At 100,000 commands per second, the p50 is 38.9 microseconds, and the repetitions go from 34.2 to 44.2. I do not give an end-to-end p99, and the report explains why."
 
-> "Still to come: the server, the metrics, and the measured comparison of the two books."
+Then show the verdict table in [the report that compares Book A and Book B](benchmarks/2026-12-24-book-a-vs-book-b.md).
+
+> "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
+
+> "Still to come: the server and the metrics."
 
 ## When a pull request merges, change these places
 
@@ -218,6 +222,5 @@ None of this works on `main` today. The list covers this script and the [README]
 | PR #62, metrics | Step 7: show the metrics and the health state. |
 | PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Remove "no server" in this script and in the README. |
 | Issues #24 and #32, trade page and approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
-| Issue #21, Book A against Book B | Step 14: add the comparison and its link. |
 
 The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.
