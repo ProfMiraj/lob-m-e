@@ -187,6 +187,20 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
+  it('shows the words of the proposer next to the text of the service when they differ', async () => {
+    proposals = [
+      { ...PROPOSAL, summary: 'Cancel it. Evidence: 1 event(s).', given: { title: PROPOSAL.title, summary: 'Cancel it.' } }, NOTE,
+    ];
+    await press('Reload');
+    expect(detail()).toMatchObject({
+      Title: PROPOSAL.title, 'Summary, in the words of bob': 'Cancel it.', 'Summary, changed by the service': 'Cancel it. Evidence: 1 event(s).',
+    });
+    expect(detail()).not.toHaveProperty('Summary');
+    proposals = [{ ...PROPOSAL, title: 'Rewritten', given: { title: 'Mine', summary: PROPOSAL.summary } }, NOTE];
+    await press('Reload');
+    expect(detail()).toMatchObject({ 'Title, in the words of bob': 'Mine', 'Title, changed by the service': 'Rewritten', Summary: 'Cancel it.' });
+  });
+
   it('one double click on Approve does not also execute', async () => {
     const click = async (name: string, detail: number) => {
       fireEvent.click(button(name), { detail, clientX: 100, clientY: 100 });
@@ -400,7 +414,7 @@ it('/ops: the audit log, newest first, with a line that cannot be read', async (
 });
 
 describe('/ops: a record that does not have the form of the contract', () => {
-  const ODD = { truncated_bytes: 20002, head: 'xxx' }; // what the service writes for a field that is too large
+  const ODD = { head: 'xxx', length: 20002 }; // what the service writes for a field that is too large
   const CELL = JSON.stringify(ODD);
 
   it('audit log: shows what it can of each record, and the queue stays open', async () => {

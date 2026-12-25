@@ -11,7 +11,7 @@ import { Act, Choice, Field, INTEGER } from '../form';
 type Action = { name: string; args: Record<string, number> } | null;
 type Outcome = { status?: string; reason?: string; message?: string };
 type Proposal = {
-  id: string; proposer: string; title: string; summary: string; action: Action; state: string; digest: string;
+  id: string; proposer: string; title: string; summary: string; given?: { title: string; summary: string }; action: Action; state: string; digest: string;
   evidence: { citations: string[]; low_confidence: boolean; events: unknown[] };
   approver: string | null; editors: string[]; result: Outcome | null;
 };
@@ -55,8 +55,19 @@ function ActionFields({ action }: { action?: Action }) {
 const actionOf = (f: Record<string, string>): Action =>
   (f.action === 'none' ? null : { name: f.action, args: { order_id: Number(f.cancel), account: Number(f.account) } });
 
-// The tick and the edit form belong to one version of the proposal, so one that changed starts again as not read.
+// A model or a template can change what the proposer wrote. If it did, the approver sees both texts.
+function Text({ label, by, given, text }: { label: string; by: string; given?: string; text: string }) {
+  if (given === undefined || given === text) return <tr><td>{label}</td><td className="text">{text}</td></tr>;
+  return (
+    <>
+      <tr><td>{label}, in the words of {by}</td><td className="text">{given}</td></tr>
+      <tr><td>{label}, changed by the service</td><td className="text">{text}</td></tr>
+    </>
+  );
+}
+
 function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
+  // The tick and the edit form belong to one version of the proposal, so one that changed starts again as not read.
   const version = `${p.state} ${p.digest}`;
   const [readVersion, setRead] = useState('');
   const [editVersion, setEdit] = useState('');
@@ -69,8 +80,8 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
     <>
       <Panel title={`Proposal ${p.id}`} wide cols={['Item', 'Value']}>
         <tr><td>State</td><td>{p.state}</td></tr>
-        <tr><td>Title</td><td className="text">{p.title}</td></tr>
-        <tr><td>Summary</td><td className="text">{p.summary}</td></tr>
+        <Text label="Title" by={p.proposer} given={p.given?.title} text={p.title} />
+        <Text label="Summary" by={p.proposer} given={p.given?.summary} text={p.summary} />
         <tr><td>Proposed by</td><td>{p.proposer}</td></tr>
         <tr><td>Edited by</td><td>{p.editors.join(', ')}</td></tr>
         <tr><td>Decided by</td><td>{p.approver}</td></tr>
