@@ -432,9 +432,18 @@ void the_probe() {
     CHECK(refused);
   }
 }
+
+// The number of the next descriptor that this process opens.
+int next_descriptor() {
+  const int fd = ::dup(1);
+  CHECK(fd > 0);
+  ::close(fd);
+  return fd;
+}
 }  // namespace
 
 int main() {
+  const int descriptors = next_descriptor();
   requests_on_one_connection();
   a_malformed_request_ends_the_connection();
   slow_clients_are_closed();
@@ -449,5 +458,6 @@ int main() {
   stop_with_open_connections();
   health_and_metrics_under_load();
   the_probe();
+  CHECK(next_descriptor() == descriptors);  // no connection left one open
   return 0;
 }
