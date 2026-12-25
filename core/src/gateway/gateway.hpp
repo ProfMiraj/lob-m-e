@@ -45,6 +45,8 @@ class Gateway {
   [[nodiscard]] std::optional<RejectReason> submit(const NewOrderRequest& request);
   [[nodiscard]] std::optional<RejectReason> submit(const CancelRequest& request);
   [[nodiscard]] std::optional<RejectReason> submit(const AmendRequest& request);
+  // The sequence the next successful submit takes (the API waits for that command's reports).
+  Sequence next_sequence() const { return next_sequence_; }
 
  private:
   std::optional<RejectReason> push(const Command& command);

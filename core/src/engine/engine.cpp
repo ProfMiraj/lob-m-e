@@ -22,12 +22,13 @@ constexpr std::uint64_t kConfigVersion = 1;
 }  // namespace
 
 Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
-               const std::filesystem::path& log_file, ReportSink sink, State state,
-               std::filesystem::path snapshot_file)
+               const std::filesystem::path& log_file, ReportSink sink, EventSink events,
+               State state, std::filesystem::path snapshot_file)
     : instrument_(std::move(instrument)),
       ring_(ring),
       log_(log_file, instrument_.symbol),
       sink_(std::move(sink)),
+      event_sink_(std::move(events)),
       state_(std::move(state)),
       snapshot_file_(std::move(snapshot_file)) {
   if (log_.committed() != state_.record)
@@ -74,6 +75,8 @@ std::size_t Engine::batch() {
   log_.commit();
   for (const ExecutionReport& r : pending_) sink_(r);
   pending_.clear();
+  if (event_sink_) event_sink_(batch_events_);
+  batch_events_.clear();
   // At each multiple of kSnapshotEvery, so restarts do not put it off; after the reports, so they
   // do not wait for it. A failed write is fail-stop, as for the log.
   if (!snapshot_file_.empty() && log_.committed() / kSnapshotEvery != before / kSnapshotEvery)
@@ -96,6 +99,7 @@ void Engine::process(const Command& c) {
       },
       c);
   state_.record = log_.append(events_);
+  if (event_sink_) batch_events_.insert(batch_events_.end(), events_.begin(), events_.end());
   for (const Event& e : events_) report(e);
 }
 

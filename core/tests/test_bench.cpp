@@ -28,7 +28,8 @@ constexpr bool kBookB = false;
 // Only Book A's engine takes a recovered state and a snapshot file (T12). With Book B, which has no
 // snapshots, such a call does not compile (engine.hpp).
 static_assert(std::is_constructible_v<engine::Engine, Instrument, gateway::CommandRing&, fs::path,
-                                      engine::ReportSink, engine::State, fs::path> == !kBookB);
+                                      engine::ReportSink, engine::EventSink, engine::State,
+                                      fs::path> == !kBookB);
 struct TempDir {
   fs::path path = fs::temp_directory_path() / ("lob-bench-" + std::to_string(::getpid()));
   TempDir() {
