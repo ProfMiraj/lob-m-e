@@ -21,8 +21,8 @@ microseconds, which are different in each run.
 ## Conventions
 
 - **Paths.** The paths below are the ones core serves. Through Caddy they have the prefix `/api`
-  (for example `https://host/api/book/DEMO`), which Caddy must take away before the core
-  (`handle_path`). The WebSocket path is `/ws/` on both sides.
+  (for example `https://host/api/book/DEMO`), which Caddy must take away before the core. The
+  WebSocket path is `/ws/` on both sides.
 - **JSON.** Every response is JSON (`Content-Type: application/json`), compact, with no
   trailing newline. The one exception is the text of `GET /metrics`.
 - **Request bodies.** One flat JSON object of at most 4096 bytes. A field is a string or an
@@ -52,13 +52,14 @@ microseconds, which are different in each run.
   memory. Over the limit, a new `gtc` limit order gets 503 `too_many_open_orders`, also one that could
   fill at once. The limit acts before the gateway: no sequence is used, nothing reaches the core, and
   the same `client_id` can go again later. Cancels, amends, `market` orders and `ioc` orders always
-  pass. The orders on their way at the same moment can go over the limit by at most one from each
-  connection.
+  pass. The orders on their way at the same moment can go over the limit: one from each connection.
+  After a 504 a connection can send another order while its first one still waits, so then it can be
+  more than one.
 - **One client can use up the limits.** The limits on order commands, on open orders and on connections
   (section Server) are for all clients together, because nothing tells the clients apart without a
   login. So one client can take them from all others: the open orders in about 33 minutes, for example.
   This demo accepts that.
-- **Not in core.** `/ops/*` belongs to the ops service.
+- **Not in core.** `/ops-api/*` belongs to the ops service (`docs/ops-api.md`).
 
 ## Server
 
@@ -95,10 +96,15 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
   text are refused. A request without `Origin` passes: it comes from a program, for example `curl` or
   the ops service. The server never compares `Origin` with `Host`, because after DNS rebinding both
   have the name of the other site (`pages_of_other_sites_are_refused`).
+- **`LOB_DOMAIN`** is one host name, for example `lob.example.org`, in any case. With a character other
+  than a letter, a digit, `-` and `.`, or with a dot at the end, `lob_core` does not start and says why.
+  A value with a scheme, a port, a list or a `*` equals the host of no page, so each page of the site
+  would get 403. Empty is the same as not set.
 - **What stays open there.** After DNS rebinding, a page of another site can still read the routes of
-  `GET`, for example `GET /book` and `GET /position`, because a browser sends no `Origin` with them. A
-  page from any other program on `localhost` passes. This check is no login: any program can send any
-  `Origin`, or none.
+  `GET`, for example `GET /book`, `GET /position`, `GET /orders` and `GET /events`, because a browser
+  sends no `Origin` with them. For that, the browser must reach the port of the core itself, as on a
+  machine that runs the core without the containers. A page from any other program on `localhost`
+  passes. This check is no login: any program can send any `Origin`, or none.
 - **After a request that it cannot read,** the server answers once with `Connection: close` and
   closes the connection: it does not know where the next request starts. These are the statuses 400
   `bad_request`, 408, 411, 413, 417, 431 and 505. The 503 for connection 129 closes it too. No other
@@ -574,7 +580,8 @@ An id the engine issued that is no longer resting gets 422 `already_terminal`.
 ### GET /events?order_id=&account=&type=&from_seq=&to_seq=&limit=
 
 The records of the event log, for the ops service. It names the accounts of all clients, so Caddy
-must answer 404 for `/api/events`: a browser never reaches this route.
+answers 404 for `/api/events`. So no browser reaches this route through Caddy. A program or a page that
+reaches the port of the core itself can read it (section Server).
 
 The answer has the records that match every parameter given, **oldest first**. With more matches than
 `limit`, it has the **newest** ones, still oldest first, and `more` is `true`. So the last item is
@@ -703,7 +710,7 @@ query parameters. The core reads the file once, at its start, from the path in
 `LOB_BENCHMARKS_FILE`, or from `docs/benchmarks/summary.json` without it. It does not look at the
 content, and a new file needs a restart.
 
-The file must have 1 byte to 1,000,000 bytes. If it is missing or not usable, the core starts all the
+The file must have 1 byte to 250,000 bytes. If it is missing or not usable, the core starts all the
 same, writes the reason into its log (`no_benchmarks`), and the route answers 404 `no_benchmarks`.
 
 The core of these examples has a small file in place of the real one:
@@ -913,11 +920,12 @@ indicator until the next snapshot, which replaces its state and clears stale.
 
 ## Paths other components use
 
-The ops service (`ops/lob_ops/tools.py`, T30) has provisional paths. These are the final ones:
+The ops service talks to the core directly, so its paths have no `/api`:
 
-| ops `HttpBackend` today | This contract |
+| Part of the ops service | Routes of the core |
 |---|---|
-| `GET /api/book?symbol=S&depth=N` | `GET /api/book/S?depth=N` |
-| `GET /api/benchmarks` | `GET /api/benchmarks` |
-| `GET /api/events` | `GET /events`, straight from the core: Caddy answers 404 |
-| `GET /api/replay` (replay status) | `GET /api/replay`: `runs`, newest first |
+| The read tools (`ops/lob_ops/tools.py`) | `GET /book/{symbol}`, `GET /events`, `GET /replay`, `GET /benchmarks` |
+| The run of an approved cancel (`ops/lob_ops/gateway.py`) | `DELETE /orders/{id}` |
+
+The web pages use the same contract through Caddy, with `/api` in front, and never `/api/events`. Caddy
+passes `/api/metrics` on, because that text names no account and no order.

@@ -2,6 +2,7 @@
 #include "server/http.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 #include "api/json.hpp"
 namespace lob::server {
 namespace {
@@ -157,6 +158,16 @@ bool origin_allowed(const HttpRequest& r, std::string_view domain) {
     return host == "localhost" || host == "127.0.0.1" || (!domain.empty() && same(host, domain));
   }
   return false;
+}
+
+std::string checked_domain(std::string value) {
+  const auto of_a_name = [](char c) {
+    return is_digit(c) || (lower(c) >= 'a' && lower(c) <= 'z') || c == '-' || c == '.';
+  };
+  if (!std::all_of(value.begin(), value.end(), of_a_name) || value.ends_with('.'))
+    throw std::runtime_error("LOB_DOMAIN must be one host name, for example lob.example.org, "
+                             "without a scheme, a port or a dot at the end: \"" + value + "\"");
+  return value;
 }
 
 // The reason phrase is empty, which RFC 9112 4 allows: clients read the number.

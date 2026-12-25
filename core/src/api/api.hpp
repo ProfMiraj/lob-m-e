@@ -27,7 +27,9 @@ namespace lob::api {
 inline constexpr std::size_t kMaxBody = 4096;    // bytes; a larger body is 413, never parsed
 inline constexpr std::size_t kDiffBuffer = 256;  // diffs kept for WebSocket catch-up
 inline constexpr std::size_t kMaxList = 1000;    // orders in one answer: the newest
-inline constexpr std::size_t kMaxBenchmarks = 1'000'000;  // bytes of GET /benchmarks
+// Bytes of GET /benchmarks, four times the file of today: each client that does not read its answer
+// makes the core hold it.
+inline constexpr std::size_t kMaxBenchmarks = 250'000;
 inline constexpr std::chrono::milliseconds kReportTimeout{2000};
 // Orders need no login, so these two bound what one client can make the core keep. Each order
 // command adds records to the log and, for a new order, a client id to the gateway; an account that

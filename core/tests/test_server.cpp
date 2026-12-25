@@ -190,12 +190,19 @@ void a_malformed_request_ends_the_connection() {
   }
   CHECK(field(core.client().ask(hidden)->body, "sequence") == 1);  // so no hidden one took it
 
-  // The server reads on for a moment, for the sake of its answer, but not for as long as a client
-  // sends.
-  Client flood = core.client();
-  const std::string noise(65536, 'x');
-  const auto until = Clock::now() + 10s;
-  while (flood.send(noise)) CHECK(Clock::now() < until);
+  // The server reads on for a second, for the sake of its answer, but not for as long as a client
+  // sends. One thread cannot send without a gap, and in a gap the server closes in any case.
+  Client flood[2] = {core.client(), core.client()};
+  const std::string noise(1 << 20, 'x');
+  const auto start = Clock::now();
+  std::vector<std::thread> senders;
+  for (int i = 0; i < 8; ++i)
+    senders.emplace_back([&, i] {
+      while (Clock::now() - start < 10s && flood[i % 2].send(noise)) {
+      }
+    });
+  for (std::thread& s : senders) s.join();
+  CHECK(Clock::now() - start < 2500ms);
 }
 
 // A request has its whole time from its first byte: more bytes do not give it more time.

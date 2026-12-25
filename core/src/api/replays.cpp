@@ -58,7 +58,7 @@ Replays::Replays(std::filesystem::path log, std::string symbol, Live live, Repla
 
 std::string Replays::run() {
   const auto begin = Clock::now();
-  Object out;
+  std::uint64_t number = 0;
   {
     const std::lock_guard lock(mu_);
     if (running_)
@@ -69,9 +69,23 @@ std::string Replays::run() {
                       std::to_string(std::chrono::ceil<std::chrono::seconds>(next_ - begin).count()) +
                       " s");
     running_ = true;
-    out.num("run", ++count_);
+    number = ++count_;
   }
-  out.str("symbol", symbol_).str("started_at", logjson::utc(gateway::now_ns()));
+  // On each way out of here, also without memory for the result or for a log line: the next replay
+  // must be able to start.
+  struct Ended {
+    Replays& r;
+    Clock::time_point begin;
+    ~Ended() {
+      const auto now = Clock::now();
+      const std::lock_guard lock(r.mu_);
+      r.running_ = false;
+      r.next_ = now + std::max<Clock::duration>(r.pace_.rest, r.pace_.times * (now - begin));
+    }
+  };
+  const Ended ended{*this, begin};
+  Object out;
+  out.num("run", number).str("symbol", symbol_).str("started_at", logjson::utc(gateway::now_ns()));
   std::optional<Error> failed;
   try {
     if (stopping_) throw Error(503, "stopping", "the core stops; no replay started");
@@ -95,18 +109,15 @@ std::string Replays::run() {
         .num("pause_us", us(live->took));
   } catch (const Error& e) {
     failed = e;
-  } catch (const std::exception& e) {  // such as no memory left: the next one must be able to run
+  } catch (const std::exception& e) {  // such as no memory left
     logjson::write("error", "replay_failed", {{"what", e.what()}});
     failed.emplace(500, "replay_failed", "a fault in the core");
   }
   if (failed)
     out.raw("match", "false").str("error", failed->code).str("message", failed->what());
-  const auto took = Clock::now() - begin;
-  const std::string run = out.num("duration_us", us(took)).done();
+  const std::string run = out.num("duration_us", us(Clock::now() - begin)).done();
   {
     const std::lock_guard lock(mu_);
-    running_ = false;
-    next_ = begin + took + std::max<Clock::duration>(pace_.rest, pace_.times * took);
     runs_.push_front(run);
     if (runs_.size() > kReplaysKept) runs_.pop_back();
   }

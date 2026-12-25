@@ -930,7 +930,7 @@ void benchmarks_route() {
   write(bytes);
   CHECK(api::read_benchmarks(file) == bytes);
   write(bytes + " ");
-  CHECK(refused("has 1000001 bytes"));
+  CHECK(refused("has 250001 bytes"));
 
   auto ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model;
@@ -1104,6 +1104,17 @@ void a_failed_replay_says_why() {
                          {{}, 0});
   for (int i = 0; i < 2; ++i)
     CHECK(replay_once(no_memory).second == "replay_failed: a fault in the core");
+  // Also after an exception that leaves run(), as one from the log line of the failure would.
+  api::Replays leaves(good, "TEST", []() -> std::optional<engine::LiveHash> { throw 1; }, {{}, 0});
+  for (int i = 0; i < 2; ++i) {
+    bool left = false;
+    try {
+      (void)leaves.run();
+    } catch (int) {
+      left = true;
+    }
+    CHECK(left);
+  }
   engine::LiveHash other = now;
   ++other.hash;
   api::Replays r(good, "TEST", [&] { return std::optional(other); }, {{}, 0});

@@ -2,7 +2,8 @@
 // engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
 // its ring through the server and the API edge (T17, core/src/server and core/src/api).
 //   lob_core                run. LOB_LISTEN: the address to listen on, 127.0.0.1:8080 without it.
-//                           LOB_DOMAIN: the site whose pages may use it, beside localhost's.
+//                           LOB_DOMAIN: the host name of the site whose pages may use it, beside
+//                           localhost's.
 //                           LOB_BENCHMARKS_FILE: what GET /benchmarks answers, read at the start.
 //                           Logs are JSON lines on stdout (T28).
 //   lob_core --probe <url>  ask a running one: exit 0 if GET <url> answers 200, else 1.
@@ -28,6 +29,7 @@
 #include "log/recovery.hpp"
 #include "metrics/log.hpp"
 #include "metrics/metrics.hpp"
+#include "server/http.hpp"
 #include "server/server.hpp"
 namespace {
 // An environment variable; an empty one counts as not set.
@@ -108,6 +110,7 @@ int main(int argc, char** argv) {
   const lob::Instrument ins{
       "DEMO", {1, 2}, 1, {1, 1'000'000}, {10'000, 100'000, 10'000'000'000, 1'000}};
   try {
+    const std::string domain = lob::server::checked_domain(env("LOB_DOMAIN", ""));
     auto ring = std::make_unique<lob::gateway::CommandRing>();  // slots are inline: heap
     const auto log = lob::eventlog::default_dir() / (ins.symbol + ".log");
     const auto snapshot = lob::snapshot::default_dir() / (ins.symbol + ".snap");
@@ -162,7 +165,7 @@ int main(int argc, char** argv) {
     const std::string address = env("LOB_LISTEN", "127.0.0.1:8080");
     int sig = 0;
     {
-      const lob::server::Server server(address, api, model, ins, {}, env("LOB_DOMAIN", ""));
+      const lob::server::Server server(address, api, model, ins, {}, domain);
       // With port 0 in the address, the kernel chose this one.
       lob::logjson::write("info", "listening", {{"address", address}, {"port", server.port()}});
       sigwait(&stop, &sig);

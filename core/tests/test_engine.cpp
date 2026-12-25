@@ -181,7 +181,9 @@ void simulator_stream() {
 }
 
 // A live hash (T17) is of the state between two batches, with the record that it stands at. A thread
-// that hangs gives none in time, and its late answer is not taken for that of the next question.
+// that hangs gives none in time, and the next question gets its answer. Not tested: that a late
+// answer is not taken for the next one. For that, a test would have to hold the thread inside
+// answer_hash().
 void live_hash_between_batches() {
   const fs::path file = tmp.path / "hash" / "VOD.log";
   auto ring = std::make_unique<gateway::CommandRing>();

@@ -21,7 +21,7 @@
    lob_replay "$LOB_LOG_DIR/DEMO.log" --live-hash HASH
    ```
 
-   Do this before new orders arrive: they change the state.
+   Do this before new orders arrive: they change the state. Use the `lob_replay` of the same build: the hash of another build can differ for the same log, because the form of the hash can change (it did on 25 December 2026).
 
 ## When `lob_core` refuses to start
 
@@ -35,11 +35,15 @@ It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exit
 
 A line with `"event":"locked"` and exit code 3 is another case: a `lob_core` runs on this log. Nothing is wrong with the log. Stop that process first.
 
-`cannot listen on` and `not an <IPv4 address>:<port>` in the `fatal` line are about `LOB_LISTEN`, not about the log. The recovery was good. Free that address or correct it, and start again.
+`cannot listen on` and `not an <IPv4 address>:<port>` in the `fatal` line are about `LOB_LISTEN`, not about the log. The recovery was good. Free that address or correct it, and start again. `LOB_DOMAIN must be one host name` is about that variable. The core stops before it reads the log.
 
 A line with `"event":"snapshot_refused"` is not a refusal to start. The snapshot was not used, and the state is complete, from the whole log. `what` has the reason: the file is damaged, it is from another log, or an older build wrote it (`format version`). The engine replaces the snapshot when the log reaches the next multiple of 10,000 records.
 
 To start with an empty book on purpose, move the log and the snapshot away together.
+
+## When `lob_core` ends while it runs
+
+If it ends with an uncaught exception on stderr that names the log or `DEMO.snap.tmp`, it could not write that file: the disk is full, or the folder does not let it write. It stops on purpose (design-doc/02 6.2 and 6.4). Every acknowledged order is in the log. Correct the cause before you start it again. If only the snapshot folder has the fault, a start works, but the process ends again at the next multiple of 10,000 records.
 
 ## Drill
 

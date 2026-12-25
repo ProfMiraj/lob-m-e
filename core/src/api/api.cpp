@@ -521,7 +521,8 @@ Response Api::new_order(const Request& r, std::string_view) {
   if (c.type == OrderType::Limit) c.price = f.text("price");
   else if (f.has("price")) throw Error(400, "invalid_value", "a market order takes no price");
   // Only an order that can rest. The count is of the last batch, so the orders on their way at this
-  // moment, at most one from each connection, can still go over the limit.
+  // moment can still go over the limit: one from each connection, or more if a connection got a 504
+  // and its order is still in the ring.
   if (c.type == OrderType::Limit && c.tif == TimeInForce::GoodTillCancelled &&
       stats_.resting_orders.load(std::memory_order_relaxed) >= options_.open_orders)
     throw Error(503, "too_many_open_orders",

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -278,6 +279,28 @@ void random_bytes() {
   CHECK(accepted > 1000 && refused > 1000 && open > 1000);  // so each path was taken often
 }
 
+// With one of the refused values, the server would answer 403 to the pages of its own site, and
+// nothing would say why.
+void domains() {
+  for (const std::string good : {"", "localhost", "lob.example.org", "LOB-2.Example.ORG",
+                                 "192.0.2.7", "xn--bcher-kva.example"})
+    CHECK(server::checked_domain(good) == good);
+  for (const std::string bad :
+       {"https://lob.example.org", "lob.example.org:443", "lob.example.org/", "*.example.org",
+        "a.example,b.example", "a.example b.example", " lob.example.org", "lob.example.org\n",
+        "lob.example.org.", ".", "b\xC3\xBC" "cher.example", "[::1]", "user@lob.example.org"}) {
+    std::string why;
+    try {
+      (void)server::checked_domain(bad);
+    } catch (const std::runtime_error& e) {
+      why = e.what();
+    }
+    if (why.empty()) std::cerr << "not refused: " << bad << "\n";
+    CHECK(why.starts_with("LOB_DOMAIN must be one host name"));
+    CHECK(why.find(bad) != std::string::npos);
+  }
+}
+
 void responses() {
   const api::Response ok{200, {{"Content-Type", "application/json"}}, "{}"};
   CHECK(server::encode_response(ok, true) ==
@@ -296,6 +319,7 @@ int main() {
   malformed_requests();
   several_requests_in_one_read();
   random_bytes();
+  domains();
   responses();
   return 0;
 }

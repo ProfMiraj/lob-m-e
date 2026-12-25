@@ -38,6 +38,12 @@ std::optional<HttpRequest> parse_request(std::string_view in);
 // service). Refused: any other text, "null", and two of them.
 bool origin_allowed(const HttpRequest& r, std::string_view domain);
 
+// The value of LOB_DOMAIN, as `domain` above, or an empty one for no domain. Throws
+// std::runtime_error unless it is one host name of letters, digits, "-" and ".", without a dot at
+// the end. With a scheme, a port or a list in it, no page would ever match, and the core would
+// refuse its own site without a word in the log.
+std::string checked_domain(std::string value);
+
 // The bytes of an answer. without_body: for HEAD, whose answer has the length but no body.
 std::string encode_response(const api::Response& r, bool keep_alive, bool without_body = false);
 }  // namespace lob::server

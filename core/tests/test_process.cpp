@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <set>
 #include <sstream>
 #include <string>
@@ -18,6 +19,7 @@
 #include <vector>
 #include "check.hpp"
 #include "client.hpp"
+#include "lob/matching.hpp"
 #include "prom_text.hpp"
 #include "venue.hpp"
 extern char** environ;
@@ -248,6 +250,64 @@ void a_replay_of_the_running_core() {
   CHECK(!last || last->status == 200 || last->status == 503);
 }
 
+// A power cut can leave a command's first record without its last one. The start cuts it off, so
+// GET /events does not have it, and the next order takes its record number.
+void a_cut_command_leaves_no_event() {
+  const std::filesystem::path dir = tmp.path / "cut", log = dir / "DEMO.log";
+  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
+  std::string before;
+  {
+    Process core;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
+    before = ask(core.port(), request("GET", "/events")).body;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(2, 1, "sell"))).status == 200);
+    CHECK(core.stop(SIGKILL) == 128 + SIGKILL);
+  }
+  CHECK(eventlog::scan(log).records == 3);  // accept; accept, trade
+  std::filesystem::resize_file(log, eventlog::scan(log, {}, 2).valid_bytes);
+  Process core;
+  CHECK(field(core.logged("recovered"), "records") == 1);
+  CHECK(ask(core.port(), request("GET", "/events")).body == before);
+  CHECK(ask(core.port(), request("POST", "/orders", order_body(3, 1))).status == 200);
+  CHECK(field(ask(core.port(), request("GET", "/events?account=3")).body, "record") == 2);
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+}
+
+// A replay of a long log can take minutes, and the server waits for its answer. So a stop ends the
+// replay, and its client gets 503.
+void a_stop_ends_a_replay() {
+  const std::filesystem::path dir = tmp.path / "long";
+  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
+  {
+    eventlog::Writer log(dir / "DEMO.log", "DEMO");
+    MapBook book;
+    std::vector<Event> events;
+    for (OrderId id = 1; id <= 300'000; ++id) {  // about 0.2 seconds of replay in a Release build
+      events.clear();
+      match(book,
+            NewOrder{id, 0, id, 1, Side::Buy, OrderType::Limit, TimeInForce::ImmediateOrCancel, 100,
+                     1},
+            id, events);
+      log.append(events);
+    }
+    log.commit();
+  }
+  Process core;
+  const std::uint16_t port = core.port();
+  Client a(port), b(port);
+  CHECK(a.send(request("POST", "/replay")) && b.send(request("POST", "/replay")));
+  // One of them runs it. The other one gets 409 at once, so the replay runs now.
+  while (!a.ready() && !b.ready()) std::this_thread::sleep_for(1ms);
+  const bool a_runs = !a.ready();
+  CHECK((a_runs ? b : a).answer()->status == 409);
+  CHECK(core.stop(SIGTERM) == 0);
+  const auto last = (a_runs ? a : b).answer();
+  if (last && last->status != 503) std::cerr << last->status << " " << last->body << "\n";
+  CHECK(last && last->status == 503 && last->body.starts_with(R"({"error":"stopping")"));
+  std::filesystem::remove_all(dir);
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+}
+
 // GET /benchmarks: the bytes of LOB_BENCHMARKS_FILE, read at the start. Without a usable file the
 // core starts all the same, says why in its log, and answers 404.
 void a_benchmarks_file_is_served_unchanged() {
@@ -285,8 +345,17 @@ void arguments_and_addresses() {
               ->status == 403);
   CHECK(prom::value(prom::parse(ask(core.port(), request("GET", "/metrics")).body),
                     "lob_rate_limited_total") == 0);
-  // Another log, so the lock is free: then the address decides.
+  // Another log, so the lock is free. A domain that no page can have ends the start before that log
+  // exists.
   ::setenv("LOB_LOG_DIR", (tmp.path / "other").c_str(), 1);
+  ::setenv("LOB_DOMAIN", "lob.example.org:443", 1);
+  {
+    Process refused;
+    CHECK(refused.logged("fatal").find("LOB_DOMAIN must be one host name") != std::string::npos);
+    CHECK(refused.wait() == 1);
+    CHECK(!std::filesystem::exists(tmp.path / "other"));
+  }
+  ::setenv("LOB_DOMAIN", "", 1);  // as not set: then the address decides
   ::setenv("LOB_LISTEN", at.c_str(), 1);
   CHECK(run({}) == 1);  // in use
   ::setenv("LOB_LISTEN", "localhost", 1);
@@ -307,6 +376,8 @@ int main() {
   the_snapshot_of_another_core_is_refused();
   sigterm_loses_no_order();
   a_replay_of_the_running_core();
+  a_cut_command_leaves_no_event();
+  a_stop_ends_a_replay();
   a_benchmarks_file_is_served_unchanged();
   arguments_and_addresses();
   return 0;
