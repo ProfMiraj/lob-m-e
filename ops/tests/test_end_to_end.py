@@ -152,14 +152,21 @@ def test_the_stand_in_answers_as_the_real_core(core_url):
                 return {k: v - base[k] if k in base else own(v) for k, v in x.items() if k != "oldest_record"}
             return x
 
-        cancel = f"/orders/{order_id}?symbol=DEMO&account="
-        steps = [("GET", orders), ("GET", events), ("DELETE", cancel + "10000"),
+        cancel, amend = f"/orders/{order_id}?symbol=DEMO&account=", f"/orders/{order_id}"
+        change = {"symbol": "DEMO", "account": ACCOUNT + 1, "price": "1.01", "quantity": 3}
+        steps = [("GET", orders), ("GET", events), ("PATCH", amend, change), ("GET", orders),
+                 ("PATCH", amend, {**change, "account": 2, "quantity": 2}),  # of another account: no report
+                 ("PATCH", amend, {**change, "side": "buy"}), ("PATCH", amend, {"symbol": "DEMO", "account": 2}),
+                 ("PATCH", amend, {**change, "account": 10_000}), ("PATCH", "/orders/x", change),
+                 ("GET", orders), ("GET", f"/position?account={ACCOUNT + 1}"), ("GET", "/position"), ("GET", "/orders"),
+                 ("GET", "/orders?account=10000"), ("GET", "/position?account=2&symbol=DEMO"), ("DELETE", cancel + "10000"),
                  ("DELETE", f"/orders/{order_id}?symbol=DEMO"), ("DELETE", "/orders/x?symbol=DEMO&account=1"),
                  ("DELETE", cancel + "2"),  # of another account: no report
                  ("DELETE", cancel + str(ACCOUNT + 1)), ("DELETE", f"/orders/{order_id + 1000}?symbol=DEMO&account=1"),
+                 ("PATCH", amend, change), ("PATCH", f"/orders/{order_id + 1000}", change),
                  ("GET", orders), ("GET", events), ("GET", events + "&limit=2"), ("GET", "/nothing")]
         answers = [("POST", request("POST", f"{url}/orders", b)) for b in bad]
-        answers += [(path, request(method, url + path)) for method, path in steps]
+        answers += [(path, request(method, url + path, *body)) for method, path, *body in steps]
         assert request("GET", url + events)[1]["oldest_record"] >= 1
         names = [re.sub(r"(/orders/|order_id=)\d+", r"\1N", path) for path, _ in answers]
         return [own(first), *((name, status, own(answer)) for name, (_, (status, answer)) in zip(names, answers))]
