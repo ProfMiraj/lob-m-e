@@ -69,7 +69,9 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
     expect(rows(REJECTS)).toHaveLength(1);
     expect(rows(REJECTS)[0].slice(1)).toEqual(['REJECTED', reason, message, sequence]);
     expect(last().textContent).toContain(`REJECTED · ${reason} · ${message}`);
-    expect(field('Client id').value).not.toBe(String(JSON.parse(backend.sent('POST')[0].body!).client_id));
+    // The core used the client id of an order that it rejected. The gateway did not: it gave no sequence.
+    const sent = String(JSON.parse(backend.sent('POST')[0].body!).client_id);
+    expect(field('Client id').value === sent).toBe(sequence === '');
   });
 
   it('no style changes the case of these words, or hides the warning colour', async () => {
@@ -467,11 +469,12 @@ describe('/trade: a result that is not known', () => {
 
   // A gateway that remembers the ids: docs/api.md, "Ids". The first reply is planned, the later ones follow the rule.
   const gateway = (...planned: [number, unknown][]) => {
-    const orders: number[] = [];
+    const orders: string[] = [];
     backend.routes[NEW] = ({ body }) => {
-      const id = JSON.parse(body!).client_id;
+      const { account, client_id } = JSON.parse(body!);
+      const id = `${account}/${client_id}`;
       const reply = planned.shift() ?? ACCEPTED;
-      if (reply === OVERLOAD) return reply;
+      if (reply === OVERLOAD || reply === TICK) return reply;
       if (orders.includes(id)) return [400, { error: 'duplicate_client_order_id', message: 'rejected by the gateway; no sequence was used' }];
       orders.push(id);
       return reply;
@@ -487,10 +490,76 @@ describe('/trade: a result that is not known', () => {
     expect(last().textContent).toContain(STAYS);
     await press('Send order');
     await press('Send order');
+    expect(orders).toEqual([`7/${field('Client id').value}`]);
+    expect(last().textContent).toContain('REJECTED · duplicate_client_order_id · rejected by the gateway; no sequence was used · '
+      + 'The core already knows this client id, so this command made no order. For one more order, press New id first.');
+    expect(last().textContent).not.toContain('RESULT NOT KNOWN');
+  });
+
+  it('keeps the client id also when the next send is refused for its price', async () => {
+    await useAccount();
+    const orders = gateway(TIMEOUT, TICK);
+    await sendOrder();
+    await sendOrder('100.001');
+    expect(last().textContent).toContain('invalid_tick');
+    await sendOrder();
     expect(orders).toHaveLength(1);
-    expect(field('Client id').value).toBe(String(orders[0]));
-    expect(last().textContent).toContain(
-      'REJECTED · duplicate_client_order_id · rejected by the gateway; no sequence was used · The core already has an order with this client id. This command made no second order.');
+  });
+
+  it('stays as a warning on the account, and its client id comes back, after an order of another account', async () => {
+    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
+    await useAccount();
+    const orders = gateway(TIMEOUT);
+    const id = field('Client id').value;
+    await sendOrder();
+    const warning = `RESULT NOT KNOWN for client id ${id} of this account. Read the working orders before you send a new order.`;
+    expect(last().textContent).not.toContain(warning); // the text of the newest command says it
+    type('Account', '8');
+    await press('Use account');
+    await press('Send order');
+    expect(last().textContent).toMatch(/account 8.*accepted/);
+    expect(last().textContent).not.toContain('RESULT NOT KNOWN');
+    await useAccount();
+    expect(last().textContent).toContain(warning);
+    expect(last().querySelector('.warn')!.textContent).toContain(warning);
+    expect(field('Client id').value).toBe(id);
+    backend.routes[NEW] = NEVER;
+    await press('Send order');
+    expect(last().textContent).toMatch(/^SENDING/);
+    expect(last().textContent).toContain(warning);
+    expect(orders).toEqual([`7/${id}`, `8/${id}`]);
+  });
+
+  it('is known when a later send shows that the core has the client id', async () => {
+    await useAccount();
+    gateway(TIMEOUT);
+    await sendOrder();
+    await press('Send order'); // a duplicate
+    await press('New id');
+    await press('Send order');
+    expect(last().textContent).toContain('accepted');
+    expect(last().textContent).not.toContain('RESULT NOT KNOWN');
+    const next = field('Client id').value;
+    await useAccount();
+    expect(field('Client id').value).toBe(next);
+  });
+
+  it.each([
+    ['Cancel order 4', 'DELETE /api/orders/4?symbol=DEMO&account=7', async () => { await press('Cancel order 4'); }],
+    ['Amend order 4', 'PATCH /api/orders/4', async () => {
+      await press('Amend order 4');
+      await press('Send amend of order 4');
+    }],
+  ])('%s: names the account and the symbol of the command when the page shows another account', async (_, route, send) => {
+    setOrders(ORDER);
+    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
+    await useAccount();
+    backend.routes[route] = TIMEOUT;
+    await send();
+    expect(last().textContent).toMatch(/Read the working orders before you do anything else\.$/);
+    type('Account', '8');
+    await press('Use account');
+    expect(last().textContent).toMatch(/It was for account 7, symbol DEMO\. Read the working orders of that account before you do anything else\.$/);
   });
 
   it('puts the id that was sent back into the form: after New id and Send again, and after a change on the way', async () => {

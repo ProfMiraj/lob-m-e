@@ -34,6 +34,16 @@ function outcome({ status, body }: Answer, reports: Report[]): Outcome {
   return refused({ status, body }) ? 'rejected' : 'unknown';
 }
 
+// The core has the client id of this order now. It keeps the id of an order that it rejects too. A refusal by the
+// gateway has no sequence, and it uses no id.
+const usedId = ({ outcome, answer }: Result) =>
+  outcome === 'done' || (outcome === 'rejected' && typeof answer.body?.sequence === 'number');
+
+// The results that are still not known. For an order: no later answer shows that the core has its client id.
+export const notKnown = (results: Result[]) => results.filter((r, i) => r.outcome === 'unknown' && !results.slice(0, i).some((later) => (
+  later.command.clientId !== undefined && later.command.clientId === r.command.clientId && later.account === r.account
+  && (usedId(later) || later.answer.body?.error === DUPLICATE))));
+
 class Desk {
   private listeners = new Set<() => void>();
   private reads = 0;
@@ -57,7 +67,10 @@ class Desk {
   getView = () => this.view;
 
   use(symbol: string, account: number) {
-    this.set({ symbol, account, orders: undefined, current: false, cause: problem() });
+    // An order of this account with an unknown result gets its client id back, so a second send is refused.
+    const order = notKnown(this.view.results).find((r) => r.account === account && r.command.clientId !== undefined);
+    const clientId = order?.command.clientId ?? this.view.clientId;
+    this.set({ symbol, account, clientId, orders: undefined, current: false, cause: problem() });
     this.read();
   }
 
@@ -75,12 +88,13 @@ class Desk {
     const reports = Array.isArray(answer.body?.reports) ? (answer.body.reports.filter(isObject) as Report[]) : [];
     const { symbol, account, results } = this.view; // "Use account" is closed while a command is open
     const result = { n: (results[0]?.n ?? 0) + 1, command, symbol, account, outcome: outcome(answer, reports), answer, reports };
-    this.set({ pending: undefined, results: [result, ...results].filter((r, i) => i < KEPT || r.outcome === 'unknown') });
+    const all = [result, ...results];
+    const open = notKnown(all);
+    this.set({ pending: undefined, results: all.filter((r, i) => i < KEPT || open.includes(r)) });
     if (command.clientId !== undefined) {
-      // After any other outcome the id that was sent is the next one, also if the form got another id meanwhile:
-      // a second send is then refused as a duplicate, never a second order.
-      const used = result.outcome === 'done' || (result.outcome === 'rejected' && answer.body?.error !== DUPLICATE);
-      if (used) this.newClientId();
+      // Else the id that was sent is the next one, also if the form got another id meanwhile: a second send is then
+      // refused as a duplicate, never a second order.
+      if (usedId(result)) this.newClientId();
       else this.setClientId(command.clientId);
     }
     this.read();

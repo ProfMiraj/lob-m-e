@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import Panel from '../Panel';
 import { cell, problem } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
-import { DUPLICATE, desk, type Order, type Result } from '../trade';
+import { DUPLICATE, desk, notKnown, type Order, type Result } from '../trade';
 
 const LABEL = { done: '', rejected: 'REJECTED', retry: 'NOT TAKEN', unknown: 'RESULT NOT KNOWN' };
 const kinds = (r: Result) => r.reports.map((p) => (p.reason ? `${p.kind} (${p.reason})` : p.kind)).join(', ');
@@ -10,19 +10,23 @@ const kinds = (r: Result) => r.reports.map((p) => (p.reason ? `${p.kind} (${p.re
 // What the user needs to know after the backend's own words. here: the page still has the account and the symbol of
 // this command. If not, it offers no "Send again", because that would act for an account that is not on the screen.
 function advice({ outcome, answer, command, symbol, account }: Result, here: boolean, clientId: string): string {
-  if (outcome === 'retry') {
-    return ' · Nothing reached the core. ' + (here ? 'The same command is safe to send again.' : `It was for account ${account}, symbol ${symbol}.`);
+  const whose = `It was for account ${account}, symbol ${symbol}.`;
+  if (outcome === 'retry') return ` · Nothing reached the core. ${here ? 'The same command is safe to send again.' : whose}`;
+  if (answer.body?.error === DUPLICATE) {
+    return ' · The core already knows this client id, so this command made no order. For one more order, press New id first.';
   }
-  if (answer.body?.error === DUPLICATE) return ' · The core already has an order with this client id. This command made no second order.';
   if (outcome !== 'unknown') return '';
   const state = answer.status === 504 && answer.body?.error === 'report_timeout'
     ? 'The command is in the queue of the core, but its report did not arrive in time.' : 'The command may have reached the core.';
   const id = here && command.clientId === clientId ? ' The client id stays, so the core refuses a second copy of this order.'
     : ' The form has another client id or account now, so Send order makes a new order.';
-  return ` · ${state} Read the working orders before you do anything else.${command.clientId === undefined ? '' : id}`;
+  const read = here ? 'Read the working orders' : `${whose} Read the working orders of that account`;
+  return ` · ${state} ${read} before you do anything else.${command.clientId === undefined ? '' : id}`;
 }
 
-function LastCommand({ result, pending, here, clientId }: { result?: Result; pending?: string; here: boolean; clientId: string }) {
+// open: the client ids of other orders of this account whose result is not known.
+type Last = { result?: Result; pending?: string; here: boolean; clientId: string; open: string[] };
+function LastCommand({ result, pending, here, clientId, open }: Last) {
   let text = 'NO COMMAND SENT';
   if (pending) text = `SENDING · ${pending}`;
   else if (result) {
@@ -32,7 +36,16 @@ function LastCommand({ result, pending, here, clientId }: { result?: Result; pen
       : `${LABEL[outcome]} · ${problem(answer)}${advice(result, here, clientId)}`);
   }
   const warn = !pending && result && result.outcome !== 'done';
-  return <p role="status" aria-label="Last command" className={warn ? 'warn' : pending || !result ? 'stale' : undefined}>{text}</p>;
+  return (
+    <p role="status" aria-label="Last command" className={warn ? 'warn' : pending || !result ? 'stale' : undefined}>
+      {text}
+      {open.length > 0 && (
+        <span className="warn">
+          {` · RESULT NOT KNOWN for client id ${open.join(', ')} of this account. Read the working orders before you send a new order.`}
+        </span>
+      )}
+    </p>
+  );
 }
 
 // Command, result, reason, message, sequence. The reason and the message are the backend's, unchanged.
@@ -50,6 +63,8 @@ export default function Trade() {
   const newest = results[0] as Result | undefined;
   const here = newest?.account === account && newest?.symbol === symbol;
   const retry = newest?.outcome === 'retry' && here ? newest.command : undefined;
+  // The text of the newest command says it for that command, but not while another one is on its way.
+  const open = notKnown(results).filter((r) => r.account === account && (busy || r !== newest)).flatMap((r) => r.command.clientId ?? []);
 
   const use = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -129,7 +144,7 @@ export default function Trade() {
     <section>
       <h1>Trade</h1>
       <div className="bar">
-        <LastCommand result={newest} pending={pending?.text} here={here} clientId={clientId} />
+        <LastCommand result={newest} pending={pending?.text} here={here} clientId={clientId} open={open} />
         {retry && !pending && <Act onClick={() => desk.send(retry)}>Send again</Act>}
       </div>
       {orders && (
