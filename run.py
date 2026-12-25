@@ -3,7 +3,7 @@
 
     python3 run.py
 
-The data and the settings: README.md, "Run everything".
+The data and the settings: README.md, "Build and test".
 """
 import http.client
 import os
@@ -99,7 +99,7 @@ def main(lob_core=None):
     names = [name for name in LISTEN if name != "page server" or not lob_core]
     env = {name: value for name, value in os.environ.items() if name not in ("LDFLAGS", "CPPFLAGS")}
 
-    problems = [] if sys.version_info >= (3, 11) else ["Python 3.11 or later is needed: brew install python"]
+    problems = [] if sys.version_info >= (3, 11) else ["Python 3.11 or later is needed: brew install python, or https://python.org"]
     if not lob_core:
         problems += [f"{tool} is missing: {how}" for tool, how in TOOLS.items() if not shutil.which(tool)]
     address = {}
@@ -125,8 +125,7 @@ def main(lob_core=None):
     tokens = {name: secrets.token_hex(32) for name in ("alice", "bob")}
 
     if not lob_core:
-        if not (ROOT / "core/build/CMakeCache.txt").exists():
-            build(["cmake", "-S", "core", "-B", "core/build", "-DCMAKE_BUILD_TYPE=Release"], env)
+        build(["cmake", "-S", "core", "-B", "core/build"], env)  # a Release build, if nobody chose another type
         build(["cmake", "--build", "core/build", "--target", "lob_core", "--parallel", "4"], env)
         installed = FRONTEND / "node_modules/.package-lock.json"  # npm writes it last
         if not installed.exists() or installed.stat().st_mtime < (FRONTEND / "package-lock.json").stat().st_mtime:
@@ -147,7 +146,8 @@ def main(lob_core=None):
             host, port = address["page server"]
             start("page server", "/", ["node", "node_modules/vite/bin/vite.js", "preview", "--host", host,
                                  "--port", str(port), "--strictPort"], FRONTEND)
-            say(f"\nOpen http://{host}:{port}/ and stop with Ctrl-C.")
+            shown = "127.0.0.1" if host == "0.0.0.0" else host  # the core refuses orders from the page of 0.0.0.0
+            say(f"\nOpen http://{shown}:{port}/ and stop with Ctrl-C.")
         say("The tokens for /ops are new at each start:")
         for name, token in tokens.items():
             say(f"  {name} {token}")
