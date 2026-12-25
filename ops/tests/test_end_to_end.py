@@ -261,14 +261,21 @@ def test_only_the_owner_can_read_the_files(service, tmp_path):
     assert names == dict.fromkeys(["audit.log", "queue.sqlite3", "queue.sqlite3-journal"], "-rw-------")
 
 
-def test_a_bad_setting_stops_the_start_without_the_token(service):
-    for change, text in [({"LOB_OPS_TOKENS": "alice:" + "short"}, "LOB_OPS_TOKENS entry 1: the token must have at least 32"),
-                         ({"LOB_OPS_DB": ""}, "LOB_OPS_DB must name"), ({"LOB_CORE_URL": "core:8080"}, "core URL must be"),
+def test_a_bad_setting_stops_the_start_without_its_value(service):
+    secret = "sk-secret"  # a person can put a key or a token into the wrong variable
+    for change, text in [({"LOB_OPS_TOKENS": f"alice:{secret}"}, "LOB_OPS_TOKENS entry 1: the token must have at least 32"),
+                         ({"LOB_OPS_DB": ""}, "LOB_OPS_DB must name"), ({"LOB_CORE_URL": secret}, "core URL must be"),
+                         ({"LOB_OPS_LISTEN": secret}, "LOB_OPS_LISTEN must be host:port"),
+                         ({"LOB_OPS_LISTEN": "127.0.0.1:65536"}, "LOB_OPS_LISTEN must be host:port"),
+                         ({"LOB_OPS_LISTEN": ":0"}, "LOB_OPS_LISTEN must be host:port"),  # no host would mean every address
+                         ({"LOB_OPS_LLM_DAILY_CALLS": secret}, "LOB_OPS_LLM_DAILY_CALLS must be"),
                          ({}, "database is locked")]:  # the last: a second service on the same queue
+        if "LOB_OPS_LLM_DAILY_CALLS" in change:  # the queue opens before this check
+            change = {**change, "LOB_OPS_DB": ":memory:"}
         run = subprocess.run([sys.executable, "-m", "lob_ops.service"], cwd=OPS, env={**service.env, **change},
                              capture_output=True, text=True, timeout=20)
         assert run.returncode == 1 and text in run.stderr and run.stderr.count("\n") == 1  # one line, no traceback
-        assert "short" not in run.stderr
+        assert "secret" not in run.stderr
 
 
 def wait_for(ready, seconds=15):

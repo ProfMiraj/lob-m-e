@@ -121,9 +121,15 @@ def test_with_a_key_the_client_has_a_timeout_and_no_retry(monkeypatch):
     d = drafter.from_env(Store())
     assert isinstance(d, drafter.ModelDrafter) and d.daily_calls == 7
     assert made == [{"api_key": "k", "timeout": drafter.TIMEOUT, "max_retries": 0}]
-    monkeypatch.setenv("LOB_OPS_LLM_DAILY_CALLS", "many")
-    with pytest.raises(ValueError):
+
+
+@pytest.mark.parametrize("value", ["sk-secret", "-1", "1.5", "1e3", "\u0663", "1" * 5000])
+def test_the_daily_limit_is_a_number_and_its_error_does_not_show_the_value(monkeypatch, value):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # also without a key: it can be in the wrong variable
+    monkeypatch.setenv("LOB_OPS_LLM_DAILY_CALLS", value)
+    with pytest.raises(ValueError) as e:
         drafter.from_env(Store())
+    assert str(e.value) == "LOB_OPS_LLM_DAILY_CALLS must be a number from 0 to 9999"
 
 
 def test_the_template_is_used_when_the_package_is_not_installed(monkeypatch, caplog):

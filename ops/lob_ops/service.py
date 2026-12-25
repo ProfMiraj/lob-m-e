@@ -307,7 +307,9 @@ def main() -> None:
     env = os.environ
     try:
         people = parse_tokens(env.get("LOB_OPS_TOKENS", ""))
-        host, _, port = env.get("LOB_OPS_LISTEN", "127.0.0.1:8000").rpartition(":")
+        listen = re.fullmatch(r"(.+):([0-9]{1,5})", env.get("LOB_OPS_LISTEN", "127.0.0.1:8000"))
+        if not listen or int(listen[2]) > 65535:  # no error shows a value: it can be a token, in the wrong variable
+            raise ValueError("LOB_OPS_LISTEN must be host:port")
         core_url = env.get("LOB_CORE_URL", "http://core:8080")
         gateway = CoreGateway(core_url, env.get("LOB_OPS_SYMBOL", "DEMO"))
         if not env.get("LOB_OPS_DB"):
@@ -315,7 +317,7 @@ def main() -> None:
         store = Store(env["LOB_OPS_DB"])
         queue = hitl.Queue(tools.HttpBackend(core_url), gateway, retrieval.Index(retrieval.load_corpus()),
                            drafter.from_env(store), store)
-        server = Server((host, int(port)), queue, people)
+        server = Server((listen[1], int(listen[2])), queue, people)
     except (ValueError, OSError, sqlite3.Error) as e:
         sys.exit(f"lob-ops cannot start: {e}")
 

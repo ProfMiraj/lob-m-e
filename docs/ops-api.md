@@ -391,8 +391,10 @@ the next execute or start. Until the log works again, no other action runs.
 | `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. |
 | `LOB_CORE_URL` | The core, default `http://core:8080`. |
-| `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day. See [ops/README.md](../ops/README.md). |
+| `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
+
+A wrong setting stops the start. The error names the variable and never shows its value.
 
 Only the user that runs the service can read the queue and the audit log. The service sets this for the files
 that it makes, not for files that are already there.

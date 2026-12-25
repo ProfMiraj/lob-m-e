@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 
@@ -78,14 +79,16 @@ class DailyLimit(Exception):
 
 
 def from_env(store: Store) -> Drafter:
+    daily_calls = os.environ.get("LOB_OPS_LLM_DAILY_CALLS") or "20"
+    if not re.fullmatch(r"[0-9]{1,4}", daily_calls):  # without the value: it can be the key, in the wrong variable
+        raise ValueError("LOB_OPS_LLM_DAILY_CALLS must be a number from 0 to 9999")
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         return TemplateDrafter()
-    daily_calls = int(os.environ.get("LOB_OPS_LLM_DAILY_CALLS") or 20)
     try:
         import anthropic
     except ImportError:
         log.error("ANTHROPIC_API_KEY is set, but requirements-llm.txt is not installed: the template writes the text")
         return TemplateDrafter()
     # No retry: a retry is another paid call, and the daily limit counts calls.
-    return ModelDrafter(anthropic.Anthropic(api_key=key, timeout=TIMEOUT, max_retries=0), store, daily_calls)
+    return ModelDrafter(anthropic.Anthropic(api_key=key, timeout=TIMEOUT, max_retries=0), store, int(daily_calls))
