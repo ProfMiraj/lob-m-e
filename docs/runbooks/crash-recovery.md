@@ -45,6 +45,10 @@ To start with an empty book on purpose, move the log and the snapshot away toget
 
 If it ends with an uncaught exception on stderr that names the log or `DEMO.snap.tmp`, it could not write that file: the disk is full, or the folder does not let it write. It stops on purpose (design-doc/02 6.2 and 6.4). Every acknowledged order is in the log. Correct the cause before you start it again. If only the snapshot folder has the fault, a start works, but the process ends again at the next multiple of 10,000 records.
 
+## In the compose project
+
+Work in `deploy/`. `docker compose logs core` shows the lines above. Docker starts the core again after each end with an error, so one that refuses to start writes the same `fatal` line again and again: `docker compose stop core` ends that. The files are in the volumes `event-log` and `snapshots`, and `docker compose exec core lob_replay /data/event-log/DEMO.log --live-hash HASH` is the check of step 4. Nobody ran these commands yet (design-doc/02, section 9).
+
 ## Drill
 
 ```bash

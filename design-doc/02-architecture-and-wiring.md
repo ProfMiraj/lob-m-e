@@ -104,7 +104,7 @@ Acknowledgement policy options to lock at implementation:
 Code `core/src/log/event_log.{hpp,cpp}` (namespace `lob::eventlog`); tests `core/tests/test_event_log.cpp`.
 
 - **What is logged:** every `lob::Event` the matching thread emits (accepts, core rejects, trades, cancels, amends, expiries), in emission order. Commands are not logged as such: an `OrderAccepted` carries the whole `Order`, so its `NewOrder` can be rebuilt. Gateway rejects never reach the core and are not logged (recommended; pending the decider).
-- **Files:** one log file per instrument book. The directory is `eventlog::default_dir()`: `$LOB_LOG_DIR` (compose sets `/data/event-log`), else `./event-log`. A new log, its lock file (6.4) and a new snapshot (6.3) have the mode 0600: only the user of the core reads them. In the compose project the backup, the restore and the Kafka publisher can read them, because each of their containers runs as root. A container with another user must run as the user of the core.
+- **Files:** one log file per instrument book. The directory is `eventlog::default_dir()`: `$LOB_LOG_DIR` (compose sets `/data/event-log`), else `./event-log`. A new log, its lock file (6.4) and a new snapshot (6.3) have the mode 0600: only the user of the core reads them. In the compose project that is the user 10001. The backup and the restore run in the image of the core as the same user, and the Kafka publisher runs as root. Any other container that needs these files must run as the user of the core.
 - **Frame:** `u32 payload length | u32 CRC-32 of the payload | payload`. The CRC is CRC-32/IEEE, the one zlib computes. Payload: `u16 format version | u8 event type (index in lob::Event) | u64 record number | 16-byte symbol, NUL-padded | the event struct's bytes`. The event bytes start with `EventHeader` (schema version, gateway sequence, ingress time).
 - **Byte layout:** little-endian host order; the build refuses a big-endian target. Event structs are written as the compiler lays them out, padding included. A log is read by a build with the same struct layout; reading it on another platform is not tested. Compare records by value (`operator==`), never by file bytes.
 - **Versions:** `eventlog::kFormatVersion` (now 1) changes when the frame, the payload prefix or the order of `lob::Event` alternatives changes. `lob::kEventSchemaVersion` changes when an event's fields change. The reader refuses any other version as `Corrupt`; there is no migration yet.
@@ -131,7 +131,7 @@ Code `core/src/engine/engine.{hpp,cpp}` (namespace `lob::engine`); tests `core/t
 - **Shutdown (drain).** Stop the producer first (the gateway or API). Then `stop()` sets a flag and joins the thread. The thread reads the flag before it pops. After it sees the flag, it keeps taking batches until a pop finds the ring empty. So every command pushed before `stop()` is matched, logged, committed and reported before `stop()` returns, and the ring is left empty. A second `stop()` does nothing. The destructor calls `stop()`. `lob_core` blocks SIGINT and SIGTERM and waits for one. Then it stops the server (7.1), which returns when no request is in progress and none can come, and then the engine, and exits with 0. The scope of the server in `main.cpp` gives this order. The other one could lose a command between the two, and its client would get 504. Tested in `stop_drains_the_ring` and `stop_answers_what_it_took`; the end-to-end path is tested in `order_trade_report_end_to_end`.
 - **Failure (fail-stop).** A log write or `fsync` failure, or a broken invariant (an exception on the matching thread), ends the process. No command after the last commit was acknowledged. The next start recovers from the log (6.4).
 - **Restart.** `Engine` starts from the `snapshot::State` that recovery rebuilt (6.4): the book, the risk state, the order ids and the owners of the resting orders. It refuses a state that does not cover the whole log.
-- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), account ownership checks on cancel and amend (decision pending), and the container of `lob_core` (T17). Metrics and logs: section 10 (T28).
+- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), and account ownership checks on cancel and amend (decision pending). Metrics and logs: section 10 (T28).
 
 ### 6.3 Snapshot as built (T10)
 
@@ -172,7 +172,7 @@ HTTP API (edge, not hot path):
 - `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry, `GET /orders?account=`.
 - `GET /book/{symbol}?depth=`, `GET /trades`, `GET /position`, `GET /metrics`, `GET /health`.
 - `GET /events?order_id=&account=&type=&from_seq=&to_seq=&limit=` for the ops service only (section 8, `search_events`). It names the accounts of all clients, so Caddy does not pass it on.
-- `POST /replay` and `GET /replay` (7.3), `GET /benchmarks`, ops endpoints under `/ops/*` with approval actions audited.
+- `POST /replay` and `GET /replay` (7.3), `GET /benchmarks`. The ops service has its own routes under `/ops-api/*`, with approval actions audited (`docs/ops-api.md`).
 
 WebSocket:
 - Connect: snapshot with sequence.
@@ -184,7 +184,7 @@ As built (T17): the contract, with tested examples, is `docs/api.md`; the handle
 
 `GET /events` reads memory, never the log file (`core/src/api/event_tail.*`). The feed's thread adds each committed event to a list of the last 10,000, with its record number and the owner of each order. A request looks through this list under a lock of its own, so it can hold up the feed for one such look, and the matching thread never (section 5). After a restart, recovery fills the list from the log, so the answers are the same as before (`events_route`, `restart_after_any_command`). Each event of the list equals the record of the file (`events_match_the_log`).
 
-`GET /benchmarks` gives the bytes of one file, at most 1 MB, which the core reads at its start and keeps in memory (`LOB_BENCHMARKS_FILE`, default `docs/benchmarks/summary.json`). Without a usable file the core still starts, and the route answers 404.
+`GET /benchmarks` gives the bytes of one file, at most 250,000 bytes, which the core reads at its start and keeps in memory (`LOB_BENCHMARKS_FILE`, default `docs/benchmarks/summary.json`). Without a usable file the core still starts, and the route answers 404.
 
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
 Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
@@ -205,7 +205,7 @@ As built, in `core/src/server/`. The limits, with their numbers, are in `docs/ap
 - **Threads:** one thread accepts, and each connection has its own thread, at most 128. A thread that waits for a report (section 5) blocks only its own client. Each wait has an end: a request that does not arrive, an answer that nobody reads and a silent WebSocket all close the connection.
 - **The matching thread waits for none of this.** It hands its batches to the feed (section 5). A WebSocket thread looks at the read model every 50 ms and sends what is new. A client that does not read is closed after 10 seconds, and orders go on meanwhile (`a_stalled_reader_is_closed`).
 - **Under load:** four clients send orders as fast as the core answers, WebSockets follow, one client does not read, and `/health` and `/metrics` must each answer within 2 seconds, the report timeout (`health_and_metrics_under_load`). This bound shows that nothing blocks. It is not a measure of speed.
-- **Limits of this server.** It has one limit for all clients together, so one client can take all 128 places: 64 WebSockets, and 64 requests whose bodies never arrive, which it sends again when their 10 seconds are over (about 7 a second). Then no other client gets an answer, and the health check fails too. A limit for each client belongs to Caddy, which knows the address. One reader of the book at a time encodes it, so many WebSocket clients on a very large book slow each other and `GET /book`, but not the orders. It speaks IPv4 only.
+- **Limits of this server.** It has one limit for all clients together, so one client can take all 128 places: 64 WebSockets, and 64 requests whose bodies never arrive, which it sends again when their 10 seconds are over (about 7 a second). Then no other client gets an answer, and the health check fails too. A limit for each client belongs to Caddy, which knows the address. Caddy does not keep these requests away: by its documentation it collects a body before it asks the core only with `request_buffers`, which the Caddyfile does not set. If that option would hold back a body that never ends, nobody tested. One reader of the book at a time encodes it, so many WebSocket clients on a very large book slow each other and `GET /book`, but not the orders. It speaks IPv4 only.
 
 ### 7.2 What a client without a login can make the core keep (T17)
 
@@ -274,6 +274,15 @@ Docker Compose services:
 - `ops`: Python ops/retrieval/MCP service, resource capped.
 - `kafka`: optional profile, KRaft single broker, small heap, short retention, capped disk, off by default.
 - `metrics/logs`: lightweight open-source stack only if resource headroom measured; otherwise structured logs + metrics endpoint.
+
+As built for the core (T17; `core/Dockerfile`, `deploy/docker-compose.yml`, `deploy/Caddyfile`):
+- **Paths.** Caddy takes `/api` away and passes the rest of `/api/*` to the core. `/ws/*` goes to the core and `/ops-api/*` to the ops service, both unchanged. `/api/events` is 404 in Caddy. `/api/metrics` passes, for the latency panel: its text names no account and no order.
+- **Reach.** Only Caddy publishes ports, and only on `127.0.0.1` unless `LOB_PUBLISH_ADDRESS` names another address. So a stack on a laptop is not open to its network by accident.
+- **Idle connections.** The core closes one after 60 seconds. Caddy drops it after 30, so it does not send a `POST` into a connection that just closed.
+- **User.** `lob_core` runs as the user 10001 without capabilities, as the ops service does.
+- **A stop and a start.** Docker waits 30 seconds after `SIGTERM`. That is longer than the longest stop, about 3 seconds: 2 for a report that does not come, and 1 for an answer that is on its way. While the core reads its log at the start it cannot stop, so with a very long log Docker can kill it then. A kill loses nothing (6.4). The health check is `GET /health`, which answers only after the recovery.
+- **Backup.** `deploy/backup.sh` pauses the containers of the core and the ops service, copies the volumes and lets them go on. So the log and the snapshot are from one moment, and the snapshot is never ahead of the log. The log can end in the middle of a write, and the start on the copy cuts that (6.4). The lock file is not copied. `deploy/restore.sh` refuses to write into a stack that still has containers, or into a volume that holds data.
+- **Not tested:** this image, the compose project with it, and the Caddyfile. No machine with Docker was at hand. `deploy/README.md` has the steps.
 
 GitHub: repo, CI build/test/sanitizers/benchmark smoke, container image build multi-arch (Arm for Oracle, x86 for local benchmark), deploy via SSH/Compose pull, secrets outside repo.
 Backups: event log/snapshots/config copied off-box on schedule; restore drill documented.
