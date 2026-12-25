@@ -179,8 +179,9 @@ def test(lob_core, folder):
                 for path in ("/", "/book"):
                     status, page = ask("GET", site + path)
                     assert status == 200 and b'<div id="root">' in page, (site + path, status)
-                script = re.search(rb'src="(/assets/[^"]+\.js)"', page)[1].decode()
-                assert ask("GET", site + script)[0] == 200
+                name = re.search(rb'src="(/assets/[^"]+\.js)"', page)[1].decode()
+                status, script = ask("GET", site + name)
+                assert status == 200 and script != page, "the page server has no script, and gives the page in its place"
             print("ok 1: a page and its script load, on 127.0.0.1 and on localhost")
 
         feed = Feed(feed_at, origin)
