@@ -324,6 +324,8 @@ A record of the queue has `kind` = `hitl`, `ts`, `event`, `actor`, `proposal`, `
 
 The queue writes a record for every step that it refuses, such as an action that is not in the list. A request
 that does not get to the queue has no record: a wrong token, or a body that is not in the form of the contract.
+An action with thousands of nested lists is a border case: how deep a body the service can read, and so record,
+depends on the Python version. The answer is 400 in both cases.
 
 A step that failed did not happen. Its `failed` line can follow an `ok` line of the same step. If the service
 stops between the two, or the log takes no more lines, the `ok` line stands alone. So the queue tells the
@@ -393,7 +395,7 @@ the next execute or start. Until the log works again, no other action runs.
 | `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. A token must be random: make it with `openssl rand -hex 32`. |
 | `LOB_OPS_DB` | The file of the queue. Required. |
 | `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. |
-| `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. |
+| `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. The host is required: `:8000` stops the start. For every IPv4 address, write `0.0.0.0:8000`. |
 | `LOB_CORE_URL` | The core, default `http://core:8080`. |
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
