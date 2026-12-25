@@ -4,8 +4,8 @@ One test for each clause of the issue, then restarts. The core is the stand-in, 
 
     LOB_TEST_CORE_URL=http://127.0.0.1:8080 python -m pytest tests/test_end_to_end.py
 
-The address is the only difference: the tests use only routes of docs/api.md. Those that need a fault in the
-core run with the stand-in only.
+A real core cannot pass today: the tests need GET /events and GET /orders, and the core gets these two routes
+with #17. The tests that need a fault in the core run with the stand-in only.
 """
 import contextlib
 import itertools

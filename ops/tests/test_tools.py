@@ -68,7 +68,7 @@ def test_http_backend_sends_get_only(monkeypatch):
     be = tools.HttpBackend("http://core:8080")
     be.book("A/b?", 5), be.replay_status(), be.benchmark_summary()
     assert be.events(order_id=1, account=None) == [1]
-    assert seen == [  # the core's paths as docs/api.md gives them, without Caddy's /api
+    assert seen == [  # without Caddy's /api. The core does not serve the last three yet (#17)
         ("GET", "http://core:8080/book/A%2Fb%3F?depth=5"), ("GET", "http://core:8080/replay"),
         ("GET", "http://core:8080/benchmarks"), ("GET", "http://core:8080/events?order_id=1")]
 

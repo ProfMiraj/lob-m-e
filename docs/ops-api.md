@@ -426,7 +426,9 @@ that it makes, not for files that are already there.
   that the cancel is a good one.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
-- The tests use a stand-in core. The same test against the real `lob_core` waits for its server (#17).
+- The tests use a stand-in core. The end-to-end test can run against a real `lob_core` when that core has
+  `GET /events` and `GET /orders`. It does not serve them yet (#17). Until then, a proposal with an `order_id`
+  gets 503 `core_unavailable` from a real core. A proposal without `order_id` works, also with a cancel in it.
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The
   service can check only its length and its characters. There is no login page, no expiry and no lock after
   wrong tokens, so a token that a person can guess is a token that a program can try.

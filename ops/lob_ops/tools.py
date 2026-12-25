@@ -55,7 +55,10 @@ MAX_REPLY_BYTES = 4 * 1024 * 1024  # of one core answer
 
 
 class HttpBackend:
-    """Backend over the core API (docs/api.md). GET only. Talks to the core directly, so the paths have no /api."""
+    """Backend over the core API (docs/api.md). GET only. Talks to the core directly, so the paths have no /api.
+
+    The core does not serve /events, /replay and /benchmarks yet (#17). Until then these reads fail.
+    """
 
     def __init__(self, base_url: str, timeout: float = 2.0):
         check_url(base_url)
