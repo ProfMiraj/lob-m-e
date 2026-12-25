@@ -386,16 +386,18 @@ describe('/ops: execution', () => {
     type('Title', 'T');
     type('Summary', 'S');
     await press('Propose');
-    expect(status('Last step').textContent).toBe('');
+    expect(status('Last step').textContent).toBe('STEP RUNNING. THIS CAN TAKE 60 SECONDS.');
   });
 
   it('says that the result is not known when no answer comes, and reads the proposal again', async () => {
     await execute(undefined, NEVER);
     expect(button('Execute action').getAttribute('aria-disabled')).toBe('true');
+    expect(status('Last step').textContent).toBe('STEP RUNNING. THIS CAN TAKE 60 SECONDS.');
     await press('Execute action');
     expect(backend.sent(EXECUTE)).toHaveLength(1);
     await wait(60000);
     expect(alert()).toBe('NO ANSWER · RESULT NOT KNOWN. THE STEP MAY HAVE RUN: READ THE PROPOSAL AND THE AUDIT LOG BEFORE YOU REPEAT IT.');
+    expect(status('Last step').textContent).toBe('');
     expect(detail().State).toBe('approved');
   });
 });
