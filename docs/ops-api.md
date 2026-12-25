@@ -700,8 +700,10 @@ that it makes, not for files that are already there.
   but it counts in the 50 of the core.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
-- The tests in `ops/` use a stand-in core. `test_stack.py`, which `ctest` runs, uses a real `lob_core`: a person sends,
-  amends and cancels an order, another person can neither see nor change it, and one approved cancel runs. The
+- The tests in `ops/` use a stand-in core. Three tests, which `ctest` runs, use a real `lob_core`. In `test_stack.py`, a person
+  sends, amends and cancels an order, another person can neither see nor change it, and one approved cancel runs.
+  `test_attacks.py` attacks the order routes, and after each attack the core has no new command. `test_failures.py` kills this
+  service and the core while orders flow, and then compares each answer with the event log. The
   end-to-end test also runs against a real `lob_core` when `LOB_TEST_CORE_URL` names one, and then compares the answers
   of the two. Two of its tests need a fault in the core, so they run with the stand-in only.
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The

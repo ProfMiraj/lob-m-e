@@ -163,6 +163,32 @@ def core_stands_still(market):
     print("ok: the core stands still for 5 seconds: each answer comes in its time limit, and each order trades one time")
 
 
+def service_is_killed_before_the_answer(market):
+    """An order that trades at once gets to the core, and its sender gets no answer. The same order again changes nothing."""
+    def position(who):
+        return ask(market.core, "GET", f"/position?account={STILL[who]}")[1]["position"]
+
+    assert market.send("jon", market.order("jon", "sell", "200.00", 3)) == 200
+    order, before = market.order("ivy", "buy", "200.00", 3), {who: position(who) for who in STILL}
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            market.signal("core", signal.SIGSTOP)
+            thread = pool.submit(market.send, "ivy", order)
+            time.sleep(STUCK)
+            market.kill("service")
+        finally:
+            market.signal("core", signal.SIGCONT)
+        assert thread.result() is None, "an answer from a service that is dead"
+    wait_for(lambda: market.in_the_log("ivy")[order["client_id"]], "the order that got no answer")
+    after = before | {"ivy": before["ivy"] + 3, "jon": before["jon"] - 3}
+    assert {who: position(who) for who in STILL} == after
+    market.start("service")
+    assert market.send("ivy", order, again=True) == 400, "the core took an order two times"
+    assert {who: position(who) for who in STILL} == after
+    market.check()
+    print("ok: the service is killed before its answer: the order traded, and the same order again changes no position")
+
+
 def service_is_killed(market):
     """While two people send orders. In the last rounds the core stands still at the kill, so an order is on its way."""
     people, met = ("ann", "ben"), 0
@@ -248,6 +274,7 @@ if __name__ == "__main__":
         market.start("core")
         market.start("service")
         core_stands_still(market)
+        service_is_killed_before_the_answer(market)
         service_is_killed(market)
         core_is_killed(market)
     print("PASS")

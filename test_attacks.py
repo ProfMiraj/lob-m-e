@@ -194,6 +194,7 @@ def attacks(alice, bob, own, his):
         ("Content-Length together with Transfer-Encoding, and a second request behind it", [
             then_a_second_one(post, f"Content-Length: {len(whole)}", "Transfer-Encoding: chunked", body=whole),
             request(post, a, "Transfer-Encoding: chunked", body=behind),
+            then_a_second_one(post, "Content-Length: 0", "Transfer-Encoding: chunked", body=""),
             request(delete, a, "Transfer-Encoding: chunked", body=behind)], 400, "invalid_request"),
         ("two different lengths, and a second request behind it", [
             then_a_second_one(post, f"Content-Length: {len(whole)}", "Content-Length: 0", body=whole),
@@ -252,9 +253,19 @@ def test(parts):
                 time.sleep(PAUSE)
         print(f"ok: {name}: {len(requests)} x {status} {error}, and no new command in the core")
 
+    time.sleep(1)  # the order in a second request can run up to one second after the answer to the first one
+    assert state() == before, "something changed in the core after the last attack"
     command("alice", f"DELETE /api/orders/{own}?symbol=DEMO")
     command("bob", f"DELETE /api/orders/{his}?symbol=DEMO")
     print("ok: both orders still rested, and each owner can cancel the own one")
+
+    time.sleep(1)  # so the cancel does not count
+    token, sequence, start = f"Authorization: Bearer {parts.tokens['alice']}", parts.sequence(), time.monotonic()
+    fast = [send(parts.service, request("POST /api/orders", token, body=order(tif="ioc"))) for _ in range(11)]
+    assert time.monotonic() - start < 1, "this machine is too slow to send 11 orders in one second"
+    assert [(status, body.get("error")) for status, body, _ in fast] == [(200, None)] * 10 + [(429, "rate_limited")], fast
+    assert parts.sequence() == sequence + 10, "the core got the order that the service refused"
+    print("ok: 11 orders in one second: 10 x 200, then 429 rate_limited, and 10 new commands in the core")
 
 
 if __name__ == "__main__":

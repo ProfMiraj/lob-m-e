@@ -12,7 +12,8 @@ See design-doc/01 section 9 and design-doc/02 sections 6/10. Crash of the core: 
   `duplicate_client_order_id`.
 - **The test:** `test_failures.py`, which `ctest` runs. It kills the service with `SIGKILL` while two people send orders. Then a
   new order at the core shows in the book and on `/ws/`. After a new start the orders go on, and the event log has each order
-  one time.
+  one time. It also kills the service while an order that trades at once waits in the core. The person gets no answer, the
+  core runs the order, and the same order again gets 400. The position does not change a second time.
 
 The same test kills the core at random moments and lets it stand still for 5 seconds. What each status then says about an order
 is in [ops-api.md](ops-api.md), section Order routes.
