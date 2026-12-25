@@ -15,12 +15,14 @@ constexpr std::size_t kMaxBatch = 64;
 // shortcut: fixed, and the matching thread waits for the write; measure the wait, and move the
 // write off the thread if it shows.
 constexpr std::uint64_t kSnapshotEvery = 10'000;
+#ifndef LOB_BOOK_B
 // shortcut: instruments have no config version yet; store it here when they do.
 constexpr std::uint64_t kConfigVersion = 1;
+#endif
 }  // namespace
 
 Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
-               const std::filesystem::path& log_file, ReportSink sink, snapshot::State state,
+               const std::filesystem::path& log_file, ReportSink sink, State state,
                std::filesystem::path snapshot_file)
     : instrument_(std::move(instrument)),
       ring_(ring),
@@ -75,7 +77,11 @@ std::size_t Engine::batch() {
   // At each multiple of kSnapshotEvery, so restarts do not put it off; after the reports, so they
   // do not wait for it. A failed write is fail-stop, as for the log.
   if (!snapshot_file_.empty() && log_.committed() / kSnapshotEvery != before / kSnapshotEvery)
+#ifdef LOB_BOOK_B
+    throw std::logic_error("Book B has no snapshots");  // never runs: no caller can pass a file
+#else
     snapshot::write(snapshot_file_, state_, log_, kConfigVersion);
+#endif
   return n;
 }
 
