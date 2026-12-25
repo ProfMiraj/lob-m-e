@@ -1,5 +1,7 @@
-import { useEffect, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import Boundary from './Boundary';
 import { FEED_TEXT, feed } from './feed';
+import { keepFocus } from './focus';
 import Overview from './pages/Overview';
 import Book from './pages/Book';
 import Trade from './pages/Trade';
@@ -25,9 +27,6 @@ function go(path: string) {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-const typing = (t: EventTarget | null) =>
-  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
-
 function onNavClick(e: MouseEvent, path: string) {
   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab/window: browser default
   e.preventDefault();
@@ -42,17 +41,21 @@ function FeedStatus() {
 
 export default function App() {
   const [path, setPath] = useState(window.location.pathname);
+  const main = useRef<HTMLElement>(null);
   useEffect(() => {
+    const focus = keepFocus(main.current!);
     const onPop = () => setPath(window.location.pathname);
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && e.repeat) return e.preventDefault(); // a held key sends a form or presses a button once
       const route = ROUTES.find((r) => r.key === e.key);
-      if (!route || e.altKey || e.ctrlKey || e.metaKey || typing(e.target)) return;
+      if (!route || e.altKey || e.ctrlKey || e.metaKey || focus.typing(e.target)) return;
       e.preventDefault();
       go(route.path);
     };
     window.addEventListener('popstate', onPop);
     window.addEventListener('keydown', onKey);
     return () => {
+      focus.stop();
       window.removeEventListener('popstate', onPop);
       window.removeEventListener('keydown', onKey);
     };
@@ -72,10 +75,10 @@ export default function App() {
         </nav>
         <FeedStatus />
       </header>
-      <main><current.Page /></main>
+      <main ref={main}><Boundary key={current.path} name={current.label}><current.Page /></Boundary></main>
       <footer className="statusbar">
         <span>KEYS 1-7 ROUTE · TAB MOVES FOCUS</span>
-        <span>DISPLAY ONLY · BACKEND OWNS TRUTH</span>
+        <span>BACKEND OWNS TRUTH</span>
       </footer>
     </div>
   );

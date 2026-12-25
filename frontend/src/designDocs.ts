@@ -19,12 +19,21 @@ export const DOCS: Doc[] = Object.entries(files)
     text,
   }));
 
-// Locked decisions (design-doc/01 §3) as [id, decision, locked date] rows: the doc is the source.
-export function decisions(docs: Doc[] = DOCS): string[][] {
+// The lines of one "## " section of design-doc/01: the doc is the source.
+function section(title: string, docs: Doc[]): string[] {
   const text = docs.find((d) => d.id.startsWith('01-'))?.text ?? '';
-  const section = text.split(/^## /m).find((s) => s.startsWith('3. Locked decisions')) ?? '';
-  return section
-    .split('\n')
+  return (text.split(/^## /m).find((s) => s.startsWith(title)) ?? '').split('\n');
+}
+
+// Locked decisions (section 3) as [id, decision, locked date] rows.
+export const decisions = (docs: Doc[] = DOCS): string[][] =>
+  section('3. Locked decisions', docs)
     .filter((l) => /^\|\s*D\d+\s*\|/.test(l))
     .map((l) => cells(l).slice(0, 3));
-}
+
+// Failure modes (section 9), written there as "- mode: response", as [mode, response] rows.
+export const failureModes = (docs: Doc[] = DOCS): string[][] =>
+  section('9. Failure modes', docs).flatMap((l) => {
+    const m = l.match(/^- (.+?): (.+)$/);
+    return m ? [[m[1], m[2]]] : [];
+  });

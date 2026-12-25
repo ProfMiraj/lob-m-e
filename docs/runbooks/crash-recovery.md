@@ -7,7 +7,7 @@
 1. Make sure that the old `lob_core` process is gone. Recovery can cut the end of the log, so two processes must never share a log. `lob_core` holds a lock on `DEMO.log.lock` while it runs, and a second one on the same log does not start (exit code 3). The lock ends with the process, also after a kill. Do not delete the file.
 2. Start `lob_core` with the same `LOB_LOG_DIR` and `LOB_SNAPSHOT_DIR`. A snapshot belongs to one log.
 
-   **Two cores with different logs must never use one `LOB_SNAPSHOT_DIR`, also not one after the other.** The lock is on the log only, so nothing stops them, and each one replaces the snapshot of the other. The next start can then take the snapshot of the other log. It refuses with one of the messages below, or it starts with a wrong book and gives no error. Step 4 finds the wrong book, and `POST /replay` finds it while the core runs. To repair both cases, stop the core, move the snapshot away and start again: the log is good, and the core replays it from record 1. Commands that a core took while its book was wrong stay in its log. Then the replay can refuse them, and only a backup from before that start helps.
+   Two cores with different logs must not use one `LOB_SNAPSHOT_DIR`: each one replaces the snapshot of the other. The book stays right, because a core never starts from the snapshot of another log. It logs `snapshot_refused` with `is not from this log` and replays its own log from record 1. But if its log ends before that snapshot, it refuses to start with `committed records are missing`: see the table below.
 3. Wait for this line on stdout. The drill record below has real ones:
 
    ```json
@@ -31,13 +31,13 @@ It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exit
 |---|---|---|
 | `is damaged after record N` | The log holds bytes that are not a valid record: a disk or copy fault, or a power loss that left garbage in the last write. A crash of the process alone cannot cause it | After a power loss, first check if record N is the last one that a client had an answer for. If it is, only the last write is bad, and the log up to the byte in the message is complete. Else restore the last backup (deploy/ORACLE.md, section 7). Orders acknowledged after that backup are lost |
 | `committed records are missing` | The log ends before the snapshot was taken, or it is gone, or the snapshot is from another log | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log. Do the same if another core used this snapshot folder |
-| `differs from the matching code` | The log and this build disagree, or the snapshot is from another log | If another core used this snapshot folder, move the snapshot away and start again. Else start the build that wrote the log |
+| `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
 
 A line with `"event":"locked"` and exit code 3 is another case: a `lob_core` runs on this log. Nothing is wrong with the log. Stop that process first.
 
 `cannot listen on` and `not an <IPv4 address>:<port>` in the `fatal` line are about `LOB_LISTEN`, not about the log. The recovery was good. Free that address or correct it, and start again.
 
-A line with `"event":"snapshot_refused"` is not a refusal to start. The snapshot was invalid, so it was not used, and the state is complete. The engine replaces the snapshot later.
+A line with `"event":"snapshot_refused"` is not a refusal to start. The snapshot was not used, and the state is complete, from the whole log. `what` has the reason: the file is damaged, it is from another log, or an older build wrote it (`format version`). The engine replaces the snapshot when the log reaches the next multiple of 10,000 records.
 
 To start with an empty book on purpose, move the log and the snapshot away together.
 

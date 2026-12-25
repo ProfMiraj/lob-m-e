@@ -40,7 +40,7 @@ You need these tools:
 4. Open three terminals, all at the repo root.
    - **Terminal A** stays at the root.
    - **Terminal B**: run `cd ops`.
-   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`.
+   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`. When you open a page, this terminal shows `proxy error` lines: it looks for the servers that do not exist yet.
 
 5. Do every step below one time. If a step fails now, leave it out of the demo.
 
@@ -160,11 +160,13 @@ On the screen, in a few seconds: three cycles. Each one shows `Killed`, a `recov
 
 ### 9. Show the web terminal (browser)
 
-Open `http://localhost:5173/design`. Then press `2`, and then `1`.
+Open `http://localhost:5173/design`. Then press `2`, `1` and `3`.
 
-On the screen: the design documents and the decision log D1 to D12. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right. Then the Overview page, where the core is `UNREACHABLE`.
+On the screen: the design documents, the decision log D1 to D12 and the failure modes. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right. Then the Overview page, where the core is `UNREACHABLE`. Then the Trade page, with the order form and no orders. Do not send an order: no server can answer it.
 
-> "The design page shows the real design documents. The Book and Overview pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no connection. They never show sample numbers."
+> "The design page shows the real design documents. The other pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no data. They never show sample numbers."
+
+The keys `4`, `5` and `6` open the Replay, Benchmarks and Ops pages. Without a server, their panels show `NO DATA · NO CONNECTION TO THE SERVER, HTTP 500`. The Replay page also shows its two buttons, and the Ops page a field for a token. Do not use them.
 
 ### 10. Call the read-only tools (terminal B)
 
@@ -181,12 +183,19 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 ### 11. Show the human approval rule (terminal B)
 
 ```bash
-python3 -m pytest -v tests/test_hitl.py -k "end_to_end or bypass"
+python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: `test_end_to_end_approval PASSED` and `test_approval_cannot_bypass_backend_risk_checks PASSED`.
+On the screen: 10 tests, then `10 passed`. Point at these four:
 
-> "A proposed action runs only after a human approves it. Then it goes in as a normal command, so the risk checks still apply. This test uses a stand-in for the gateway, because the server is not built."
+- `test_unapproved_proposal_cannot_execute`
+- `test_approval_cannot_bypass_backend_risk_checks`
+- `test_audit_shows_actor_proposal_approval_result`
+- `test_a_kill_during_the_send_never_sends_again`
+
+> "Each test starts the real approval service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
+
+> "The core in these tests is a stand-in, because the server of the real core is not built."
 
 ### 12. Search the documents (terminal B)
 
@@ -212,7 +221,7 @@ docker compose -f deploy/docker-compose.yml down
 
 On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy.
 
-> "This is the shape of the deployment. The core and ops containers are placeholders: the engine does not run in them yet. No cloud machine runs this today."
+> "This is the shape of the deployment. The core container is a placeholder: the engine does not run in it yet. The ops container runs the approval service, and it is closed because no person has a token. No cloud machine runs this today."
 
 ### 14. Close with the numbers and the limits
 
@@ -234,7 +243,8 @@ None of this works on `main` today. The list covers this script and the [README]
 
 | When this is on `main` | Change |
 |---|---|
-| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Remove "no server" in this script and in the README. |
-| Issues #24 and #32, trade page and approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
+| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Enter an order on `/trade`, and one with the price `20000.00` to show a reject reason. Run a replay on `/replay`. Show `/benchmarks`. This needs no Docker: `npm run dev` sends `/api` and `/ws` to a core on port 8080 of this machine. Remove "no server" in this script and in the README. |
+| Issue #32, the ops service | Step 11: approve on the `/ops` page. `npm run dev` sends `/ops-api` to an ops service on port 8000 of this machine. |
+| The test of the approval service against the real core | Step 11 and the README: remove "stand-in core". |
 
 The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.

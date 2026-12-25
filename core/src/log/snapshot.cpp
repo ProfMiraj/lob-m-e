@@ -44,10 +44,10 @@ struct Reader {
     return x;
   }
 };
-Bytes encode(const State& s, std::uint64_t config_version) {
+Bytes encode(const State& s, std::uint64_t config_version, std::uint64_t chain) {
   Bytes body;
   const auto f = [&](const auto& x) { put(body, x); };
-  for (std::uint64_t x : {config_version, s.record, s.sequence, s.last_id}) put(body, x);
+  for (std::uint64_t x : {config_version, s.record, chain, s.sequence, s.last_id}) put(body, x);
   put(body, static_cast<std::uint8_t>(s.risk.halted));
   std::vector<Order> orders = s.book.orders(Side::Buy);
   const std::vector<Order> asks = s.book.orders(Side::Sell);
@@ -89,7 +89,8 @@ Loaded decode(const Bytes& b) {
 
   Loaded out{};
   State& s = out.state;
-  for (std::uint64_t* x : {&out.config_version, &s.record, &s.sequence, &s.last_id}) r(*x);
+  for (std::uint64_t* x : {&out.config_version, &s.record, &out.chain, &s.sequence, &s.last_id})
+    r(*x);
   s.risk.halted = r.get<std::uint8_t>() != 0;
   std::map<AccountId, std::pair<Quantity, Quantity>> open;  // buy, sell lots resting per account
   for (auto n = r.get<std::uint64_t>(); n > 0; --n) {
@@ -180,14 +181,19 @@ void State::apply(const eventlog::Record& rec) {
   sequence = h.sequence;
 }
 
+void check_log(const eventlog::Record& r, std::uint64_t record, std::uint64_t chain) {
+  if (r.number == record && r.chain != chain)
+    throw Invalid("snapshot at record " + std::to_string(r.number) + " is not from this log");
+}
+
 void write(const std::filesystem::path& file, const State& s, const eventlog::Writer& log,
            std::uint64_t config_version) {
   const std::string at = "snapshot at record " + std::to_string(s.record);
   if (!s.between_commands()) throw std::logic_error(at + " is inside a command");
-  if (s.record > log.committed())
-    throw std::logic_error(at + " is past the log's committed record " +
+  if (s.record != log.committed())
+    throw std::logic_error(at + " is not at the log's committed record " +
                            std::to_string(log.committed()));
-  const Bytes b = encode(s, config_version);
+  const Bytes b = encode(s, config_version, log.chain());
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
   std::filesystem::create_directories(dir);
   const std::filesystem::path tmp = file.string() + ".tmp";

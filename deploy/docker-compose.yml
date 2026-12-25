@@ -52,16 +52,30 @@ services:
     image: lob-m-e/ops:local
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "10001:10001"  # owns /data in the image
+    stop_grace_period: 60s  # longer than the longest request, so a stop does not cut a send to the core
     environment:
+      LOB_OPS_LISTEN: 0.0.0.0:8000
+      LOB_CORE_URL: http://core:8080
+      LOB_OPS_DB: /data/ops-queue.sqlite3
       LOB_OPS_AUDIT_LOG: /data/ops-audit.log
+      LOB_OPS_TOKENS: ${LOB_OPS_TOKENS:-}  # empty: every route but health is closed
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}  # empty: no model
+      LOB_OPS_LLM_DAILY_CALLS: ${LOB_OPS_LLM_DAILY_CALLS:-20}
     volumes:
-      - ops-data:/data  # the audit log must survive a redeploy
+      - ops-data:/data  # the approval queue and the audit log must survive a redeploy
+      # The documents that a proposal cites (T31), at the places where lob_ops/retrieval.py looks. Not all of
+      # deploy/: it can hold .env.
+      - ../design-doc:/design-doc:ro
+      - ../docs:/docs:ro
+      - ./README.md:/deploy/README.md:ro
+      - ./ORACLE.md:/deploy/ORACLE.md:ro
     deploy:
       resources:
         limits: { cpus: "0.2", memory: 1G }
     healthcheck:
-      # shortcut: import check only; T30 replaces it with the ops service's own health route on :8000.
-      test: ["CMD", "python", "-c", "import lob_ops"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ops-api/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3

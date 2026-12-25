@@ -2,12 +2,11 @@
 import json
 import shutil
 import socket
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+from core_stand_in import answer
 
 from lob_ops import health
 
@@ -116,43 +115,13 @@ def test_cli_exit_code(tmp_path):
 
 
 @pytest.fixture
-def core(monkeypatch):
-    """core(reply): the health check asks a server that calls reply(handler). Gives its URL and the paths it got."""
-    servers = []
-
+def core(serve, monkeypatch):
+    """serve(reply), and the health check asks this server."""
     def start(reply):
-        seen = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                seen.append(self.path)
-                reply(self)
-
-            def log_message(self, *args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
-        servers.append(server)
-        url = f"http://127.0.0.1:{server.server_port}"
+        url, seen = serve(reply)
         monkeypatch.setenv("LOB_CORE_URL", url)
         return url, seen
-
-    yield start
-    for server in servers:
-        server.shutdown()
-        server.server_close()
-
-
-def answer(body, status=200, **headers):
-    def reply(handler):
-        handler.send_response(status)
-        for name, value in {"Content-Length": len(body), **headers}.items():
-            handler.send_header(name.replace("_", "-"), value)
-        handler.end_headers()
-        handler.wfile.write(body)
-    return reply
+    return start
 
 
 def good():
@@ -178,8 +147,8 @@ def cannot_judge(capsys, why):
 @pytest.mark.parametrize("bad, why", [
     (lambda: answer(good(), 503), "status 503"),
     (lambda: answer(good(), 404), "status 404"),
-    (lambda: answer(good()[:-1], Content_Length=len(good())), "cut"),  # in the last line: the number looks whole
-    (lambda: answer(good()[:120], Content_Length=len(good())), "cut"),
+    (lambda: answer(good()[:-1], **{"Content-Length": len(good())}), "cut"),  # in the last line: the number looks whole
+    (lambda: answer(good()[:120], **{"Content-Length": len(good())}), "cut"),
     (lambda: answer(b""), "cut"),
     (lambda: answer(b"".join(good().splitlines(True)[:-1])), "lob_metrics_timestamp_seconds"),
     (lambda: answer(good() + b"# more\n" * (health.MAX_BYTES // 7)), f"over {health.MAX_BYTES} bytes"),

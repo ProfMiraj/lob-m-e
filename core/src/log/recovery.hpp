@@ -25,10 +25,10 @@ struct Recovered {
 
 // Loads the snapshot, applies the log's records after it, and cuts a torn tail off the log: bytes
 // after the last whole command come from a commit that did not finish, so they were never
-// acknowledged. An invalid snapshot is not used: the log holds every record, so it is replayed
-// from record 1. Throws std::runtime_error, leaving both files as they were, if acknowledged
-// records may be gone: the log is damaged before its end, disagrees with the matching code, or
-// ends before the snapshot's record (snapshot::write takes committed records only).
+// acknowledged. An invalid snapshot, or one of another log, is not used: the log holds every record,
+// so it is replayed from record 1. Throws std::runtime_error, leaving both files as they were, if
+// acknowledged records may be gone: the log is damaged before its end, disagrees with the matching
+// code, or ends before the snapshot's record (snapshot::write takes committed records only).
 // The caller holds the log's eventlog::Lock: the cut must not meet another process's write.
 // shortcut: reads the whole log twice, and the Writer reads it again: start-up grows with the log.
 // Start from the snapshot's byte offset if the measured recovery time gets too long.

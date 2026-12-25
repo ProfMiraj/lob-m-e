@@ -25,8 +25,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 CORPUS_GLOBS = ("design-doc/*.md", "docs/**/*.md", "deploy/**/*.md")
-# The eval report quotes the queries; indexing it would let it answer itself.
-CORPUS_EXCLUDE = ("docs/retrieval/",)
+# The eval report quotes the queries; indexing it would let it answer itself. The analysis report (T33)
+# repeats the result files in 34 sections that look alike; they push the published reports out of the results.
+CORPUS_EXCLUDE = ("docs/retrieval/", "docs/benchmarks/2026-12-25-analysis-report.md")
 QUERIES = Path(__file__).resolve().parent / "eval" / "retrieval_queries.json"
 
 K = 5

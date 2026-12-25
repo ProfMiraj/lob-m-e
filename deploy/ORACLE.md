@@ -112,7 +112,7 @@ A deploy from GitHub Actions is not built yet. When it is, its secrets live only
 `deploy/backup.sh DEST` pauses core and ops for the copy, then writes a new set `DEST/<UTC stamp>/` with:
 
 - `core.tar.gz`: the `event-log` and `snapshots` volumes;
-- `ops.tar.gz`: the `ops-data` volume (the audit log);
+- `ops.tar.gz`: the `ops-data` volume (the approval queue and the audit log);
 - `docker-compose.yml`, `Caddyfile` and `COMMIT` (the deployed SHA);
 - `SHA256SUMS` over all of them.
 

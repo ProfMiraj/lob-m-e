@@ -166,24 +166,41 @@ void a_locked_log_is_not_recovered() {
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
 }
 
-// A damaged snapshot is no reason not to start: the core says why it does not use the snapshot, and
-// has the state from the log.
-void a_refused_snapshot_is_logged() {
-  const std::filesystem::path dir = tmp.path / "refused", snap = dir / "DEMO.snap";
-  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
-  ::setenv("LOB_SNAPSHOT_DIR", dir.c_str(), 1);
-  std::string book;
+// Two cores on two logs with one snapshot folder, one after the other. The second one finds the
+// snapshot of the first, does not use it, and has the book of its own log.
+void the_snapshot_of_another_core_is_refused() {
+  const auto log_of = [](const std::string& name, Sequence orders, PriceTicks price) {
+    const std::filesystem::path dir = tmp.path / name;
+    eventlog::Writer log(dir / "DEMO.log", "DEMO");
+    for (Sequence s = 1; s <= orders; ++s) {
+      const Event e = OrderAccepted{{kEventSchemaVersion, s, 0},
+                                    {s, s, 1, Side::Buy, OrderType::Limit,
+                                     TimeInForce::GoodTillCancelled, price, 1, 1, s, 0,
+                                     OrderState::Accepted}};
+      log.append({&e, 1});
+    }
+    log.commit();
+    return dir;
+  };
+  const auto shared = tmp.path / "shared";
+  ::setenv("LOB_SNAPSHOT_DIR", shared.c_str(), 1);
+  ::setenv("LOB_LOG_DIR", log_of("one", 9'999, 9'000).c_str(), 1);  // the next record is the 10,000th
   {
     Process core;
-    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
-    book = ask(core.port(), request("GET", "/book/DEMO")).body;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1'000'000))).status == 200);
+    CHECK(core.stop(SIGTERM) == 0 && std::filesystem::exists(shared / "DEMO.snap"));
+  }
+  {
+    Process core;  // on its own log it is good
+    CHECK(field(core.logged("recovered"), "snapshot_record") == 10'000);
     CHECK(core.stop(SIGTERM) == 0);
   }
-  std::ofstream(snap, std::ios::binary) << "not a snapshot";
+  ::setenv("LOB_LOG_DIR", log_of("two", 10'005, 8'000).c_str(), 1);
   Process core;
-  CHECK(core.logged("snapshot_refused").find("DEMO.snap: format version") != std::string::npos);
-  CHECK(field(core.logged("recovered"), "last_sequence") == 1);
-  CHECK(ask(core.port(), request("GET", "/book/DEMO")).body == book);
+  CHECK(ask(core.port(), request("GET", "/book/DEMO")).body.find(R"("price":"80.00")") !=
+        std::string::npos);
+  CHECK(field(core.logged("recovered"), "snapshot_record") == 0);
+  CHECK(core.logged("snapshot_refused").find("not from this log") != std::string::npos);
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
   ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
 }
@@ -292,7 +309,7 @@ int main() {
   ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
   a_locked_log_is_not_recovered();
-  a_refused_snapshot_is_logged();
+  the_snapshot_of_another_core_is_refused();
   sigterm_loses_no_order();
   a_replay_of_the_running_core();
   a_benchmarks_file_is_served_unchanged();

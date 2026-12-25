@@ -1,0 +1,10 @@
+# Only what this list names goes into the image. A log, a queue file or a settings file of this folder does not.
+*
+!lob_ops
+!tests
+!pyproject.toml
+!requirements-*.txt
+**/__pycache__
+**/.*
+**/*.log
+**/*.sqlite3*

@@ -40,10 +40,13 @@ Recovered recover(const fs::path& log, const fs::path& snapshot_file,
                   const std::function<void(const eventlog::Record&)>& on_record) {
   Recovered out;
   snapshot::State s;
+  std::uint64_t chain = 0;  // of the snapshot's log
   const bool has_snapshot = fs::exists(snapshot_file);
   if (has_snapshot) {
     try {
-      s = snapshot::read(snapshot_file).state;
+      auto loaded = snapshot::read(snapshot_file);
+      s = std::move(loaded.state);
+      chain = loaded.chain;
     } catch (const snapshot::Invalid& e) {
       out.snapshot_refused = e.what();
     }
@@ -65,18 +68,26 @@ Recovered recover(const fs::path& log, const fs::path& snapshot_file,
     newest_record = record;
     out.client_ids.insert(newest);
   };
-  if (fs::exists(log))
-    scan = eventlog::scan(log, [&](const eventlog::Record& r) {
-      if (const auto* a = std::get_if<OrderAccepted>(&r.event)) {
-        new_order(a->order.id, a->order.account, a->order.client_id, r.number);
-      } else if (const auto* x = std::get_if<OrderRejected>(&r.event);
-                 x && x->reason != RejectReason::UnknownOrder && x->order_id > last_id) {
-        new_order(x->order_id, x->account, x->client_id, r.number);
-      }
-      if (r.number <= out.snapshot_record) return;
-      s.apply(r);
-      if (s.between_commands()) whole = r.number;
-    });
+  const auto read = [&](const eventlog::Record& r) {
+    snapshot::check_log(r, out.snapshot_record, chain);
+    if (const auto* a = std::get_if<OrderAccepted>(&r.event)) {
+      new_order(a->order.id, a->order.account, a->order.client_id, r.number);
+    } else if (const auto* x = std::get_if<OrderRejected>(&r.event);
+               x && x->reason != RejectReason::UnknownOrder && x->order_id > last_id) {
+      new_order(x->order_id, x->account, x->client_id, r.number);
+    }
+    if (r.number <= out.snapshot_record) return;
+    s.apply(r);
+    if (s.between_commands()) whole = r.number;
+  };
+  try {
+    if (fs::exists(log)) scan = eventlog::scan(log, read);
+  } catch (const snapshot::Invalid& e) {  // of another log: go on as without a snapshot
+    const std::string why = e.what();
+    out = recover(log, {}, on_record);
+    out.snapshot_refused = why;
+    return out;
+  }
   if (newest_record > whole) out.client_ids.erase(newest);  // the cut below removes that order
   const std::string at = "event log " + log.string() + " ";
   if (scan.status == eventlog::Status::Corrupt || scan.status == eventlog::Status::OutOfOrder)
