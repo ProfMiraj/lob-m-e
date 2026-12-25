@@ -102,7 +102,8 @@ POST /ops-api/proposals
  "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
 ```
 
-The service adds the evidence line to the summary. `low_confidence` is true when the search did not
+The service adds the evidence line to the summary. If the model-backed drafter is on, a model writes
+`title` and `summary` from the given ones and the evidence, and the summary says so. `low_confidence` is true when the search did not
 find a good section, or when there was no `query`: a person must then check the documents by hand.
 `digest` is the SHA-256 of the action. It changes when the action changes.
 
@@ -352,6 +353,7 @@ the next execute or start. Until the log works again, no other action runs.
 | `LOB_OPS_AUDIT_LOG` | The audit log. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. |
 | `LOB_CORE_URL` | The core, default `http://core:8080`. |
+| `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
 
 ## Decisions

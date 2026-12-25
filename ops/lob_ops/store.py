@@ -20,6 +20,7 @@ class Store:
         self._db.execute("PRAGMA synchronous=EXTRA")  # a commit also survives a power loss
         self._db.execute("BEGIN EXCLUSIVE")
         self._db.execute("CREATE TABLE IF NOT EXISTS proposals (n INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS model_calls (day TEXT PRIMARY KEY, n INTEGER NOT NULL)")
         self._db.execute("COMMIT")
 
     def load(self) -> list[dict]:
@@ -30,6 +31,13 @@ class Store:
     def save(self, n: int, body: dict) -> None:
         with self._lock:
             self._db.execute("INSERT OR REPLACE INTO proposals VALUES (?, ?)", (n, json.dumps(body)))
+
+    def take_model_call(self, day: str, limit: int) -> bool:
+        """Count one call to the model, before it is made. False: the day has no call left."""
+        with self._lock:
+            return limit > 0 and self._db.execute(
+                "INSERT INTO model_calls VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET n = n + 1 WHERE n < ?",
+                (day, limit)).rowcount == 1
 
     def close(self) -> None:
         with self._lock:

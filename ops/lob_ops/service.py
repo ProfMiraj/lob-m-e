@@ -27,7 +27,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-from lob_ops import hitl, retrieval, tools
+from lob_ops import drafter, hitl, retrieval, tools
 from lob_ops.gateway import CoreGateway
 from lob_ops.store import Store
 
@@ -347,12 +347,14 @@ def main() -> None:
         if not env.get("LOB_OPS_DB"):
             raise ValueError("LOB_OPS_DB must name the file of the approval queue")
         store = Store(env["LOB_OPS_DB"])
-        queue = hitl.Queue(tools.HttpBackend(core_url), gateway, retrieval.Index(retrieval.load_corpus()), store=store)
+        queue = hitl.Queue(tools.HttpBackend(core_url), gateway, retrieval.Index(retrieval.load_corpus()),
+                           drafter.from_env(store), store)
         server = Server((host, int(port)), queue, people)
     except (ValueError, OSError, sqlite3.Error) as e:
         sys.exit(f"lob-ops cannot start: {e}")
     signal.signal(signal.SIGTERM, _stop)
-    log.info("listening on %s:%s, %d token(s)", *server.server_address, len(people))
+    log.info("listening on %s:%s, %d token(s), text by %s", *server.server_address, len(people),
+             type(queue.drafter).__name__)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -41,3 +41,13 @@ python -m lob_ops.service   # http://127.0.0.1:8000/ops-api/health
 ```
 
 The tests use a stand-in core with real HTTP (`tests/core_stand_in.py`).
+
+### The model-backed drafter
+
+`lob_ops/drafter.py` lets Claude (`claude-opus-5-5`) write the title and the summary of a proposal. **No live call was made in development.** The tests use a fake client, so nothing here says how good the text is.
+
+- It is off until `ANTHROPIC_API_KEY` is set and `requirements-llm.txt` is installed. Without it, `TemplateDrafter` adds the evidence line to the text of the person. A call costs money.
+- The report and the evidence go to the Claude API, as data. The model has no tool. It never sees or sets the action.
+- Its text is marked as written by a model. The audit log keeps the text of the person too.
+- At most `LOB_OPS_LLM_DAILY_CALLS` calls for each UTC day (default 20, 0 is never). The count is in the queue file, so a restart does not reset it. A failed call counts.
+- 30 seconds, no retry. After a timeout, a refusal, a wrong answer or the daily limit, the template writes the text. There is no second model after a refusal, because the template is free.
