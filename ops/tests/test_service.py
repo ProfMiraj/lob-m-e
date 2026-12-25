@@ -220,6 +220,14 @@ def test_nothing_is_proposed_when_the_core_is_down(audit):
     server.server_close()
 
 
+@pytest.mark.parametrize("answer", [b'{"events": "abc"}', b'{"events": 5}', b'{"events": {"a": 1}}', b'{"events": null}',
+                                    b"{}", b"[]", b'"events"'])
+def test_events_that_are_not_a_list_never_get_into_a_proposal(api, core, answer):
+    core.answer = lambda *request: (200, answer)
+    status, got, _ = api("POST", "/ops-api/proposals", {**INCIDENT, "order_id": 1})
+    assert (status, got["error"]) == (503, "core_unavailable") and api.queue.list() == []
+
+
 def test_a_number_that_is_not_json_never_gets_from_the_core_into_a_proposal(api, core):
     core.events[0]["price"] = float("inf")  # the stand-in then sends Infinity
     status, answer, _ = api("POST", "/ops-api/proposals", {**INCIDENT, "order_id": 1})

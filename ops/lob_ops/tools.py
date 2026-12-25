@@ -73,7 +73,10 @@ class HttpBackend:
         return self._get(f"/book/{urllib.parse.quote(symbol, safe='')}", {"depth": depth})
 
     def events(self, **filters: Any) -> list[dict]:
-        return self._get("/events", filters)["events"]
+        events = self._get("/events", filters)["events"]
+        if not isinstance(events, list):
+            raise ValueError("the core gave no list of events")
+        return events
 
     def replay_status(self) -> dict:
         return self._get("/replay")
