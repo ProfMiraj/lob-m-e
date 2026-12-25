@@ -4,6 +4,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -24,6 +25,13 @@
 using namespace lob;
 using namespace lob::test;
 namespace fs = std::filesystem;
+// The disk of this test: the calls of the log library link to this fsync, not to the C library's.
+bool fsync_fails = false;
+extern "C" int fsync(int) {
+  if (!fsync_fails) return 0;
+  errno = EIO;
+  return -1;
+}
 namespace {
 using Bytes = std::vector<unsigned char>;
 // Snapshot layout offsets (core/src/log/snapshot.cpp): versions and length, then the body's
@@ -303,7 +311,8 @@ void no_snapshot_past_the_committed_log() {
 }
 
 // A write that stops in the middle, as on a full disk: here the file reaches the size limit of the
-// process. The old snapshot stays as it was, no temp file is left, and the next write is good.
+// process. Then an fsync that fails. Each time the old snapshot stays as it was and no temp file is
+// left, and the next write is good.
 void a_failed_write_keeps_the_old_snapshot() {
   Engine e(tmp.path / "full.log", 11);
   for (int i = 0; i < 60; ++i) e.step();
@@ -313,13 +322,19 @@ void a_failed_write_keeps_the_old_snapshot() {
   const Bytes old = bytes(f);
   rlimit all{};
   CHECK(::getrlimit(RLIMIT_FSIZE, &all) == 0);
+  const auto refused = [&] {
+    return throws<std::system_error>([&] { snapshot::write(f, e.s, e.log, 2); }) &&
+           bytes(f) == old && !fs::exists(f.string() + ".tmp");
+  };
   const rlimit half{old.size() / 2, all.rlim_max};
   std::signal(SIGXFSZ, SIG_IGN);  // the write then gives an error
   CHECK(::setrlimit(RLIMIT_FSIZE, &half) == 0);
-  CHECK(throws<std::system_error>([&] { snapshot::write(f, e.s, e.log, 2); }));
+  CHECK(refused());
   CHECK(::setrlimit(RLIMIT_FSIZE, &all) == 0);
   std::signal(SIGXFSZ, SIG_DFL);
-  CHECK(bytes(f) == old && !fs::exists(f.string() + ".tmp"));
+  fsync_fails = true;
+  CHECK(refused());
+  fsync_fails = false;
   snapshot::write(f, e.s, e.log, 2);
   CHECK(snapshot::read(f).config_version == 2);
 }

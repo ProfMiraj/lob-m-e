@@ -41,7 +41,8 @@ enum class ReportKind : std::uint8_t { Accepted, Rejected, Fill, Cancelled, Amen
 struct ExecutionReport {
   ReportKind kind;
   Sequence sequence;        // of the command that caused it
-  AccountId account;        // the order's owner; for a reject, the requester
+  AccountId account;        // the order's owner; the requester if the command names an order
+                            // that does not rest
   ClientOrderId client_id;  // 0 when a cancel or amend names an order the core no longer holds
   OrderId order_id;
   PriceTicks price;    // Fill: the trade price. Accepted, Amended: the order's price. Else 0
