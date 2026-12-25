@@ -18,6 +18,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -39,13 +40,16 @@ def free_ports(count):
 
 
 class Stack:
-    """run.py in a process of its own. It returns when all parts answer."""
+    """run.py in a process of its own."""
 
     def __init__(self, env, lob_core):
         command = ["-c", "import sys, run; run.main(sys.argv[1])", lob_core] if lob_core else ["run.py"]
         self.process = subprocess.Popen([sys.executable, "-B", *command], cwd=ROOT, env=env, text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-        self.output = ""
+        self.output, self.parts = "", {}
+
+    def ready(self):
+        """Returns when all parts answer."""
         while "\n  bob " not in self.output:
             line = self.process.stdout.readline()
             self.output += line
@@ -124,6 +128,7 @@ def test(lob_core, folder):
     check_the_checks(env, core)
     stack = Stack(env, lob_core)
     try:
+        stack.ready()
         if lob_core:
             origin = "http://127.0.0.1:5173"
             core_url, ops_url, feed_at = f"http://127.0.0.1:{core}", f"http://127.0.0.1:{ops}", ("127.0.0.1", core)
@@ -220,6 +225,7 @@ def test(lob_core, folder):
         for port in (core, ops, pages):
             socket.create_server(("127.0.0.1", port)).close()
         stack = Stack(env, lob_core)
+        stack.ready()
         assert (open_orders(), queue("bob", "GET", "/proposals")[1]["proposals"]) == before
         assert [p["state"] for p in before[1]] == ["drafted", "executed"] and len(before[0]) == 1
         Feed(feed_at, origin).shows("99.20", 4)
@@ -230,9 +236,12 @@ def test(lob_core, folder):
         assert "\nThe approval service ended by itself with code -9." in stack.output
         print("ok 7: when one part is killed, run.py stops the others, names it and exits with 1")
     except BaseException:
-        if stack.process.poll() is None:
-            stack.process.terminate()
         if not stack.process.stdout.closed:
+            stack.process.terminate()
+            stack.process.wait()
+            for pid in stack.parts.values():  # one that run.py left behind would keep its output open
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
             stack.output += stack.process.communicate()[0]
         print(f"--- the output of run.py ---\n{stack.output}---")
         raise
