@@ -217,6 +217,13 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     expect(detail()).toMatchObject({ 'Title, in the words of bob': 'Mine', 'Title, changed by the service': 'Rewritten', Summary: 'Cancel it.' });
   });
 
+  it.each([[4, 4, false], [4, 5, true], [null, 5, false]])('events of order %s, action on order %s: warns %s', async (events, order, warns) => {
+    proposals = [{ ...PROPOSAL, action: cancel(order), evidence: { ...PROPOSAL.evidence, order_id: events } }, NOTE];
+    await press('Reload');
+    const warning = 'THESE EVENTS ARE OF ORDER 4. THE ACTION IS ON ORDER 5.';
+    expect(detail().Events!.includes(warning)).toBe(warns);
+  });
+
   it('one double click on Approve does not also execute', async () => {
     const click = async (name: string, detail: number) => {
       fireEvent.click(button(name), { detail, clientX: 100, clientY: 100 });

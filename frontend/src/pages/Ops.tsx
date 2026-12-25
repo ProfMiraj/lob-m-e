@@ -12,7 +12,7 @@ type Action = { name: string; args: Record<string, number> } | null;
 type Outcome = { status?: string; reason?: string; message?: string };
 type Proposal = {
   id: string; proposer: string; title: string; summary: string; given?: { title: string; summary: string }; action: Action; state: string; digest: string;
-  evidence: { citations: string[]; low_confidence: boolean; events: unknown[] };
+  evidence: { citations: string[]; low_confidence: boolean; events: unknown[]; order_id?: number | null };
   approver: string | null; editors: string[]; result: Outcome | null;
 };
 type AuditRecord = {
@@ -74,7 +74,10 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
   const read = readVersion === version;
   const editing = editVersion === version;
   const path = `/proposals/${encodeURIComponent(p.id)}`;
-  const { citations, low_confidence, events } = p.evidence;
+  const { citations, low_confidence, events, order_id } = p.evidence;
+  // An edit changes the action and not the evidence.
+  const target = p.action?.args?.order_id;
+  const otherOrder = target !== undefined && typeof order_id === 'number' && order_id !== target;
   const decide = (approve: boolean) => act(`${path}/decision`, { approve, digest: p.digest });
   return (
     <>
@@ -92,7 +95,13 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
             {citations.length > 0 && low_confidence && <div className="warn">LOW CONFIDENCE: CHECK THEM BY HAND</div>}
           </td>
         </tr>
-        <tr><td>Events</td><td className="text">{events.length === 0 ? 'NONE' : events.map((e, i) => <div key={i}>{JSON.stringify(e)}</div>)}</td></tr>
+        <tr>
+          <td>Events</td>
+          <td className="text">
+            {events.length === 0 ? 'NONE' : events.map((e, i) => <div key={i}>{JSON.stringify(e)}</div>)}
+            {otherOrder && <div className="warn">{`THESE EVENTS ARE OF ORDER ${order_id}. THE ACTION IS ON ORDER ${target}.`}</div>}
+          </td>
+        </tr>
         <tr><td>Action</td><td>{p.action ? <pre>{JSON.stringify(p.action, null, 2)}</pre> : 'NONE: A NOTE, NOTHING TO RUN'}</td></tr>
         <tr><td>Digest</td><td className="text">{p.digest}</td></tr>
         {p.result && (
