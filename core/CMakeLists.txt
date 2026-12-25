@@ -48,10 +48,13 @@ find_package(Threads REQUIRED)
 # Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
 add_library(lob_engine STATIC src/engine/engine.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
+# Observability (T28): metrics text and JSON log lines; fed by the report sink and engine::Stats.
+add_library(lob_metrics STATIC src/metrics/metrics.cpp src/metrics/log.cpp)
+target_link_libraries(lob_metrics PUBLIC lob_engine)
 # API edge (T17): routes, JSON and the read model, with no transport (part 2 adds the server).
 # Matching, book and risk never link it (design-doc/02 2).
 add_library(lob_api STATIC src/api/json.cpp src/api/feed.cpp src/api/api.cpp)
-target_link_libraries(lob_api PUBLIC lob_engine)
+target_link_libraries(lob_api PUBLIC lob_metrics)
 # The HTTP and WebSocket server (T17 part 2) around the API: parsers of bytes, then sockets.
 add_library(lob_server STATIC src/server/http.cpp src/server/websocket.cpp src/server/server.cpp)
 target_link_libraries(lob_server PUBLIC lob_api)
@@ -104,6 +107,10 @@ add_dependencies(test_replay lob_replay)
 target_compile_definitions(test_replay PRIVATE LOB_REPLAY_EXE="$<TARGET_FILE:lob_replay>"
                            LOB_REPLAY_REPORT="${CMAKE_BINARY_DIR}/replay-report.json")
 target_link_libraries(test_engine PRIVATE lob_engine)
+target_link_libraries(test_metrics PRIVATE lob_metrics)
+# The binary itself: metrics scrape, ops health check and log inspection (T28).
+add_test(NAME metrics_scrape COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics_scrape.sh
+         $<TARGET_FILE_DIR:lob_core> ${CMAKE_CURRENT_SOURCE_DIR}/../ops)
 target_link_libraries(test_api PRIVATE lob_api)
 # The contract's examples are the test's cases (clause 1 of #17).
 target_compile_definitions(test_api PRIVATE LOB_API_DOC="${CMAKE_CURRENT_SOURCE_DIR}/../docs/api.md")
@@ -127,8 +134,8 @@ add_executable(test_bench_b tests/test_bench.cpp)
 target_link_libraries(test_bench_b PRIVATE lob_bench_lib_b)
 add_test(NAME bench_b COMMAND test_bench_b)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine lob_api lob_server lob_replay lob_bench_lib
-            lob_bench ${LOB_TEST_TARGETS} lob_engine_b lob_bench_lib_b lob_bench_b test_bench_b)
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_metrics lob_api lob_server lob_replay
+            lob_bench_lib lob_bench ${LOB_TEST_TARGETS} lob_engine_b lob_bench_lib_b lob_bench_b test_bench_b)
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()

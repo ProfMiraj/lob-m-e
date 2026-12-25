@@ -258,10 +258,14 @@ std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
 
 // ---- Api
 
-Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model, gateway::Start start,
+Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
+         lob::metrics::Metrics& metrics, const engine::Stats& stats, gateway::Start start,
          std::chrono::milliseconds report_timeout, int orders_per_second)
     : instrument_(std::move(instrument)),
+      ring_(ring),
       model_(model),
+      metrics_(metrics),
+      stats_(stats),
       timeout_(report_timeout),
       gateway_(instrument_, ring, std::move(start)),
       orders_per_second_(orders_per_second) {}
@@ -328,7 +332,7 @@ Response Api::command(const C& c) {
     if (now != second_) orders_in_second_ = 0;
     second_ = now;
     if (orders_in_second_ >= orders_per_second_) {
-      ++rate_limited_;
+      metrics_.on_rate_limited();
       throw Error(429, "rate_limited",
                   "too many order commands; nothing was sent: try again in a second");
     }
@@ -338,7 +342,7 @@ Response Api::command(const C& c) {
     if (const auto why = gateway_.submit(c)) {
       model_.forget(seq);
       const bool overload = *why == RejectReason::Overload;
-      ++(overload ? overload_rejects_ : gateway_rejects_);
+      metrics_.on_gateway_reject(*why, gateway::now_ns());
       throw Error(overload ? 503 : 400, reason_name(*why),
                   "rejected by the gateway; no sequence was used");
     }
@@ -438,24 +442,9 @@ Response Api::position(const Request& r, std::string_view) {
 
 Response Api::metrics(const Request& r, std::string_view) {
   parse_query(r.query, {});
-  const Sequence committed = model_.committed();  // first, so it is never past `submitted`
-  Sequence submitted = 0;
-  std::uint64_t rejects = 0, overloads = 0, limited = 0;
-  {
-    const std::lock_guard lock(producer_);
-    submitted = gateway_.next_sequence() - 1;
-    rejects = gateway_rejects_;
-    overloads = overload_rejects_;
-    limited = rate_limited_;
-  }
-  return reply(200, Object()
-                        .num("submitted_sequence", submitted)
-                        .num("committed_sequence", committed)
-                        .num("market_data_sequence", model_.market_data_sequence())
-                        .num("gateway_rejects", rejects)
-                        .num("overload_rejects", overloads)
-                        .num("rate_limited", limited)
-                        .done());
+  return {200,
+          {{"Content-Type", "text/plain; version=0.0.4; charset=utf-8"}},
+          metrics_.render(ring_.size(), ring_.capacity(), stats_, gateway::now_ns())};
 }
 
 Response Api::health(const Request& r, std::string_view) {

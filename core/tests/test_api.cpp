@@ -2,7 +2,6 @@
 // first acceptance criterion (contract documented with examples): every example in docs/api.md
 // runs here against a real engine. Clause 2 (health and metrics under load) is in test_server.cpp.
 #include <cstddef>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -20,6 +19,7 @@
 #include "api/feed.hpp"
 #include "check.hpp"
 #include "log/recovery.hpp"
+#include "prom_text.hpp"
 #include "seeded_workload.hpp"
 #include "venue.hpp"
 using namespace lob;
@@ -29,7 +29,12 @@ using test::rest;
 using test::tmp;
 using test::Venue;
 namespace fs = std::filesystem;
+namespace prom = lob::test::prom;
 namespace {
+double gateway_rejects(const prom::Text& t, const std::string& reason) {
+  return prom::value(t, "lob_rejects_total", {{"source", "gateway"}, {"reason", reason}});
+}
+
 std::string read_file(const fs::path& p) {
   std::ifstream in(p);
   CHECK(in);
@@ -76,7 +81,7 @@ std::vector<Block> blocks(const std::string& doc) {
       other = false;
     } else {
       const std::string kind = line.substr(3);
-      if (kind == "request" || kind == "response" || kind.starts_with("ws-"))
+      if (kind == "request" || kind.starts_with("response") || kind.starts_with("ws-"))
         open = Block{kind, {}};
       else
         other = true;
@@ -142,6 +147,20 @@ void contract_examples_hold() {
       for (const auto& [name, value] : last->headers)
         json = json || (name == "Content-Type" && value == "application/json");
       CHECK(json);
+      last.reset();
+    } else if (b.kind == "response-lines") {
+      // A body that changes with time: the block has its status, its Content-Type and some of its
+      // lines, in the body's order. The whole body must be valid Prometheus text.
+      CHECK(last && b.lines.size() > 2);
+      CHECK(last->status == std::stoi(b.lines[0]) && has_header(*last, b.lines[1]));
+      (void)prom::parse(last->body);
+      const std::string body = "\n" + last->body;
+      std::size_t at = 0;
+      for (std::size_t i = 2; i < b.lines.size(); ++i) {
+        at = body.find("\n" + b.lines[i] + "\n", at);
+        expect(at != std::string::npos, last_request + " line", b.lines[i], last->body);
+        at += b.lines[i].size() + 1;
+      }
       last.reset();
     } else if (b.kind == "ws-snapshot") {
       const std::string got = api::ws_snapshot(demo(), v.model.snapshot());
@@ -269,7 +288,9 @@ void strict_parser() {
   std::string largest = order_body(1, 2);
   replace_all(largest, R"("client_id":2)", R"("client_id":9007199254740991)");
   CHECK(v.send("POST", "/orders", largest).body.starts_with(R"({"sequence":1,)"));
-  CHECK(v.send("GET", "/metrics").body.starts_with(R"({"submitted_sequence":1,)"));
+  const prom::Text t = v.scrape();
+  CHECK(prom::value(t, "lob_last_sequence") == 1);
+  for (const auto& s : t.at("lob_rejects_total").samples) CHECK(s.value == 0);
 }
 
 // A body of exactly 4096 bytes is parsed; one byte more is refused unread.
@@ -287,7 +308,9 @@ void body_limit() {
 void overload_and_timeout() {
   auto ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model;
-  api::Api a(demo(), *ring, model, {}, std::chrono::milliseconds(20));
+  metrics::Metrics counters;
+  const engine::Stats stats;
+  api::Api a(demo(), *ring, model, counters, stats, {}, std::chrono::milliseconds(20));
   const api::Response late = a.handle({"POST", "/orders", {}, order_body(1, 1)});
   CHECK(late.status == 504);
   CHECK(late.body == R"({"error":"report_timeout","message":"no report in time: the result is not)"
@@ -298,9 +321,15 @@ void overload_and_timeout() {
   // The overloaded client may retry the same client_id once the ring has room.
   CHECK(ring->try_pop());
   CHECK(a.handle({"POST", "/orders", {}, order_body(1, 2)}).status == 504);
-  CHECK(a.handle({"GET", "/metrics", {}, {}}).body ==
-        R"({"submitted_sequence":2,"committed_sequence":0,"market_data_sequence":0,)"
-        R"("gateway_rejects":0,"overload_rejects":1,"rate_limited":0})");
+  const prom::Text t = prom::parse(a.handle({"GET", "/metrics", {}, {}}).body);
+  CHECK(gateway_rejects(t, "Overload") == 1);
+  CHECK(gateway_rejects(t, "DuplicateClientOrderId") == 0);
+  CHECK(prom::value(t, "lob_rate_limited_total") == 0);
+  CHECK(prom::value(t, "lob_ring_depth") == prom::value(t, "lob_ring_capacity"));
+  // The time of the reject and of the scrape: health.py shows overload from their difference.
+  const double overload = prom::value(t, "lob_last_overload_timestamp_seconds");
+  const double scraped = prom::value(t, "lob_metrics_timestamp_seconds");
+  CHECK(overload > 0 && overload <= scraped && scraped - overload < 60);
 }
 
 // The limit on order commands, all clients together: 429 comes before the gateway, so it uses no
@@ -308,10 +337,12 @@ void overload_and_timeout() {
 void order_rate_limit() {
   auto ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model;
+  metrics::Metrics counters;
+  const engine::Stats stats;
   const auto post = [](api::Api& a, ClientOrderId c) {
     return a.handle({"POST", "/orders", {}, order_body(1, c)});
   };
-  api::Api closed(demo(), *ring, model, {}, std::chrono::milliseconds(1), 0);
+  api::Api closed(demo(), *ring, model, counters, stats, {}, std::chrono::milliseconds(1), 0);
   CHECK(is_error(post(closed, 1), 429, "rate_limited"));
   CHECK(is_error(closed.handle({"DELETE", "/orders/1", "symbol=DEMO&account=1", {}}), 429,
                  "rate_limited"));
@@ -320,12 +351,12 @@ void order_rate_limit() {
                  429, "rate_limited"));
   CHECK(closed.handle({"GET", "/book/DEMO", {}, {}}).status == 200);  // reads have no limit
   CHECK(!ring->try_pop());
-  CHECK(closed.handle({"GET", "/metrics", {}, {}}).body ==
-        R"({"submitted_sequence":0,"committed_sequence":0,"market_data_sequence":0,)"
-        R"("gateway_rejects":0,"overload_rejects":0,"rate_limited":3})");
+  const prom::Text t = prom::parse(closed.handle({"GET", "/metrics", {}, {}}).body);
+  CHECK(prom::value(t, "lob_rate_limited_total") == 3);
+  for (const auto& s : t.at("lob_rejects_total").samples) CHECK(s.value == 0);
 
   // One command a second. No engine runs, so a command that got through answers 504.
-  api::Api one(demo(), *ring, model, {}, std::chrono::milliseconds(1), 1);
+  api::Api one(demo(), *ring, model, counters, stats, {}, std::chrono::milliseconds(1), 1);
   const auto begin = std::chrono::steady_clock::now();
   for (ClientOrderId next = 1; next <= 3;) {
     const int status = post(one, next).status;
@@ -368,20 +399,18 @@ void concurrent_clients() {
         for (auto at = r.body.find(R"("account":)"); at != std::string::npos;
              at = r.body.find(R"("account":)", at + 1))
           only_mine = only_mine && r.body.compare(at, mine.size(), mine) == 0;
-        ok[t] += r.status == 200 && only_mine;
+        // A client that has its answer finds its own command in the metrics.
+        const std::uint64_t sequence = std::stoull(r.body.substr(r.body.find(':') + 1));
+        const bool counted =
+            prom::value(v.scrape(), "lob_last_sequence") >= static_cast<double>(sequence);
+        ok[t] += r.status == 200 && only_mine && counted;
       }
     });
-  // Meanwhile no answer of /metrics shows more commands committed than submitted.
-  for (long long submitted = 0, committed = 0; committed < kThreads * kOrders;) {
-    CHECK(std::sscanf(v.send("GET", "/metrics").body.c_str(),
-                      R"({"submitted_sequence":%lld,"committed_sequence":%lld,)", &submitted,
-                      &committed) == 2);
-    CHECK(committed <= submitted);
-  }
   for (std::thread& c : clients) c.join();
   for (const int n : ok) CHECK(n == kOrders);
-  const std::string m = v.send("GET", "/metrics").body;
-  CHECK(m.starts_with(R"({"submitted_sequence":200,"committed_sequence":200,)"));
+  const prom::Text t = v.scrape();
+  CHECK(prom::value(t, "lob_last_sequence") == 200);
+  CHECK(prom::value(t, "lob_receipt_to_report_seconds", {}, "_count") == 200);
   // Every lot bought was sold: positions sum to zero.
   Quantity sum = 0;
   for (AccountId a = 1; a <= kThreads; ++a) sum += v.model.position(a);
@@ -500,6 +529,9 @@ void restart_keeps_the_market() {
   CHECK(get(v, "/position", "account=7") == R"({"account":7,"position":2})");
   CHECK(get(v, "/position", "account=2") == R"({"account":2,"position":-2})");
   CHECK(v.model.committed() == 5);
+  const prom::Text t = v.scrape();
+  CHECK(prom::value(t, "lob_last_sequence") == 5 && prom::value(t, "lob_resting_orders") == 3);
+  CHECK(prom::value(t, "lob_trades_total") == 0);  // counters start again
   CHECK(v.model.diffs_after(5)->empty());
   CHECK(!v.model.diffs_after(4));  // the diffs before the restart are gone: send a snapshot
   md::Client after;
@@ -557,9 +589,7 @@ void orders_go_on_after_a_restart() {
   const auto restarted = [&](std::uint64_t from_record, Sequence last) {
     auto v = std::make_unique<Venue>("resume");
     CHECK(v->recovered.snapshot_record == from_record);
-    const std::string n = std::to_string(last);
-    CHECK(v->send("GET", "/metrics").body.starts_with(R"({"submitted_sequence":)" + n +
-                                                      R"(,"committed_sequence":)" + n + ","));
+    CHECK(prom::value(v->scrape(), "lob_last_sequence") == static_cast<double>(last));
     for (const ClientOrderId used : {1, 2, 3})
       CHECK(is_error(post(*v, 1, used), 400, "duplicate_client_order_id"));
     return v;

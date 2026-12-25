@@ -220,7 +220,9 @@ void websocket_market_data() {
 void a_client_too_far_behind_gets_a_snapshot() {
   auto ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model;
-  api::Api api(test::demo(), *ring, model);
+  metrics::Metrics counters;
+  const engine::Stats stats;
+  api::Api api(test::demo(), *ring, model, counters, stats);
   Limits limits;
   limits.tick = 200ms;
   limits.snapshot = 0ms;

@@ -13,6 +13,7 @@
 #include "lob/array_book.hpp"
 #include "log/event_log.hpp"
 #include "log/snapshot.hpp"
+#include "metrics/histogram.hpp"
 namespace lob::engine {
 // The book type, fixed at compile time: Book A. Only the benchmark's Book B targets (T21,
 // CMakeLists.txt) define LOB_BOOK_B.
@@ -56,6 +57,21 @@ using ReportSink = std::function<void(const ExecutionReport&)>;
 // as ReportSink. Its call tells a consumer that every report of the batch is out.
 using EventSink = std::function<void(const std::vector<Event>&)>;
 
+// What the matching thread publishes for the metrics (T28), once per batch, after the batch's
+// reports and before its EventSink call, so that a client that the call lets answer finds its own
+// command here. Any thread reads it, without a lock. The first two start from the recovered state;
+// the histograms start empty. What each latency is and is not: design-doc/02 10.
+struct Stats {
+  std::atomic<Sequence> last_sequence{0};        // of the last command reported
+  std::atomic<std::uint64_t> resting_orders{0};  // in the book
+  // The receipt stamp of the first, so the oldest, command of the batch in work; 0 between batches.
+  // Set before its commit. An old one shows a matching thread that is stuck, also when the ring is
+  // empty, or that far behind: the time since the receipt includes the wait in the ring.
+  std::atomic<TimestampNs> batch_receipt_ns{0};
+  metrics::Histogram receipt_to_report;  // each command: ingress stamp to the end of its commit
+  metrics::Histogram log_commit;         // each batch: log write and fsync
+};
+
 class Engine {
 #ifdef LOB_BOOK_B
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
@@ -88,6 +104,7 @@ class Engine {
   // The last order id issued (ids are 1, 2, 3...: one per NewOrder, rejected ones included).
   // Read it only after stop().
   OrderId last_id() const { return state_.last_id; }
+  const Stats& stats() const { return stats_; }
 
  private:
   struct Owner {
@@ -110,6 +127,7 @@ class Engine {
   std::vector<Event> events_;                  // of the command being processed
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit
   std::vector<Event> batch_events_;            // of the batch, for event_sink_
+  Stats stats_;
   std::atomic<bool> stopping_{false};
   std::thread thread_;
 

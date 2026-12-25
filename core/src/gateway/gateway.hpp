@@ -35,6 +35,8 @@ struct AmendRequest {
 };
 // shortcut: fixed 4096 slots; size it from the T18 benchmark.
 using CommandRing = SpscRing<Command, 4096>;
+// Wall clock, ns since the Unix epoch: the clock of every command's ingress stamp.
+TimestampNs now_ns();
 
 // Where the gateway goes on after a restart (T12, recovery::Recovered); the defaults: a new log's.
 struct Start {

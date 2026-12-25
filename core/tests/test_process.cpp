@@ -11,12 +11,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 #include "check.hpp"
 #include "client.hpp"
+#include "prom_text.hpp"
 #include "venue.hpp"
 extern char** environ;
 using namespace lob;
@@ -26,11 +28,11 @@ using test::field;
 using test::order_body;
 using test::request;
 using test::tmp;
+namespace prom = lob::test::prom;
 namespace {
 class Process {
  public:
   explicit Process(std::vector<std::string> args = {}) {
-    std::filesystem::remove(out_);
     args.insert(args.begin(), LOB_CORE_EXE);
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
@@ -40,6 +42,7 @@ class Process {
     posix_spawn_file_actions_addopen(&files, 1, out_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     CHECK(::posix_spawn(&pid_, LOB_CORE_EXE, &files, nullptr, argv.data(), environ) == 0);
     posix_spawn_file_actions_destroy(&files);
+    running_.insert(pid_);
   }
   ~Process() {
     if (pid_ > 0) stop(SIGKILL);
@@ -48,6 +51,7 @@ class Process {
   int wait() {
     int status = 0;
     CHECK(::waitpid(pid_, &status, 0) == pid_);
+    running_.erase(pid_);
     pid_ = -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
   }
@@ -55,24 +59,36 @@ class Process {
     CHECK(::kill(pid_, signal) == 0);
     return wait();
   }
-  // The port of "listening on ..., port N": the kernel chose it (LOB_LISTEN has port 0).
-  std::uint16_t port() const {
-    const std::string text = ", port ";
+  // The rest of its log line for an event, once the line is whole.
+  std::string logged(const std::string& event) const {
+    const std::string text = "\"event\":\"" + event + "\"";
     for (int i = 0; i < 600; ++i) {
       std::stringstream all;
       all << std::ifstream(out_).rdbuf();
       const std::string s = all.str();
-      const auto at = s.find(text);
-      if (at != std::string::npos && s.ends_with('\n'))
-        return static_cast<std::uint16_t>(std::stoi(s.substr(at + text.size())));
+      const auto at = s.find(text), end = s.find('\n', at);
+      if (at != std::string::npos && end != std::string::npos)
+        return s.substr(at + text.size(), end - at - text.size());
       std::this_thread::sleep_for(50ms);
     }
-    CHECK(!"lob_core did not listen within 30 seconds");
-    return 0;
+    CHECK(!"no such log line within 30 seconds");
+    return {};
+  }
+  // The kernel chose it (LOB_LISTEN has port 0).
+  std::uint16_t port() const {
+    return static_cast<std::uint16_t>(field(logged("listening"), "port"));
   }
 
  private:
-  std::filesystem::path out_ = tmp.path / "stdout";
+  // A failed CHECK ends this process without the destructors above: no lob_core stays behind.
+  struct Running : std::set<pid_t> {
+    ~Running() {
+      for (const pid_t p : *this) ::kill(p, SIGKILL);
+    }
+  };
+  static inline Running running_;
+  static inline int count_ = 0;
+  std::filesystem::path out_ = tmp.path / ("stdout-" + std::to_string(++count_));
   pid_t pid_{-1};
 };
 int run(std::vector<std::string> args) { return Process(std::move(args)).wait(); }
@@ -85,24 +101,37 @@ test::Answer ask(std::uint16_t port, const std::string& request) {
 
 // The follow-ups of #12 in one: an order over HTTP survives kill -9, the next lob_core takes the
 // log at once (the lock ended with the process), shows the order, refuses its client_id and goes on
-// with the next sequence.
+// with the next sequence. The metrics of each process count its own reports.
 void a_killed_core_goes_on() {
+  const auto scrape = [](std::uint16_t port) {
+    return prom::parse(ask(port, request("GET", "/metrics")).body);
+  };
+  const prom::Labels accepted{{"kind", "accepted"}};
   Process first;
   CHECK(ask(first.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
   const std::string book = ask(first.port(), request("GET", "/book/DEMO")).body;
+  const prom::Text counted = scrape(first.port());
+  CHECK(prom::value(counted, "lob_reports_total", accepted) == 1);
+  CHECK(prom::value(counted, "lob_last_sequence") == 1);
   CHECK(first.stop(SIGKILL) == 128 + SIGKILL);
 
   Process second;
   const std::uint16_t port = second.port();
   CHECK(ask(port, request("GET", "/book/DEMO")).body == book);
+  CHECK(prom::value(scrape(port), "lob_reports_total", accepted) == 0);
+  CHECK(prom::value(scrape(port), "lob_last_sequence") == 1);
   const test::Answer again = ask(port, request("POST", "/orders", order_body(1, 1)));
   CHECK(again.status == 400 &&
         again.body.starts_with(R"({"error":"duplicate_client_order_id")"));
   const test::Answer next = ask(port, request("POST", "/orders", order_body(2, 1, "sell")));
   CHECK(next.status == 200 && field(next.body, "sequence") == 2);
   CHECK(next.body.find(R"("kind":"fill")") != std::string::npos);  // with the recovered order
-  CHECK(run({}) == 3);  // a third one, on the log of the second
+  CHECK(prom::value(scrape(port), "lob_trades_total") == 1);
+  Process third;  // on the log of the second
+  CHECK(third.wait() == 3);
+  CHECK(third.logged("locked").find("DEMO.log") != std::string::npos);
   CHECK(second.stop(SIGINT) == 0);
+  CHECK(field(second.logged("stopped"), "last_sequence") == 2);
 }
 
 // SIGTERM with open connections, a WebSocket, and orders on their way: the process ends with 0, and

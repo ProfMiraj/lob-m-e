@@ -2,11 +2,11 @@
 #include <chrono>
 #include "gateway/price_convert.hpp"
 namespace lob::gateway {
-namespace {
 TimestampNs now_ns() {
   const auto t = std::chrono::system_clock::now().time_since_epoch();
   return std::chrono::duration_cast<std::chrono::nanoseconds>(t).count();
 }
+namespace {
 // Malformed, out-of-range and off-tick text all map to InvalidTick (T02 reason codes).
 std::optional<RejectReason> price_ticks(std::string_view text, TickSize tick, PriceTicks& out) {
   const PriceResult r = to_ticks(text, tick);
