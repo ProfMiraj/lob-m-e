@@ -239,6 +239,8 @@ class Queue:
             try:
                 evidence["events"] = tools.call(self.backend, "search_events",
                                                 {"order_id": trigger["order_id"]}, actor=proposer)
+            except tools.AuditError:
+                raise
             except Exception as e:  # never a proposal that looks as if the order had no events
                 raise EvidenceError("the events of the order could not be read, so nothing was proposed") from e
         given = {"title": trigger["title"], "summary": trigger["summary"]}

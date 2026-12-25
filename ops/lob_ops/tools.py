@@ -89,6 +89,10 @@ class ToolError(Exception):
     pass
 
 
+class AuditError(OSError):
+    """The audit log cannot be written. A caller must not take it for a fault of the core."""
+
+
 def _int(args: dict, name: str, default: int | None = None, lo: int = 0, hi: int = 1 << 62) -> int | None:
     v = args.get(name, default)
     if v is None:
@@ -195,7 +199,10 @@ def _audit(record: dict) -> None:
     line = strict_json.dumps({k: _field(k, v, AUDIT_MAX_BYTES) for k, v in record.items()})
     if len(line) > AUDIT_MAX_BYTES:  # a short field stays as it is
         line = strict_json.dumps({k: _field(k, v, FIELD_MAX_BYTES) for k, v in record.items()})
-    _append((line + "\n").encode())
+    try:
+        _append((line + "\n").encode())
+    except OSError as e:
+        raise AuditError(*e.args) from e
 
 
 _AUDIT_LOCK = threading.Lock()

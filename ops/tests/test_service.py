@@ -220,6 +220,16 @@ def test_nothing_is_proposed_when_the_core_is_down(audit):
     server.server_close()
 
 
+@pytest.mark.parametrize("core_is_up", [True, False])
+def test_an_audit_log_that_cannot_be_written_is_not_a_core_that_is_down(api, core, tmp_path, monkeypatch, caplog, core_is_up):
+    if not core_is_up:
+        monkeypatch.setattr(api.queue.backend, "base_url", "http://127.0.0.1:1")
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(tmp_path))  # a folder: every write fails
+    status, answer, _ = api("POST", "/ops-api/proposals", {**INCIDENT, "order_id": 1})
+    assert (status, answer["error"]) == (500, "internal_error") and api.queue.list() == []
+    assert "POST failed: AuditError at tools.py" in caplog.text and str(tmp_path) not in caplog.text
+
+
 @pytest.mark.parametrize("answer", [b'{"events": "abc"}', b'{"events": 5}', b'{"events": {"a": 1}}', b'{"events": null}',
                                     b"{}", b"[]", b'"events"'])
 def test_events_that_are_not_a_list_never_get_into_a_proposal(api, core, answer):
