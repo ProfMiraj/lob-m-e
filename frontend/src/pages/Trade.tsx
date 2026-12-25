@@ -33,9 +33,9 @@ function advice({ outcome, answer, command, symbol }: Result, here: boolean, cli
 
 // pending: the words for a command that is on its way. open: the client ids of other orders of this account whose result
 // is not known.
-type Last = { result?: Result; pending?: string; here: boolean; clientId: string; open: string[] };
-function LastCommand({ result, pending, here, clientId, open }: Last) {
-  let text = 'NO COMMAND SENT';
+type Last = { loggedIn: boolean; result?: Result; pending?: string; here: boolean; clientId: string; open: string[] };
+function LastCommand({ loggedIn, result, pending, here, clientId, open }: Last) {
+  let text = loggedIn ? 'NO COMMAND SENT' : 'NOBODY IS LOGGED IN';
   if (pending) text = pending;
   else if (result) {
     const { command, outcome, reports, answer } = result;
@@ -170,7 +170,7 @@ export default function Trade() {
       <div className="bar">
         <SignedIn />
         {person && <Act busy={busy} onClick={session.logOut}>Log out</Act>}
-        <LastCommand result={newest} pending={sending} here={here} clientId={clientId} open={open} />
+        <LastCommand loggedIn={person !== undefined} result={newest} pending={sending} here={here} clientId={clientId} open={open} />
         {retry && !pending && <Act onClick={() => desk.send(retry)}>Send again</Act>}
       </div>
       {orders && (

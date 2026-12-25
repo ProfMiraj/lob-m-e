@@ -291,20 +291,20 @@ describe('/trade: the login', () => {
       backend.routes[ORDERS] = refusal;
       await wait(2000);
     } else await press('Log out');
-    const nothing = () => {
+    const nothing = (line: string) => {
       expect(values()).toEqual(empty);
       expect(field('Price').disabled).toBe(false);
       expect(field('Client id').value).not.toBe('55');
-      expect(last().textContent).toBe('NO COMMAND SENT');
+      expect(last().textContent).toBe(line);
       expect(screen.queryByLabelText('New price of order 4')).toBeNull();
       expect(screen.getByRole('main').textContent).not.toMatch(/20000|100\.10|price_collar|account 7|ACCOUNT 7|OTHER/);
     };
-    nothing();
+    nothing('NOBODY IS LOGGED IN'); // and not that no command was sent: the result of one can be unknown
     for (const name of PANELS) expect(rows(name)).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
     type('Price', '7'); // typed while nobody is logged in
     setOrders({ ...ORDER, order_id: 8 });
     await signIn(BOB);
-    nothing();
+    nothing('NO COMMAND SENT');
     expect(rows(WORKING).map((r) => r[0])).toEqual(['8']);
     expect(rows(FILLS)[0]).toEqual(['NO FILLS']);
     expect(rows(REJECTS)).toEqual([['NONE']]);

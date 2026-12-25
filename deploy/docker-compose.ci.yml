@@ -22,7 +22,7 @@ services:
     # answer to it does not count. Caddy's own CA signed the certificate for localhost, so wget does not
     # check it. This test replaces the one of docker-compose.yml. $$ is a $ for the shell.
     healthcheck:
-      timeout: 20s  # 23 requests, each with a new TLS connection
+      timeout: 20s  # 27 requests, each with a new TLS connection
       test:
         - CMD-SHELL
         - |
@@ -37,7 +37,7 @@ services:
             done
           }
           as_ci --post-data "{$$order,\"client_id\":1}" https://localhost/api/orders >/dev/null
-          refused 401 /api/orders /api//orders /API/orders /api/book/../orders /api/%6Frders
+          refused 401 /api/orders /api/orders/1 /api/position /api//orders /API/orders /api/book/../orders /api/%6Frders
           refused 404 /api/book%2Fx/../orders /api/book%2Fx/../events /api/events /api/unknown
           ask https://localhost/api/health | grep '"symbol":"DEMO"' &&
           ask https://localhost/api/book/DEMO | grep '"bids":' &&
