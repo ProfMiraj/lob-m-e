@@ -198,6 +198,7 @@ Report measured numbers only, with method:
 - Ring full: overload reject, metric and log line.
 - Kafka down: matching continues, downstream catches up from log.
 - Frontend disconnect/gap: resnapshot.
+- Python service down: nobody can trade through it or use the approval queue. Matching, the book and the market data go on. An order without an answer can be in the core: the same order again, with the same client ID, never executes twice (tested: test_failures.py).
 - LLM/retrieval down: ops degraded, matching unaffected.
 - Oracle VM reclaimed/lost: redeploy from repo, restore log/snapshot backup, replay.
 - Price drift beyond array band (B): reject outside band, no rebasing (decided 2026-12-24), tested (T20). The array covers the instrument's whole band, the band is fixed, and the core rejects a price outside it (section 7).
