@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import Panel from '../Panel';
-import { DOCS, decisions } from '../designDocs';
+import { DOCS, decisions, failureModes } from '../designDocs';
 import { Markdown } from '../markdown';
 
 // Colour is reserved for meaning (D8); the legend is the design system, not data.
@@ -41,7 +41,11 @@ export default function Design() {
             <tr key={id}><td>{id}</td><td>{decision}</td><td>{locked}</td></tr>
           ))}
         </Panel>
-        <Panel title="Failure modes" cols={['Failure', 'Detection', 'Response']} pending="T24" />
+        <Panel title="Failure modes" wide cols={['Failure', 'Response']}>
+          {failureModes().map(([mode, response]) => (
+            <tr key={mode}><td>{mode}</td><td className="text">{response}</td></tr>
+          ))}
+        </Panel>
         {doc && (
           <section className="panel wide" aria-label={doc.title}>
             <h2>{doc.id}</h2>

@@ -46,7 +46,7 @@ describe('T22 clause 2: dense terminal, no consumer cards or hero', () => {
     // Shell only: no prices or quantities until the backend feed (T23/T24) supplies them.
     // /design's record panels show the design record (doc ids, dates, budgets), not market
     // data, so only their cells are exempt; every other cell is still checked.
-    const record = '.doc td, [aria-label="Design documents"] td, [aria-label="Decision log"] td';
+    const record = '.doc td, [aria-label="Design documents"] td, [aria-label="Decision log"] td, [aria-label="Failure modes"] td';
     for (const td of container.querySelectorAll('.panel td')) {
       if (td.matches(record)) continue;
       expect(td.textContent).not.toMatch(/\d+\.\d+|\b\d{2,}\b/);

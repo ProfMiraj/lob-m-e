@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import Design from './Design';
-import { DOCS, decisions } from '../designDocs';
+import { DOCS, decisions, failureModes } from '../designDocs';
 
 afterEach(cleanup);
 
@@ -33,6 +33,17 @@ describe('T24: /design renders the design docs', () => {
     render(<Design />);
     const log = screen.getByRole('region', { name: 'Decision log' });
     expect(within(log).getAllByRole('row')).toHaveLength(rows.length + 1);
+  });
+
+  it('failure modes come from design-doc/01 section 9, word for word', () => {
+    const modes = failureModes();
+    expect(modes).toHaveLength(8);
+    expect(modes[1]).toEqual(['Ring full', 'overload reject, metric/alert.']);
+    const doc = DOCS.find((d) => d.id.startsWith('01-'))!.text;
+    for (const [mode, response] of modes) expect(doc).toContain('- ' + mode + ': ' + response);
+    render(<Design />);
+    const panel = screen.getByRole('region', { name: 'Failure modes' });
+    expect([...panel.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent))).toEqual(modes);
   });
 
   it('renders tables and code from markdown as elements, not HTML strings', () => {
