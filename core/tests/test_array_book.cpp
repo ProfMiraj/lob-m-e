@@ -71,7 +71,7 @@ void band_edges() {
   CHECK(std::holds_alternative<OrderAmended>(b.amend(1, 110, 1, h)));  // to the back of 110
   CHECK(b.depth(kBuy, 5) == (std::vector<LevelView>{{110, 3, 2}}) && b.front(kBuy)->id == 2);
 
-  // Off again from both edges of both sides: each side empties.
+  // Off again, both bids from 110, the asks from 110 and 90: each side empties.
   for (const OrderId id : {2, 1, 3, 4}) CHECK(b.remove(id));
   CHECK(!b.best(kBuy) && !b.best(kSell) && !b.front(kBuy) && !b.front(kSell) && b.size() == 0);
   CHECK(b.depth(kBuy, 5).empty() && b.depth(kSell, 5).empty());
@@ -98,8 +98,9 @@ void band_edges() {
   CHECK(empty_refused && wide_refused);
 }
 
-// The empty-level scan: when the best level empties (remove or fill), best moves to the next level
-// holding orders, over the empty ones between, or to none. Emptying any other level leaves it.
+// The empty-level scan: when the best level empties (here by remove or fill) and the side still
+// holds orders, best moves to the next level holding orders, over the empty ones between. A side
+// with no orders left has no best, without a scan. Emptying any other level leaves best as it is.
 void best_after_top_level_empties() {
   ArrayBook b(kBand);
   CHECK(b.add(resting(1, kBuy, 108, 1)));
@@ -110,7 +111,7 @@ void best_after_top_level_empties() {
   CHECK(b.remove(3) && b.best(kBuy) == 108);  // a worse level empties: best stays
   CHECK(b.remove(1) && b.best(kBuy) == 100);  // over 107..101
   CHECK(b.remove(2) && b.best(kBuy) == 100 && b.front(kBuy)->id == 4);  // level not empty yet
-  CHECK(b.remove(4) && !b.best(kBuy) && !b.front(kBuy));                // down past 90: none
+  CHECK(b.remove(4) && !b.best(kBuy) && !b.front(kBuy));                // side empty: none
   CHECK(b.add(resting(5, kBuy, 95, 1)) && b.best(kBuy) == 95);         // a new best after empty
 
   // Through fill, the path lob::match takes: a buy sweeps asks at 101, 105 and 110.
@@ -124,7 +125,7 @@ void best_after_top_level_empties() {
   out.clear();
   match(b, {10, 10, 10, 10, kBuy, OrderType::Market, TimeInForce::ImmediateOrCancel, 0, 5}, 10,
         out);
-  CHECK(!b.best(kSell) && !b.front(kSell) && b.depth(kSell, 5).empty());  // up past 110: none
+  CHECK(!b.best(kSell) && !b.front(kSell) && b.depth(kSell, 5).empty());  // side empty: none
   CHECK(std::holds_alternative<OrderCancelled>(out.back()));              // 3 lots unfilled
   CHECK(b.best(kBuy) == 95 && b.size() == 1);
 
@@ -149,12 +150,15 @@ void emptied_side_is_not_scanned() {
         return std::holds_alternative<Trade>(b.fill(taker, h));
       };
       CHECK(b.add(resting(1, s, better, 1)) && b.best(s) == better);
+      CHECK(b.add(resting(4, s, better, 1)) && !b.add(resting(4, s, better, 1)));  // two at a level
+      CHECK(b.remove(4) && b.best(s) == better);
       CHECK(b.remove(1) && !b.best(s) && !b.front(s));                 // empty by remove
       CHECK(b.add(resting(2, s, worse, 1)) && b.best(s) == worse);     // full again, worse price
       CHECK(b.add(resting(3, s, better, 1)) && b.best(s) == better);
       CHECK(fill_one() && b.best(s) == worse && b.front(s)->id == 2);  // not empty: the scan
       CHECK(std::holds_alternative<OrderAmended>(b.amend(2, better, 1, h)));  // empty by amend,
       CHECK(b.best(s) == better && b.front(s)->id == 2);                      // full again, better
+      CHECK(b.add(resting(5, s, better, 1)) && fill_one() && b.best(s) == better);  // two at a level
       CHECK(fill_one() && !b.best(s) && !b.front(s));                  // empty by fill
     }
   }

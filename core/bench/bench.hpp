@@ -1,7 +1,8 @@
 #pragma once
 // T18 benchmark harness (design-doc/01 8): a seeded workload generator, then core latency
-// (lob::submit on Book A) and end-to-end latency (gateway push to the execution report released
+// (lob::submit on the book) and end-to-end latency (gateway push to the execution report released
 // after the log commit, through the real Engine), each with its own percentiles and throughput.
+// The book is Book A in lob_bench and Book B in lob_bench_b, fixed at compile time (engine.hpp).
 // Separate from live metrics (design-doc/02): it runs its own book, ring, engine and log.
 #include <array>
 #include <cstdint>
