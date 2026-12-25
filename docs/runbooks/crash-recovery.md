@@ -44,7 +44,17 @@ To start with an empty book on purpose, move the log and the snapshot away toget
 
 ## When `lob_core` ends while it runs
 
-If it ends with an uncaught exception on stderr that names the log or `DEMO.snap.tmp`, it could not write that file: the disk is full, or the folder does not let it write. It stops on purpose (design-doc/02 6.2 and 6.4). Every acknowledged order is in the log. Correct the cause before you start it again. If only the snapshot folder has the fault, a start works, but the process ends again at the next multiple of 10,000 records.
+If it ends with an uncaught exception on stderr that has the text `event log write` or `event log fsync`, it could not write its log, for example because the disk is full. It stops on purpose (design-doc/02 6.2). Every acknowledged order is in the log. Correct the cause before you start it again.
+
+## When a snapshot fails
+
+A line with `"event":"snapshot_failed"` means that the core could not write `DEMO.snap`. The core goes on, and no order is lost, because the log has every record (design-doc/02 6.4). `record` is the log record where the snapshot was due, and `what` has the file and the cause. No metric shows this, so look for the line in the log.
+
+1. Correct the cause while the core runs. Make room on the disk, or give the folder to the user that runs `lob_core`, or remove what is in the place of `DEMO.snap.tmp`. The core does not write through a link there, and it does not remove it.
+2. Do this before a restart. If the core cannot enter the folder, it refuses to start, with `Permission denied` in the `fatal` line. If the disk is full and the log is on it too, the next write that fails can be one of the log, and that ends the core.
+3. The core tries again at the next multiple of 10,000 records. It is good when `DEMO.snap` has a new time and no new `snapshot_failed` line comes.
+
+Until then a restart takes longer: it applies every record after the old snapshot.
 
 ## In the compose project
 
