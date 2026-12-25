@@ -1,8 +1,8 @@
 #!/bin/sh
-# T28 proof against the real binary. Start lob_core on a new log, scrape its GET /metrics and run
-# the ops health check on the answer. Then kill an engine under load (test_recovery, T12), start
-# lob_core on that log, and check that metrics and health are right after the recovery. Last, inspect
-# the logs of both runs: JSON lines, known keys only, no secret.
+# T28 proof against the real binary. Start lob_core on a new log, scrape its GET /metrics and let the
+# ops health check ask it. Then kill an engine under load (test_recovery, T12), start lob_core on that
+# log, and check that metrics and health are right after the recovery. After each stop, the health
+# check must say so. Last, inspect the logs of both runs: JSON lines, known keys only, no secret.
 # Usage: metrics_scrape.sh <build directory of core/> <ops dir>
 set -eu
 build=$1
@@ -42,13 +42,19 @@ start_core() {
   pid=$!
   await listens
   port=$(sed -n 's/.*"event":"listening".*"port":\([0-9]*\).*/\1/p' "$dir/out" | tail -n 1)
-  curl -sSf --max-time 30 -o "$m" "http://127.0.0.1:$port/metrics" || fail "no metrics on port $port"
+  export LOB_CORE_URL="http://127.0.0.1:$port"
+  curl -sSf --max-time 30 -o "$m" "$LOB_CORE_URL/metrics" || fail "no metrics on port $port"
 }
 stop_core() {
   kill -TERM "$pid"
   wait "$pid" || fail "lob_core did not stop cleanly"
   pid=
+  if command -v python3 >/dev/null; then
+    if health; then fail "health is good without a core: $(cat "$dir/health")"; fi
+    grep -q '"error": ".*refused", .*"stale": true' "$dir/health" || fail "health: $(cat "$dir/health")"
+  fi
 }
+health() { PYTHONPATH="$ops" python3 -m lob_ops.health >"$dir/health"; }
 want() { grep -qxF "$1" "$m" || fail "missing: $1"; }
 # The counters and latencies of a process start at zero, on a new log and after a recovery.
 want_zero_counters() {
@@ -69,8 +75,7 @@ want_healthy() { # $1: the last sequence
     checked="health was NOT checked, because there is no python3; metrics are"
     return 0
   fi
-  PYTHONPATH="$ops" python3 -m lob_ops.health --metrics "$m" >"$dir/health" ||
-    fail "health: $(cat "$dir/health")"
+  health || fail "health: $(cat "$dir/health")"
   grep -q "\"last_sequence\": $1.0, .*\"overload\": false, .*\"stale\": false" "$dir/health" ||
     fail "health: $(cat "$dir/health")"
 }
