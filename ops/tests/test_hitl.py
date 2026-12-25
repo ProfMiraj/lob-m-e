@@ -426,7 +426,7 @@ def test_queue_survives_a_restart(audit, tmp_path):
 def clocks(monkeypatch):
     """The wall clock, which somebody can set, and the clock that only goes on."""
     class Clocks:
-        wall, steady = hitl.time.time(), hitl.time.monotonic()
+        wall, steady = 1_800_000_000, 1_000  # whole: a float with decimals can be rounded, and then 15 minutes are over
 
         def wait(self, seconds, wall_shows=None):
             self.steady += seconds

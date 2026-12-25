@@ -14,7 +14,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     user: "10001:10001"  # owns /data in the image; backup.sh and restore.sh run as it too
-    stop_grace_period: 30s  # a stop takes at most about 3 s; while the log is read at the start, it waits for that
+    stop_grace_period: 30s  # a stop takes at most about 4 s; while the log is read at the start, it waits for that
     environment:
       LOB_LISTEN: 0.0.0.0:8080  # inside the compose network only: no port is published
       LOB_DOMAIN: ${LOB_DOMAIN:-localhost}  # the pages of this site may open /ws/ and start a replay

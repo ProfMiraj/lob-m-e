@@ -69,9 +69,13 @@ class Client {
     if (fd_ >= 0) ::close(fd_);
   }
   Client(Client&& o) noexcept
-      : connected(o.connected), fd_(std::exchange(o.fd_, -1)), in_(std::move(o.in_)) {}
+      : connected(o.connected),
+        reset(o.reset),
+        fd_(std::exchange(o.fd_, -1)),
+        in_(std::move(o.in_)) {}
 
-  bool connected;  // false: nobody listens on the port
+  bool connected;     // false: nobody listens on the port
+  bool reset{false};  // the connection ended with a reset, which can destroy answers on their way
 
   // The end of this connection is a reset, so that it leaves no port in TIME_WAIT.
   void end_with_reset() {
@@ -148,6 +152,7 @@ class Client {
     char buffer[65536];
     const ssize_t n = ::recv(fd_, buffer, sizeof buffer, 0);
     CHECK(n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK));  // nothing for 30 seconds
+    if (n < 0) reset = true;
     if (n <= 0) return false;
     in_.append(buffer, static_cast<std::size_t>(n));
     return true;
