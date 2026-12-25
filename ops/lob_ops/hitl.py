@@ -185,13 +185,14 @@ class Queue:
 
         At a start, that is a send that the stop interrupted.
         """
-        for p in self.proposals.values():
-            if p.unlogged and p.id not in self._sending:
-                self._save(p)  # the result first: a failed audit write must not lose it
-                self._audit("executed", p.executor, p, result=p.result,
-                            outcome="unknown" if p.result["status"] == "unknown" else "ok")
-                p.unlogged = False
-                self._save(p)
+        owed = [p for p in self.proposals.values() if p.unlogged and p.id not in self._sending]
+        for p in owed:  # every result first: a failed audit write must not lose one
+            self._save(p)
+        for p in owed:
+            self._audit("executed", p.executor, p, result=p.result,
+                        outcome="unknown" if p.result["status"] == "unknown" else "ok")
+            p.unlogged = False
+            self._save(p)
 
     def _get(self, pid: str, actor: str, event: str) -> Proposal:
         if not isinstance(pid, str) or pid not in self.proposals:

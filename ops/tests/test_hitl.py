@@ -469,6 +469,56 @@ def test_result_survives_an_audit_failure_after_the_send(audit, tmp_path, monkey
     assert executed_lines(audit) == [("alice", "ok", None)]  # the owed line
 
 
+class SlowGateway(FakeGateway):
+    """Each send waits until the test sets go[order_id]."""
+
+    def __init__(self, *order_ids):
+        super().__init__()
+        self.entered, self.go = ({n: threading.Event() for n in order_ids} for _ in range(2))
+
+    def submit(self, command):
+        self.entered[command["order_id"]].set()
+        assert self.go[command["order_id"]].wait(5)
+        return super().submit(command)
+
+
+def test_two_open_sends_keep_their_results_when_the_audit_log_breaks(audit, tmp_path, monkeypatch):
+    gw, log, threads = SlowGateway(7, 8), str(tmp_path / "audit.log"), []
+    q = on_disk(tmp_path / "q", gw)
+    for n in (7, 8):
+        p = approved(q, action={"name": "cancel_order", "args": {"order_id": n, "account": 3}})
+        threads.append(threading.Thread(target=q.execute, args=(p.id, "alice")))
+        threads[-1].start()
+        assert gw.entered[n].wait(5)
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(tmp_path))  # a directory: every audit write fails
+    for n, thread in zip((7, 8), threads):
+        gw.go[n].set()
+        thread.join(5)
+    q.store.close()
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", log)
+    q = on_disk(tmp_path / "q", FakeGateway())
+    assert [p["result"] for p in q.list()] == [{"status": "accepted"}] * 2
+    assert executed_lines(audit) == [("alice", "ok", None)] * 2
+
+
+def test_the_next_execute_writes_the_audit_line_that_is_owed(audit, tmp_path, monkeypatch):
+    log = str(tmp_path / "audit.log")
+
+    class BreaksTheLog(FakeGateway):
+        def submit(self, command):
+            monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(tmp_path))
+            return super().submit(command)
+
+    q = queue(BreaksTheLog())
+    p = approved(q)
+    q.execute(p.id, "alice")
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", log)
+    assert executed_lines(audit) == []
+    with pytest.raises(hitl.HitlError):  # refused, and it still writes the line of the first one
+        q.execute(p.id, "bob")
+    assert executed_lines(audit) == [("alice", "ok", None), ("bob", "denied", None)]
+
+
 def test_a_second_service_cannot_open_the_same_queue(tmp_path):
     first = Store(str(tmp_path / "q"))
     with pytest.raises(sqlite3.OperationalError):
