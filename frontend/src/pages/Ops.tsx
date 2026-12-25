@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Panel from '../Panel';
 import { problem, refused, request, type Answer } from '../api';
-import { Choice, Field, INTEGER } from '../form';
+import { Act, Choice, Field, INTEGER } from '../form';
 
 // The approval queue of the ops service (T32). Contract: docs/ops-api.md.
 // The token is in this component's state only, so it is gone when the user leaves or reloads the page.
@@ -18,7 +18,7 @@ type AuditRecord = {
   ts?: number; actor?: string; event?: string; tool?: string; proposal?: string; outcome?: string; error?: string;
   result?: Outcome; unreadable?: string;
 };
-type Act = (path: string, json?: unknown) => Promise<Answer>;
+type Send = (path: string, json?: unknown) => Promise<Answer>;
 
 const POST_TIMEOUT_MS = 30000;
 const QUEUE = ['Proposal', 'State', 'Result', 'Title', 'Proposed by'];
@@ -49,7 +49,7 @@ const actionOf = (f: Record<string, string>): Action =>
   (f.action === 'none' ? null : { name: f.action, args: { order_id: Number(f.cancel), account: Number(f.account) } });
 
 // Its key holds the digest and the state, so a proposal that changed starts again as not read.
-function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Act }) {
+function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
   const [read, setRead] = useState(false);
   const [editing, setEditing] = useState(false);
   const path = `/proposals/${encodeURIComponent(p.id)}`;
@@ -83,16 +83,16 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Act }) {
             <td>Decision</td>
             <td className="acts wrap">
               <label><input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} />I have read this action and its digest</label>
-              <button type="button" className="act" disabled={busy || !read} onClick={() => decide(true)}>Approve</button>
-              <button type="button" className="act" disabled={busy} onClick={() => decide(false)}>Reject</button>
-              <button type="button" className="act" aria-expanded={editing} onClick={() => setEditing(!editing)}>Edit action</button>
+              <Act busy={busy} disabled={!read} onClick={() => decide(true)}>Approve</Act>
+              <Act busy={busy} onClick={() => decide(false)}>Reject</Act>
+              <Act aria-expanded={editing} onClick={() => setEditing(!editing)}>Edit action</Act>
             </td>
           </tr>
         )}
         {p.state === 'approved' && (
           <tr>
             <td>Execution</td>
-            <td><button type="button" className="act" disabled={busy} onClick={() => act(`${path}/execute`)}>Execute action</button></td>
+            <td><Act busy={busy} onClick={() => act(`${path}/execute`)}>Execute action</Act></td>
           </tr>
         )}
       </Panel>
@@ -103,7 +103,7 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Act }) {
         }}>
           <Panel title={`Action of ${p.id}`} cols={['Field', 'Value']}>
             <ActionFields action={p.action} />
-            <tr><td /><td><button className="act" disabled={busy}>Save action</button></td></tr>
+            <tr><td /><td><Act type="submit" busy={busy}>Save action</Act></td></tr>
           </Panel>
         </form>
       )}
@@ -150,7 +150,7 @@ export default function Ops() {
     load('');
   };
 
-  const act: Act = async (path, json) => {
+  const act: Send = async (path, json) => {
     setBusy(true);
     setNote('');
     const answer = await request('POST', `/ops-api${path}`, { token, json, timeout: POST_TIMEOUT_MS });
@@ -191,8 +191,8 @@ export default function Ops() {
       <h1>Ops</h1>
       <div className="bar">
         {proposals && <span>SIGNED IN AS {String(list?.body?.actor)}</span>}
-        <button type="button" className="act" disabled={busy} onClick={() => { setNote(''); load(); }}>Reload</button>
-        {token && <button type="button" className="act" disabled={busy} onClick={forget}>Forget token</button>}
+        <Act busy={busy} onClick={() => { setNote(''); load(); }}>Reload</Act>
+        {token && <Act busy={busy} onClick={forget}>Forget token</Act>}
         {note && <span role="alert" className="warn">{note}</span>}
       </div>
       <div className="grid">
@@ -204,7 +204,7 @@ export default function Ops() {
                 <td><label htmlFor="ops-token">Token</label></td>
                 <td className="acts">
                   <input id="ops-token" ref={field} type="password" autoComplete="off" required />
-                  <button className="act">Use token</button>
+                  <Act type="submit">Use token</Act>
                 </td>
               </tr>
               <tr><td colSpan={2} className="text stale">The token stays in the memory of this page. It is gone when you leave the page.</td></tr>
@@ -229,7 +229,7 @@ export default function Ops() {
               <Field label="Document query" name="query" required={false} placeholder="optional" />
               <Field label="Events of order" name="events" required={false} placeholder="optional" {...INTEGER} />
               <ActionFields />
-              <tr><td /><td><button className="act" disabled={busy}>Propose</button></td></tr>
+              <tr><td /><td><Act type="submit" busy={busy}>Propose</Act></td></tr>
             </Panel>
           </form>
         )}

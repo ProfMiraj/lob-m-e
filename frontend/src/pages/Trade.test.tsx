@@ -251,6 +251,62 @@ describe('/trade: cancel and amend', () => {
   });
 });
 
+// The page moves after a command, so the second click of a double click can land on another button.
+describe('/trade: one gesture sends at most one command, also when the core answers at once', () => {
+  const at = { clientX: 100, clientY: 100 };
+  const click = async (name: string, detail: number, place = at) => {
+    fireEvent.click(screen.getByRole('button', { name }), { detail, ...place });
+    await wait(120);
+  };
+
+  it.each([['a double click', 2], ['a double tap, which some browsers count as 1 and 1', 1]])('Send order: %s', async (_, second) => {
+    await useAccount();
+    backend.routes[NEW] = ACCEPTED;
+    type('Price', '100.00');
+    type('Quantity', '3');
+    await click('Send order', 1);
+    await click('Send order', second);
+    expect(backend.sent('POST')).toHaveLength(1);
+    await wait(500);
+    await click('Send order', 1); // a new gesture
+    expect(backend.sent('POST')).toHaveLength(2);
+  });
+
+  it('Cancel: the second click does not cancel the order that moved under the pointer', async () => {
+    setOrders(ORDER, { ...ORDER, order_id: 5 });
+    await useAccount();
+    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = () => {
+      setOrders({ ...ORDER, order_id: 5 });
+      return [200, { sequence: 7, reports: [{ ...accepted, kind: 'cancelled', remaining: 0 }] }];
+    };
+    await click('Cancel order 4', 1);
+    await click('Cancel order 5', 1);
+    expect(backend.sent('DELETE')).toHaveLength(1);
+    await click('Cancel order 5', 1, { clientX: 100, clientY: 160 }); // another place: a new gesture
+    expect(backend.sent('DELETE')).toHaveLength(2);
+  });
+
+  it('Enter held down: the key repeats, the order does not', () => {
+    // fireEvent gives false if the page stopped the key, so the browser does not submit the form.
+    expect(fireEvent.keyDown(field('Quantity'), { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(field('Quantity'), { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(field('Quantity'), { key: '1', repeat: true })).toBe(true);
+  });
+
+  it('takes no other command while one is on its way', async () => {
+    setOrders(ORDER);
+    await useAccount();
+    backend.routes[NEW] = NEVER;
+    await sendOrder();
+    for (const name of ['Send order', 'New id', 'Use account', 'Amend order 4', 'Cancel order 4']) {
+      expect(screen.getByRole('button', { name }).getAttribute('aria-disabled')).toBe('true');
+      await press(name);
+    }
+    expect(backend.calls.filter((c) => !c.route.startsWith('GET'))).toHaveLength(1);
+    expect(screen.queryByLabelText('New price of order 4')).toBeNull();
+  });
+});
+
 describe('/trade: a command that the core did not take can be sent again', () => {
   it.each([['overload', OVERLOAD], ['rate_limited', LIMITED]])('%s: the same command with the same client id', async (reason, reply) => {
     await useAccount();

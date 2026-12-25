@@ -165,6 +165,34 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
+  it('one double click on Approve does not also execute', async () => {
+    const click = async (name: string, detail: number) => {
+      fireEvent.click(button(name), { detail, clientX: 100, clientY: 100 });
+      await wait(120);
+    };
+    backend.routes[DECIDE] = () => {
+      proposals = [{ ...PROPOSAL, state: 'approved', approver: 'alice' }, NOTE];
+      return [200, proposals[0]];
+    };
+    fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
+    await click('Approve', 1);
+    await click('Execute action', 2); // it is in the place of Approve on a narrow screen
+    await click('Execute action', 1);
+    expect(backend.sent('POST').map((c) => c.route)).toEqual([DECIDE]);
+  });
+
+  it('takes no other step while a decision is on its way', async () => {
+    fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
+    backend.routes[DECIDE] = NEVER;
+    await press('Reject');
+    for (const name of ['Approve', 'Reject', 'Propose', 'Reload', 'Forget token']) {
+      expect(button(name).getAttribute('aria-disabled')).toBe('true');
+      await press(name);
+    }
+    expect(backend.sent('POST')).toHaveLength(1);
+    expect(screen.getByText('SIGNED IN AS alice')).toBeTruthy();
+  });
+
   it('409 after a change: shows it, loads the new action and digest, and needs a new reading', async () => {
     fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
     backend.routes[DECIDE] = () => {
@@ -242,7 +270,9 @@ describe('/ops: execution', () => {
 
   it('says that the result is not known when no answer comes, and reads the proposal again', async () => {
     await execute(undefined, NEVER);
-    expect(button('Forget token').disabled).toBe(true);
+    expect(button('Execute action').getAttribute('aria-disabled')).toBe('true');
+    await press('Execute action');
+    expect(backend.sent(EXECUTE)).toHaveLength(1);
     await wait(30000);
     expect(alert()).toBe('NO ANSWER · RESULT NOT KNOWN. THE STEP MAY HAVE RUN: READ THE PROPOSAL AND THE AUDIT LOG BEFORE YOU REPEAT IT.');
     expect(detail().State).toBe('approved');

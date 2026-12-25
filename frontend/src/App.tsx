@@ -45,6 +45,7 @@ export default function App() {
   useEffect(() => {
     const onPop = () => setPath(window.location.pathname);
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && e.repeat) return e.preventDefault(); // a held key sends a form or presses a button once
       const route = ROUTES.find((r) => r.key === e.key);
       if (!route || e.altKey || e.ctrlKey || e.metaKey || typing(e.target)) return;
       e.preventDefault();

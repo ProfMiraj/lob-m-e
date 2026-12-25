@@ -65,14 +65,15 @@ describe('/replay: running', () => {
     backend.routes['POST /api/replay'] = new Promise((resolve) => { finish = resolve; });
     fireEvent.click(button('Run replay'));
     await wait();
-    expect(button('Run replay').disabled).toBe(true);
+    expect(button('Run replay').getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(button('Run replay'));
     expect(screen.getByText(/REPLAY RUNNING/)).toBeTruthy();
     backend.routes['GET /api/replay'] = [200, { runs: [RUN] }];
     finish([200, RUN]);
     await wait();
     expect(backend.sent('POST')).toEqual([{ route: 'POST /api/replay', body: undefined, headers: {} }]);
     expect(verdict().textContent).toBe('RUN 1 · MATCH');
-    expect(button('Run replay').disabled).toBe(false);
+    expect(button('Run replay').getAttribute('aria-disabled')).toBe('false');
   });
 
   it('shows a refusal in the words of the core', async () => {

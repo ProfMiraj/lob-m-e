@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import Panel from '../Panel';
 import { problem, refused, request, useGet } from '../api';
+import { Act } from '../form';
 
 const COLS = ['Run', 'Result', 'Live hash', 'Replay hash', 'Records', 'Last sequence', 'Started', 'Duration µs'];
 const RUN_TIMEOUT_MS = 60000; // the core answers after it has replayed the whole log
@@ -35,8 +36,8 @@ export default function Replay() {
     <section>
       <h1>Replay</h1>
       <p className="bar">
-        <button type="button" className="act" disabled={running} onClick={run}>Run replay</button>
-        <button type="button" className="act" disabled={running} onClick={load}>Reload runs</button>
+        <Act busy={running} onClick={run}>Run replay</Act>
+        <Act busy={running} onClick={load}>Reload runs</Act>
         {running && <span className="stale">REPLAY RUNNING</span>}
         {note && <span role="alert" className="warn">{note}</span>}
       </p>

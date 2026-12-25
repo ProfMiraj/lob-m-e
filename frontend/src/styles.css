@@ -68,7 +68,7 @@ button.act, .panel button.act {
   cursor: pointer; text-transform: uppercase;
 }
 button.act:hover { border-color: var(--info); }
-button.act:disabled, .panel button.act:disabled { color: var(--stale); border-color: var(--line); cursor: default; }
+button.act:is(:disabled, [aria-disabled='true']), .panel button.act:is(:disabled, [aria-disabled='true']) { color: var(--stale); border-color: var(--line); cursor: default; }
 
 .grid > form { display: contents; }
 .bar p { margin: 0; }

@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import Panel from '../Panel';
 import { problem } from '../api';
-import { Choice, Field, INTEGER } from '../form';
+import { Act, Choice, Field, INTEGER } from '../form';
 import { desk, type Order, type Result } from '../trade';
 
 const LABEL = { done: '', rejected: 'REJECTED', retry: 'NOT TAKEN', unknown: 'RESULT NOT KNOWN' };
@@ -41,7 +41,7 @@ export default function Trade() {
   const { symbol, account, clientId, orders, current, cause, pending, results } = useSyncExternalStore(desk.subscribe, desk.getView);
   const [type, setType] = useState('limit');
   const [amending, setAmending] = useState<number>();
-  const blocked = pending !== undefined || account === undefined;
+  const busy = pending !== undefined;
   const retry = results[0]?.outcome === 'retry' ? results[0].command : undefined;
 
   const use = (e: FormEvent<HTMLFormElement>) => {
@@ -52,7 +52,6 @@ export default function Trade() {
 
   const order = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (blocked) return;
     const { side, tif, price, quantity } = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
     desk.send({
       text: `NEW ${side} ${quantity} ${type}${type === 'limit' ? ` ${price}` : ''}, account ${account}, client id ${clientId}`,
@@ -71,7 +70,6 @@ export default function Trade() {
 
   const amend = (e: FormEvent<HTMLFormElement>, id: number) => {
     e.preventDefault();
-    if (blocked) return;
     const { price, quantity } = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
     setAmending(undefined);
     desk.send({
@@ -97,12 +95,12 @@ export default function Trade() {
         <td className="acts">
           {open && (
             <form id={form} onSubmit={(e) => amend(e, id)}>
-              <button className="act" disabled={blocked} aria-label={`Send amend of order ${id}`}>Send</button>
+              <Act type="submit" busy={busy} aria-label={`Send amend of order ${id}`}>Send</Act>
             </form>
           )}
-          <button type="button" className="act" disabled={blocked} onClick={() => setAmending(open ? undefined : id)}
-            aria-label={open ? `Close amend of order ${id}` : `Amend order ${id}`}>{open ? 'Close' : 'Amend'}</button>
-          <button type="button" className="act" disabled={blocked} onClick={() => cancel(id)} aria-label={`Cancel order ${id}`}>Cancel</button>
+          <Act busy={busy} onClick={() => setAmending(open ? undefined : id)}
+            aria-label={open ? `Close amend of order ${id}` : `Amend order ${id}`}>{open ? 'Close' : 'Amend'}</Act>
+          <Act busy={busy} onClick={() => cancel(id)} aria-label={`Cancel order ${id}`}>Cancel</Act>
         </td>
       </tr>
     );
@@ -124,7 +122,7 @@ export default function Trade() {
       <h1>Trade</h1>
       <div className="bar">
         <LastCommand result={results[0]} pending={pending?.text} />
-        {retry && !pending && <button type="button" className="act" onClick={() => desk.send(retry)}>Send again</button>}
+        {retry && !pending && <Act onClick={() => desk.send(retry)}>Send again</Act>}
       </div>
       {orders && (
         <p className={current ? 'feed' : 'feed warn'}>
@@ -136,7 +134,7 @@ export default function Trade() {
           <Panel title="Who trades" cols={['Field', 'Value']}>
             <Field label="Symbol" name="symbol" defaultValue={symbol} />
             <Field label="Account" name="account" defaultValue={account} {...INTEGER} />
-            <tr><td /><td><button className="act" disabled={pending !== undefined}>Use account</button></td></tr>
+            <tr><td /><td><Act type="submit" busy={busy}>Use account</Act></td></tr>
           </Panel>
         </form>
         <form onSubmit={order}>
@@ -150,8 +148,8 @@ export default function Trade() {
             <tr>
               <td />
               <td className="acts">
-                <button className="act" disabled={blocked}>Send order</button>
-                <button type="button" className="act" disabled={pending !== undefined} onClick={desk.newClientId}>New id</button>
+                <Act type="submit" busy={busy} disabled={account === undefined}>Send order</Act>
+                <Act busy={busy} onClick={desk.newClientId}>New id</Act>
               </td>
             </tr>
           </Panel>
