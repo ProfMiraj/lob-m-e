@@ -41,7 +41,6 @@ Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
       owners_.emplace(o.id, Owner{o.account, o.client_id});
   stats_.last_sequence = state_.sequence;
   stats_.resting_orders = state_.book.size();
-  stats_.last_report_ns = gateway::now_ns();
   thread_ = std::thread([this] { run(); });
 }
 
@@ -74,6 +73,7 @@ std::size_t Engine::batch() {
     const auto c = ring_.try_pop();
     if (!c) break;
     received[n] = std::visit([](const auto& x) { return x.ingress_ns; }, *c);
+    if (n == 0) stats_.batch_receipt_ns.store(received[0], std::memory_order_relaxed);
     process(*c);
   }
   if (n == 0) return 0;
@@ -89,7 +89,6 @@ std::size_t Engine::batch() {
   stats_.log_commit.record(committed - commit_start);
   stats_.last_sequence.store(state_.sequence, std::memory_order_relaxed);
   stats_.resting_orders.store(state_.book.size(), std::memory_order_relaxed);
-  stats_.last_report_ns.store(committed, std::memory_order_relaxed);
   if (event_sink_) event_sink_(batch_events_);
   batch_events_.clear();
   // At each multiple of kSnapshotEvery, so restarts do not put it off; after the reports, so they
@@ -100,6 +99,7 @@ std::size_t Engine::batch() {
 #else
     snapshot::write(snapshot_file_, state_, log_, kConfigVersion);
 #endif
+  stats_.batch_receipt_ns.store(0, std::memory_order_relaxed);
   return n;
 }
 

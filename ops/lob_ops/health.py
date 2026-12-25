@@ -6,11 +6,13 @@ prints one JSON line of states and exits 1 if any state is raised. Stdlib only.
 
     python -m lob_ops.health [--metrics FILE] [--disk PATH] [--backup-age SECONDS]
 
-stale:    the snapshot is over STALE_S old (the core stopped writing it), or commands wait in
-          the ring and nothing was reported for STALE_S (matching stuck).
+stale:    the snapshot is over STALE_S old (the core stopped writing it), or the batch in work
+          holds a command that came in over STALE_S ago (the matching thread is stuck, for
+          example in the log commit, or it is that far behind).
 overload: the ring is at RING_HIGH of its capacity, or an Overload reject in the last
           OVERLOAD_WINDOW_S.
-disk:     the filesystem holding PATH is DISK_HIGH full (null without --disk).
+disk:     the filesystem holding PATH is DISK_HIGH full, or it cannot be read (null without
+          --disk).
 backup:   the last good backup is older than BACKUP_MAX_S (null without --backup-age).
 """
 from __future__ import annotations
@@ -45,9 +47,10 @@ def check(m: dict[str, float] | None, now: float, disk_used: float | None = None
         states = {"stale": True, "overload": None}
     else:
         depth, cap = m.get("lob_ring_depth", 0), m.get("lob_ring_capacity", 0)
+        receipt = m.get("lob_batch_receipt_timestamp_seconds", 0)  # 0: no batch in work
         states = {
             "stale": now - m.get("lob_metrics_timestamp_seconds", 0) > STALE_S
-            or (depth > 0 and now - m.get("lob_last_report_timestamp_seconds", 0) > STALE_S),
+            or (receipt > 0 and now - receipt > STALE_S),
             "overload": (cap > 0 and depth >= RING_HIGH * cap)
             or now - m.get("lob_last_overload_timestamp_seconds", 0) < OVERLOAD_WINDOW_S,
         }
@@ -71,8 +74,11 @@ def main(argv: list[str]) -> int:
         m = None
     disk = None
     if a.disk:
-        u = shutil.disk_usage(a.disk)
-        disk = u.used / u.total
+        try:
+            u = shutil.disk_usage(a.disk)
+            disk = u.used / u.total
+        except OSError:  # for example a volume that is not mounted
+            disk = 1.0
     result = check(m, time.time(), disk, a.backup_age)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["ok"] else 1

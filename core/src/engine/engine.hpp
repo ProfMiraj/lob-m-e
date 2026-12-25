@@ -64,7 +64,9 @@ using EventSink = std::function<void(const std::vector<Event>&)>;
 struct Stats {
   std::atomic<Sequence> last_sequence{0};        // of the last command reported
   std::atomic<std::uint64_t> resting_orders{0};  // in the book
-  std::atomic<TimestampNs> last_report_ns{0};    // wall clock; the engine's start before any report
+  // The receipt stamp of the first, so the oldest, command of the batch in work; 0 between batches.
+  // Set before its commit: an old one shows a stuck matching thread, also when the ring is empty.
+  std::atomic<TimestampNs> batch_receipt_ns{0};
   metrics::Histogram receipt_to_report;  // each command: ingress stamp to the end of its commit
   metrics::Histogram log_commit;         // each batch: log write and fsync
 };

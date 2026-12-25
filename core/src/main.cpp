@@ -26,8 +26,8 @@
 namespace {
 namespace fs = std::filesystem;
 
-// Writes the snapshot every second (tmp file, then rename: a reader never sees half of one) and
-// logs overload as it starts and clears, at most once a second.
+// Once a second, and a last time when it is destroyed: logs overload as it starts and clears, and
+// writes the snapshot if it has a file (tmp file, then rename: a reader never sees half of one).
 // shortcut: metrics reach ops through this file until T17 part 2 serves the API's GET /metrics.
 class MetricsWriter {
  public:
@@ -46,10 +46,10 @@ class MetricsWriter {
  private:
   void run() {
     std::uint64_t overloads = m_.overloads();
-    bool overloaded = false, failing = false;
+    bool overloaded = false, failing = false, last = false;
     std::unique_lock<std::mutex> lock(mu_);
-    while (!cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; })) {
-      const auto now = lob::logjson::now_ns();
+    while (!last) {
+      last = cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; });
       const std::uint64_t seen = m_.overloads();
       if ((seen > overloads) != overloaded) {
         overloaded = !overloaded;
@@ -59,7 +59,9 @@ class MetricsWriter {
                              {"last_sequence", static_cast<std::int64_t>(stats_.last_sequence)}});
       }
       overloads = seen;
-      const bool ok = write(m_.render(ring_.size(), ring_.capacity(), stats_, now));
+      if (file_.empty()) continue;
+      const bool ok =
+          write(m_.render(ring_.size(), ring_.capacity(), stats_, lob::gateway::now_ns()));
       if (ok == failing) {
         failing = !ok;
         lob::logjson::write(ok ? "info" : "error", ok ? "metrics_write_ok" : "metrics_write_failed",
@@ -135,9 +137,8 @@ int main() {
     if (!recovered.snapshot_refused.empty())  // the whole log was replayed instead
       lob::logjson::write("warn", "snapshot_refused", {{"what", recovered.snapshot_refused}});
     const char* metrics_file = std::getenv("LOB_METRICS_FILE");
-    std::unique_ptr<MetricsWriter> writer;
-    if (metrics_file && *metrics_file)
-      writer = std::make_unique<MetricsWriter>(metrics, *ring, engine.stats(), metrics_file);
+    auto writer = std::make_unique<MetricsWriter>(metrics, *ring, engine.stats(),
+                                                  metrics_file ? metrics_file : "");
     lob::logjson::write("info", "started",
                         {{"version", lob::kVersion},
                          {"symbol", ins.symbol},
@@ -145,8 +146,8 @@ int main() {
                          {"metrics_file", metrics_file ? metrics_file : ""}});
     int sig = 0;
     sigwait(&stop, &sig);
-    writer.reset();
     engine.stop();
+    writer.reset();  // after the drain, so the last snapshot holds it
     lob::logjson::write("info", "stopped",
                         {{"signal", sig},
                          {"last_order_id", static_cast<std::int64_t>(engine.last_id())},

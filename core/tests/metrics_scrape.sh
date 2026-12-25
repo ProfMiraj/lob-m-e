@@ -39,9 +39,11 @@ start_core() {
   await test -s "$m"
 }
 stop_core() {
+  rm -f "$m"
   kill -TERM "$pid"
   wait "$pid" || fail "lob_core did not stop cleanly"
   pid=
+  test -s "$m" || fail "no last snapshot after the stop"
 }
 want() { grep -qxF "$1" "$m" || fail "missing: $1"; }
 # The counters and latencies of a process start at zero, on a new log and after a recovery.
@@ -56,8 +58,12 @@ want_zero_counters() {
   want 'lob_ring_depth 0'
   want 'lob_ring_capacity 4096'
 }
+checked="metrics and health are"
 want_healthy() { # $1: the last sequence
-  command -v python3 >/dev/null || return 0
+  if ! command -v python3 >/dev/null; then
+    checked="health was NOT checked, because there is no python3; metrics are"
+    return 0
+  fi
   PYTHONPATH="$ops" python3 -m lob_ops.health --metrics "$m" >"$dir/health" ||
     fail "health: $(cat "$dir/health")"
   grep -q "\"last_sequence\": $1.0, .*\"overload\": false, .*\"stale\": false" "$dir/health" ||
@@ -99,5 +105,5 @@ keys="$keys|records|snapshot_record|cut_bytes|recovery_us|state_hash"
 if grep -oE '"[a-z_]+":' "$dir/out" | tr -d '":' | sort -u | grep -vxE "$keys"; then
   fail "unexpected log key (above)"
 fi
-echo "metrics and health are right on a new log and after a crash at sequence $sequence;" \
+echo "$checked right on a new log and after a crash at sequence $sequence;" \
   "$(wc -l <"$dir/out") JSON log lines with known keys and no secret"

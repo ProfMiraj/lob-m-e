@@ -130,8 +130,9 @@ std::string Metrics::render(std::size_t ring_depth, std::size_t ring_capacity,
   sample(out, "lob_ring_capacity", {}, ring_capacity);
   latency(out, "lob_receipt_to_report_seconds",
           "One value per command: from its receipt stamp in the gateway to the end of the log commit "
-          "that releases its reports. Not in it: the transport and parsing before the gateway, the "
-          "work of the report consumer, and requests that the gateway refuses.",
+          "that releases its reports. Not in it: the transport, the parsing and the wait for the "
+          "gateway's lock before that stamp, the work of the report consumer, and requests that the "
+          "gateway refuses.",
           stats.receipt_to_report);
   latency(out, "lob_log_commit_seconds",
           "One value per batch of commands: the write and fsync of the event log.", stats.log_commit);
@@ -140,9 +141,11 @@ std::string Metrics::render(std::size_t ring_depth, std::size_t ring_capacity,
   sample(out, "lob_last_sequence", {}, stats.last_sequence.load(kRelaxed));
   head(out, "lob_resting_orders", "gauge", "Orders in the book, recovered ones included.");
   sample(out, "lob_resting_orders", {}, stats.resting_orders.load(kRelaxed));
-  head(out, "lob_last_report_timestamp_seconds", "gauge",
-       "Wall time of the last report, or of the start before any.");
-  sample(out, "lob_last_report_timestamp_seconds", {}, seconds(stats.last_report_ns.load(kRelaxed)));
+  head(out, "lob_batch_receipt_timestamp_seconds", "gauge",
+       "Receipt time of the oldest command of the batch in work; 0 if no batch is in work. An old "
+       "time means that the matching thread is stuck, for example in the log commit.");
+  sample(out, "lob_batch_receipt_timestamp_seconds", {},
+         seconds(stats.batch_receipt_ns.load(kRelaxed)));
   head(out, "lob_last_overload_timestamp_seconds", "gauge",
        "Wall time of the last Overload reject; 0 if none.");
   sample(out, "lob_last_overload_timestamp_seconds", {}, seconds(last_overload_ns_.load(kRelaxed)));

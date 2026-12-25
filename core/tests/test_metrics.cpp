@@ -3,10 +3,12 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <random>
@@ -24,6 +26,13 @@
 #include "metrics/log.hpp"
 #include "metrics/metrics.hpp"
 #include "prom_text.hpp"
+// The disk of this test: the event log's calls link to this fsync, not to the C library's. So a test
+// can look at the engine during a log commit.
+std::function<void()> during_fsync;
+extern "C" int fsync(int) {
+  if (during_fsync) during_fsync();
+  return 0;
+}
 namespace {
 namespace fs = std::filesystem;
 namespace prom = lob::test::prom;
@@ -75,8 +84,7 @@ lob::NewOrder order(lob::Sequence seq, lob::TimestampNs ingress, lob::Side side,
 
 void every_reason_listed_before_it_happens() {
   const lob::metrics::Metrics m;
-  lob::engine::Stats stats;
-  stats.last_report_ns = 5 * kSec;  // the engine's start, before any report
+  const lob::engine::Stats stats;
   const std::string t = m.render(0, 4096, stats, 6 * kSec);
   for (std::size_t r = 1; r < lob::metrics::Metrics::kReasons; ++r) {
     const auto reason = static_cast<RejectReason>(r);
@@ -84,7 +92,7 @@ void every_reason_listed_before_it_happens() {
     CHECK(has(t, rejects("core", reason) + " 0"));
     CHECK(has(t, rejects("gateway", reason) + " 0"));
   }
-  CHECK(has(t, "lob_last_report_timestamp_seconds 5"));
+  CHECK(has(t, "lob_batch_receipt_timestamp_seconds 0"));
   CHECK(has(t, "lob_last_overload_timestamp_seconds 0"));
   CHECK(has(t, "# TYPE lob_rejects_total counter"));
 }
@@ -102,7 +110,7 @@ void rejects_by_reason_and_ring_depth_visible() {
   lob::engine::Stats stats;
   stats.last_sequence = 4;
   stats.resting_orders = 2;
-  stats.last_report_ns = 8 * kSec;
+  stats.batch_receipt_ns = 8 * kSec;
   const std::string t = m.render(17, 4096, stats, 10 * kSec);
   CHECK(has(t, rejects("core", RejectReason::RiskLimit) + " 1"));
   CHECK(has(t, rejects("core", RejectReason::SelfTradePrevention) + " 0"));
@@ -117,7 +125,7 @@ void rejects_by_reason_and_ring_depth_visible() {
   CHECK(has(t, "lob_ring_capacity 4096"));
   CHECK(has(t, "lob_last_sequence 4"));
   CHECK(has(t, "lob_resting_orders 2"));
-  CHECK(has(t, "lob_last_report_timestamp_seconds 8"));
+  CHECK(has(t, "lob_batch_receipt_timestamp_seconds 8"));
   CHECK(has(t, "lob_last_overload_timestamp_seconds 9"));
   CHECK(has(t, "lob_metrics_timestamp_seconds 10"));
   CHECK(m.overloads() == 1);
@@ -164,9 +172,9 @@ bool within_bound(std::uint64_t got, std::uint64_t exact) {
   return got >= exact && got - exact <= exact / 32;
 }
 void quantiles_stay_within_the_stated_bound() {
-  const std::uint64_t top = std::numeric_limits<std::int64_t>::max();
+  const std::uint64_t one = 1, top = std::numeric_limits<std::int64_t>::max();
   for (int bit = 0; bit < 63; ++bit)
-    for (const std::uint64_t v : {(1ull << bit) - 1, 1ull << bit, (1ull << bit) + 1, top >> bit}) {
+    for (const std::uint64_t v : {(one << bit) - 1, one << bit, (one << bit) + 1, top >> bit}) {
       Histogram h;
       h.record(static_cast<std::int64_t>(v));
       const auto s = h.summary();
@@ -227,7 +235,36 @@ void latency_is_per_command_and_commit_is_per_batch() {
   const auto c = eng.stats().log_commit.summary();
   CHECK(c.count == 2);
   CHECK(c.sum_ns > 0 && c.sum_ns <= static_cast<std::uint64_t>(took));
-  CHECK(eng.stats().last_report_ns >= start && eng.stats().last_report_ns <= start + took);
+}
+
+// The disk hangs: the command is out of the ring and has no report. The metrics show since when it
+// waits, which is how health.py sees a stuck core. The latency holds the time of the commit.
+void a_commit_that_hangs_is_visible_and_in_the_latency() {
+  auto ring = std::make_unique<lob::gateway::CommandRing>();
+  const lob::metrics::Metrics m;
+  const lob::engine::Stats* stats = nullptr;  // set before the command
+  const std::int64_t received = lob::gateway::now_ns() - 20 * kSec;
+  std::string during;
+  std::int64_t synced = 0;
+  during_fsync = [&] {
+    if (!stats) return;  // the start of the log
+    during = m.render(ring->size(), ring->capacity(), *stats, lob::gateway::now_ns());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    synced = lob::gateway::now_ns();
+  };
+  lob::engine::Engine eng(vod(), *ring, tmp.path / "hang.log", [](const ExecutionReport&) {});
+  stats = &eng.stats();
+  CHECK(ring->try_push(order(1, received, lob::Side::Buy, 100)));
+  eng.stop();
+  during_fsync = {};
+  const auto t = prom::parse(during);
+  CHECK(prom::value(t, "lob_ring_depth") == 0 && prom::value(t, "lob_last_sequence") == 0);
+  CHECK(prom::value(t, "lob_batch_receipt_timestamp_seconds") ==
+        static_cast<double>(received / kSec));
+  CHECK(stats->batch_receipt_ns == 0);  // no batch is in work now
+  CHECK(stats->receipt_to_report.summary().sum_ns >=
+        static_cast<std::uint64_t>(synced - received));
+  CHECK(stats->log_commit.summary().sum_ns >= 20 * kMs);
 }
 
 // The EventSink call lets the API answer a client. By then the metrics hold the client's command.
@@ -274,7 +311,6 @@ void metrics_are_right_after_a_recovery() {
                       {{"source", "core"}, {"reason", "UnknownOrder"}}) == 1);
   }
 
-  const std::int64_t restart = lob::gateway::now_ns();
   auto rec = lob::recovery::recover(log, snap);
   const auto resting = static_cast<double>(rec.state.book.size());
   lob::metrics::Metrics m;
@@ -284,10 +320,7 @@ void metrics_are_right_after_a_recovery() {
   auto t = prom::parse(m.render(ring->size(), ring->capacity(), eng.stats(), now));
   CHECK(rec.last_sequence == 6 && prom::value(t, "lob_last_sequence") == 6);
   CHECK(resting == 3 && prom::value(t, "lob_resting_orders") == 3);
-  // health.py calls a core stale by this time: it is the restart, not 0 and not the last run.
-  const double last_report = prom::value(t, "lob_last_report_timestamp_seconds");
-  CHECK(last_report >= static_cast<double>(restart / kSec));
-  CHECK(last_report <= static_cast<double>(now / kSec));
+  CHECK(prom::value(t, "lob_batch_receipt_timestamp_seconds") == 0);  // or it would be stale
   CHECK(prom::value(t, "lob_last_overload_timestamp_seconds") == 0);
   for (const char* metric : {"lob_reports_total", "lob_trades_total", "lob_rejects_total"})
     for (const auto& s : t.at(metric).samples) CHECK(s.value == 0);
@@ -445,6 +478,7 @@ int main() {
   ring_depth_counts_waiting_commands();
   quantiles_stay_within_the_stated_bound();
   latency_is_per_command_and_commit_is_per_batch();
+  a_commit_that_hangs_is_visible_and_in_the_latency();
   metrics_hold_a_command_before_its_answer();
   metrics_are_right_after_a_recovery();
   scrape_under_load_is_valid();

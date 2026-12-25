@@ -1,8 +1,8 @@
 #include "metrics/log.hpp"
-#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include "gateway/gateway.hpp"
 namespace lob::logjson {
 namespace {
 void quoted(std::string& out, std::string_view s) {
@@ -27,12 +27,6 @@ void quoted(std::string& out, std::string_view s) {
   out += '"';
 }
 }  // namespace
-
-std::int64_t now_ns() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
 
 std::string line(std::int64_t now_ns, std::string_view level, std::string_view event,
                  std::initializer_list<Field> fields) {
@@ -63,7 +57,7 @@ std::string line(std::int64_t now_ns, std::string_view level, std::string_view e
 
 void write(std::string_view level, std::string_view event, std::initializer_list<Field> fields) {
   static std::mutex m;
-  const std::string s = line(now_ns(), level, event, fields) + "\n";
+  const std::string s = line(gateway::now_ns(), level, event, fields) + "\n";
   const std::lock_guard<std::mutex> lock(m);
   std::fwrite(s.data(), 1, s.size(), stdout);
   std::fflush(stdout);
