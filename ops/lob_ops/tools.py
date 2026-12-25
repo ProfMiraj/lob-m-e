@@ -9,7 +9,6 @@ only, never in the matching path.
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
@@ -166,37 +165,33 @@ def audit_path() -> Path:
 
 
 AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
-# Fields a caller or backend controls, so they can be large. Over the cap, only the ones
-# over FIELD_MAX_BYTES are replaced: a short tool name stays queryable as-is.
-_BULKY = ("tool", "actor", "approver", "proposal", "args", "error", "action", "attempted", "result", "citations",
-          "given", "text")
-FIELD_MAX_BYTES = 1024
+FIELD_MAX_BYTES = 1024  # of one field, in a line that is over the cap
+# Each field keeps one type, so that a reader can show every record (docs/ops-api.md). These fields can hold a value
+# as somebody sent it.
+_TYPES = {"tool": str, "actor": str, "args": dict, "attempted": dict, "result": dict}
 
 
-def _printable(v: Any) -> Any:
+def _field(name: str, value: Any, max_bytes: int) -> Any:
+    """The value, or its start in the same type: if it is too long, has another type or has no JSON text."""
+    if value is None:
+        return None
     try:
-        json.dumps(v, default=str)
-        return v
-    except ValueError:  # e.g. an int too long to print (Python 3.11+ caps int to str at 4300 digits)
-        return {"unprintable": type(v).__name__}
+        text = strict_json.dumps(value)
+    except ValueError:  # NaN, an integer of 5000 digits, or nested too deep
+        text = ""
+    kind = _TYPES.get(name, type(value))
+    if isinstance(value, kind) and 0 < len(text) <= max_bytes:
+        return value
+    if kind is str:
+        text = value if isinstance(value, str) else text
+        return text if len(text) <= 80 else f"{text[:80]}... ({len(text)} characters)"
+    return [text[:512]] if kind is list else {"head": text[:512], "length": len(text)}
 
 
 def _audit(record: dict) -> None:
-    try:
-        line = json.dumps(record, sort_keys=True, default=str)
-    except ValueError:  # keep the line, drop only the value that cannot be printed
-        record = {k: _printable(v) for k, v in record.items()}
-        line = json.dumps(record, sort_keys=True, default=str)
-    if len(line) > AUDIT_MAX_BYTES:
-        record = dict(record)
-        for k in _BULKY:
-            v = json.dumps(record[k], default=str) if k in record else ""
-            if len(v) > FIELD_MAX_BYTES:
-                record[k] = {"truncated_bytes": len(v), "head": v[:512]}
-        line = json.dumps(record, sort_keys=True, default=str)
-    if len(line) > AUDIT_MAX_BYTES:  # still over: keep the short fields only
-        small = {k: v for k, v in record.items() if len(json.dumps(v, default=str)) <= 64}
-        line = json.dumps({**small, "truncated_bytes": len(line)}, sort_keys=True, default=str)
+    line = strict_json.dumps({k: _field(k, v, AUDIT_MAX_BYTES) for k, v in record.items()})
+    if len(line) > AUDIT_MAX_BYTES:  # a short field stays as it is
+        line = strict_json.dumps({k: _field(k, v, FIELD_MAX_BYTES) for k, v in record.items()})
     _append((line + "\n").encode())
 
 
@@ -219,19 +214,16 @@ def read_audit(limit: int) -> list[dict]:
     """The last `limit` records, newest first. Reads only the end of the file."""
     try:
         with audit_path().open("rb") as f:
-            start = max(0, f.seek(0, os.SEEK_END) - limit * (AUDIT_MAX_BYTES + 1) - 1)
-            f.seek(start)
+            f.seek(max(0, f.seek(0, os.SEEK_END) - limit * (AUDIT_MAX_BYTES + 1)))  # the last lines always fit in this
             lines = f.read().split(b"\n")
     except FileNotFoundError:
         return []
-    if start:
-        lines = lines[1:]  # the window starts inside this line
     return [_record(line) for line in reversed([x for x in lines if x][-limit:])]
 
 
 def _record(line: bytes) -> dict:
     try:
-        return json.loads(line)
+        return strict_json.loads(line)
     except ValueError:  # a line that a crash cut: show it, a gap in the log must be visible
         return {"unreadable": line[:200].decode("utf-8", "replace")}
 

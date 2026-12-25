@@ -195,7 +195,8 @@ class Queue:
 
     def _get(self, pid: str, actor: str, event: str) -> Proposal:
         if not isinstance(pid, str) or pid not in self.proposals:
-            self._audit(event, actor, None, pid, outcome="denied", error="unknown proposal")
+            self._audit(event, actor, None, pid[:64] if isinstance(pid, str) else None, outcome="denied",
+                        error="unknown proposal")
             raise UnknownProposal("unknown proposal")
         return self.proposals[pid]
 
@@ -220,7 +221,7 @@ class Queue:
         try:
             _check_action(action)
         except InvalidAction as e:
-            self._audit("drafted", proposer, None, outcome="denied", error=str(e), action=action)
+            self._audit("drafted", proposer, None, outcome="denied", error=str(e), attempted=action)
             raise
         action = copy.deepcopy(action)  # after the check: a copy of a value that is nested deep can fail
         evidence: dict = {"citations": [], "low_confidence": True, "events": []}

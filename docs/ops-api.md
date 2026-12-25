@@ -297,9 +297,9 @@ GET /ops-api/audit?limit=0
 {"error": "invalid_request", "message": "the only query parameter is limit, from 1 to 200"}
 ```
 
-A record of the queue has `kind` = `hitl`, `ts` (seconds since 1970, UTC), `event`, `actor`, `proposal`,
-`action`, `approver`, `state` and `outcome`, and fields that depend on the event. A call of a read
-tool has `tool` and `args` in place of `kind` and `event`. A line that a crash cut shows as
+A record of the queue has `kind` = `hitl`, `ts`, `event`, `actor`, `proposal`, `action`, `approver`,
+`state` and `outcome`, and fields that depend on the event. A call of a read tool has `ts`, `actor`,
+`tool`, `args` and `outcome`, and `kind` and `event` are not there. A line that a crash cut shows as
 `{"unreadable": "<its start>"}`.
 
 | `event` | Written | `outcome` |
@@ -308,7 +308,25 @@ tool has `tool` and `args` in place of `kind` and `event`. A line that a crash c
 | `executing` | before the action is sent | `ok` or `failed` |
 | `executed` | after the answer, with `result` | `ok`, `unknown`, or `denied` if nothing was sent |
 
-A field that is too large for one line of 16 KiB is replaced by its size and its start.
+**Each field has one type in every record**, also when somebody sent a value of another type:
+
+| Field | Type |
+|---|---|
+| `ts` | number: seconds since 1970, UTC |
+| `kind`, `event`, `actor`, `outcome`, `error`, `digest`, `seen` | string |
+| `tool` | string, or `null` for a call that names no tool |
+| `proposal`, `approver`, `state` | string or `null`. An unknown id in `proposal` is cut to 64 characters |
+| `action` | object or `null`: the action of the proposal, as in the proposal |
+| `attempted` | object or `null`: an action that was refused |
+| `args`, `given`, `text`, `result` | object |
+| `citations` | list of strings |
+| `result_bytes` | integer |
+| `unreadable` | string, alone in its record |
+
+A line has at most 16 KiB. In a longer one, each field over 1 KiB shows only its start. A string then ends
+with `... (<n> characters)`. An object is then `{"head": "<start of its JSON text>", "length": <n>}`. The
+same object stands for a refused value that is not an object, with an empty `head` if the value has no
+JSON text at all.
 
 ## States of a proposal
 

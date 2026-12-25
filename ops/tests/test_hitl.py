@@ -98,7 +98,7 @@ def test_refused_draft_and_edit_are_audited(audit):
     recs = [r for r in audit() if r.get("kind") == "hitl"]
     assert [(r["event"], r["outcome"]) for r in recs] == [
         ("drafted", "denied")] * 3 + [("drafted", "ok"), ("edited", "denied")]
-    assert recs[2]["action"]["override"] is True and recs[-1]["attempted"] == ["not", "an", "action"]
+    assert recs[2]["attempted"]["override"] is True and recs[-1]["attempted"]["head"] == '["not", "an", "action"]'
     assert p.action == TRIGGER["action"] and p.editors == []
 
 
@@ -207,14 +207,14 @@ def test_out_of_range_args_are_refused_and_audited(audit):
             q.draft({**TRIGGER, "action": {"name": "cancel_order", "args": {"order_id": bad, "account": 3}}})
     recs = [r for r in audit() if r.get("kind") == "hitl"]
     assert [(r["event"], r["outcome"]) for r in recs] == [("drafted", "denied")] * 3
-    assert recs[-1]["action"] == {"unprintable": "dict"}
+    assert recs[-1]["attempted"] == {"head": "", "length": 0}
 
 
 def test_huge_proposal_id_is_capped_in_audit(audit):
     q = queue(FakeGateway())
     with pytest.raises(hitl.HitlError):
         q.execute("P" + "x" * 100_000, "alice")
-    assert len(json.dumps(audit()[-1])) <= tools.AUDIT_MAX_BYTES
+    assert audit()[-1]["proposal"] == "P" + "x" * 63
 
 
 def test_approval_cannot_bypass_backend_risk_checks(audit):
@@ -253,7 +253,7 @@ def test_huge_backend_result_is_capped_in_audit(audit):
     q.decide(p.id, "alice", True, p.digest())
     q.execute(p.id, "alice")
     rec = audit()[-1]
-    assert rec["event"] == "executed" and rec["result"]["truncated_bytes"] > 5_000_000
+    assert rec["event"] == "executed" and rec["result"]["length"] > 5_000_000
     assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
 
 

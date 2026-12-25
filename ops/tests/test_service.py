@@ -293,6 +293,35 @@ def test_audit_route(api):
         assert api("GET", f"/ops-api/audit?{query}")[0] == 400
 
 
+TYPES = {  # the table in docs/ops-api.md
+    "ts": float, "kind": str, "event": str, "actor": str, "proposal": str, "state": str, "approver": str, "outcome": str,
+    "error": str, "digest": str, "seen": str, "action": dict, "attempted": dict, "given": dict, "text": dict,
+    "result": dict, "citations": list, "tool": str, "args": dict, "result_bytes": int}
+
+
+def test_each_field_of_the_audit_log_keeps_one_type_whatever_a_person_sends(api, audit):
+    pid = api.propose()["id"]
+    face = "\U0001f600"  # 12 bytes as JSON
+    sent = [(f"/{'%41' * 6000}/execute", b""), (f"/{pid}/decision", {"approve": True, "digest": face * 1300}),
+            ("", {**INCIDENT, "title": face * 200, "summary": face * 1000})]
+    for action in ("cancel", 5, True, [], [CANCEL], {}, {"name": 5, "args": "x" * 9000}, {"name": "x", "args": 10 ** 4000}):
+        sent += [("", {**INCIDENT, "action": action}), (f"/{pid}/edit", {"action": action})]
+    for depth in (600, 900):
+        sent.append((f"/{pid}/edit", b'{"action": ' + b"[" * depth + b"]" * depth + b"}"))
+    for path, body in sent:
+        api("POST", f"/ops-api/proposals{path}", body, "bob")
+    lines = audit().splitlines()
+    assert len(lines) == 1 + len(sent)  # one for each step, the refused ones too
+    assert max(map(len, lines)) <= tools.AUDIT_MAX_BYTES
+    records = api("GET", "/ops-api/audit?limit=200", who="carol")[1]["records"]
+    assert len(records) == len(lines)
+    for record in records:
+        for name, value in record.items():
+            assert value is None or type(value) is TYPES[name], (name, str(value)[:80])
+        assert record["proposal"] is None or len(record["proposal"]) <= 64
+        assert record["action"] in (None, CANCEL)  # never what somebody tried: that is in attempted
+
+
 # HTTP limits
 
 def post(*lines, body=b"", path="/ops-api/proposals"):

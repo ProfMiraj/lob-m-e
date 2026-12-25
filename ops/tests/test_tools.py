@@ -153,13 +153,13 @@ def test_oversized_args_audit_line_is_capped(audit):
     with pytest.raises(tools.ToolError):
         tools.call(FakeBackend(), "get_book", {"symbol": "X" * 5_000_000}, actor="tester")
     rec = audit()[-1]
-    assert rec["outcome"] == "invalid" and rec["args"]["truncated_bytes"] > 5_000_000
+    assert rec["outcome"] == "invalid" and rec["args"]["length"] > 5_000_000
     assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
     for name in ("y" * 5_000_000, ["y" * 5_000_000]):
         with pytest.raises(tools.ToolError):
             tools.call(FakeBackend(), name, {}, actor="tester")
         rec = audit()[-1]
-        assert rec["outcome"] == "denied" and rec["tool"]["truncated_bytes"] > 5_000_000
+        assert rec["outcome"] == "denied" and "yyy" in rec["tool"] and re.search(r"\(50000\d\d characters\)", rec["tool"])
         assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
 
 
@@ -176,11 +176,21 @@ def test_cap_replaces_only_oversized_fields(audit):
         tools.call(FakeBackend(), "get_book", {"symbol": "X" * 50_000}, actor="tester")
     rec = audit()[-1]
     assert rec["tool"] == "get_book" and rec["actor"] == "tester"  # short fields kept as-is
-    assert rec["args"]["truncated_bytes"] > 50_000
+    assert rec["args"]["length"] > 50_000 and rec["args"]["head"].startswith('{"symbol": "XXX')
     with pytest.raises(tools.ToolError):
         tools.call(FakeBackend(), "nope", {}, actor="a" * 5_000_000)
     rec = audit()[-1]
-    assert rec["actor"]["truncated_bytes"] > 5_000_000 and len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+    assert rec["actor"].startswith("aaa") and len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+
+
+def test_the_audit_log_cannot_hold_a_number_that_is_not_json(audit, tmp_path):
+    for bad in (float("nan"), float("inf"), 10 ** 5000):  # a caller inside the process: no parser stopped it
+        with pytest.raises(tools.ToolError):
+            tools.call(FakeBackend(), "get_book", {"symbol": bad}, actor="tester")
+        assert audit()[-1]["args"] == {"head": "", "length": 0} and "ts" in audit()[-1]
+    with (tmp_path / "audit.log").open("a") as f:
+        f.write('{"by": "hand", "x": NaN}\n')
+    assert tools.read_audit(1) == [{"unreadable": '{"by": "hand", "x": NaN}'}]
 
 
 def test_threads_never_mix_audit_lines(audit):
