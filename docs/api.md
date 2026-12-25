@@ -171,7 +171,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 503 | `too_many_open_orders` | The core holds 100,000 open orders, and this order could rest. Nothing reached the gateway or the core. Cancel an order, or send this one again later with the same `client_id`. |
 | 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. Nothing happened. |
 | 503 | `stopping` | The core stops, so `POST /replay` has no result. |
-| 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice, and `duplicate_client_order_id` means that the core has the first one. |
+| 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice. `duplicate_client_order_id` means that the core has taken the first one. This answer does not wait for the log, so if the core is killed at that moment, the first order can be lost. After a restart, read `GET /orders`, or send the same order again with the same `client_id`. |
 | 505 | `version_not_supported` | The request is not HTTP/1.1. |
 
 Rules for every client, the ops service included (from the security review of T32, #52):
@@ -831,9 +831,9 @@ routes then show the state after the last command in the log. `restart_keeps_the
 - **`GET /replay`** starts with an empty list.
 - A command can be in the log although its client got no answer (for example 504, or a lost
   connection). The routes show its effect.
-- **Order commands** go on with the log's last sequence + 1. A `client_id` that the account used
-  before the restart stays used, also by an order that the core rejected
-  (`orders_go_on_after_a_restart`).
+- **Order commands** go on with the log's last sequence + 1. The `client_id` of each new order in the
+  log stays used, also of an order that the core rejected (`orders_go_on_after_a_restart`). An order
+  that a crash lost before it was in the log leaves its `client_id` free.
 
 ## Routing errors
 

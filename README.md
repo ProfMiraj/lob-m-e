@@ -8,10 +8,10 @@ Compose and Caddy. It is not deployed yet.
 
 > **Honest claim boundary.** This is a portfolio/showcase system proving
 > design, correctness and measurement. It is **not** production trading
-> experience and not a live venue. Every performance number comes from a report
-> in `docs/benchmarks/`, with its method, its machine and its spread. Oracle VM
-> numbers, when they exist, are operability/demo evidence only — benchmark
-> numbers belong on known hardware, reported separately.
+> experience and not a live venue. Every benchmark number in this README comes
+> from a report in `docs/benchmarks/`, with its method, its machine and its
+> spread. Oracle VM numbers, when they exist, are operability/demo evidence only
+> — benchmark numbers belong on known hardware, reported separately.
 
 ## What is proven today
 

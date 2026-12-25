@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import App from '../App';
 
-// No server yet (T17 part 2): a fake socket and a fake fetch play the contract in docs/api.md.
+// No server in this test: a fake socket and a fake fetch play the contract in docs/api.md.
 class FakeSocket {
   static last: FakeSocket;
   onmessage: ((e: { data: string }) => void) | null = null;

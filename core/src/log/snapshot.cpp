@@ -1,9 +1,10 @@
 // Snapshot (T10). Layout: u16 format version | u16 event schema version | u64 body length | body |
-// u32 CRC-32 of every byte before it. Body: u64 config version, u64 record, u64 sequence, u64
-// last_id, u8 halted, u64 order count, the resting orders (bids then asks, each side in priority
-// order, so FIFO within a level), u64 account count, the accounts by id. Each field is written on
-// its own, never a whole struct, so equal states give equal bytes. Host byte order (little-endian,
-// as the event log). The risk state's per-order map is not stored: it is the resting orders.
+// u32 CRC-32 of every byte before it. Body: u64 config version, u64 record, u64 chain (one value
+// over the CRC of each log record up to this one: it names the log), u64 sequence, u64 last_id, u8
+// halted, u64 order count, the resting orders (bids then asks, each side in priority order, so FIFO
+// within a level), u64 account count, the accounts by id. Each field is written on its own, never a
+// whole struct, so equal states give equal bytes. Host byte order (little-endian, as the event
+// log). The risk state's per-order map is not stored: it is the resting orders.
 #include "log/snapshot.hpp"
 #include <fcntl.h>
 #include <unistd.h>

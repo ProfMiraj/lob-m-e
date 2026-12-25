@@ -978,7 +978,10 @@ void replays_match_the_live_core() {
     });
   std::vector<std::string> runs;
   std::uint64_t records = 0;
-  for (int i = 1; i <= 25; ++i) {
+  // On a busy machine, 25 replays can end before the clients have sent much. A minute is the end.
+  const auto end = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+  for (int i = 1; i <= 25 || records <= 100; ++i) {
+    CHECK(std::chrono::steady_clock::now() < end);
     const api::Response r = v.send("POST", "/replay");
     CHECK(r.status == 200 && test::field(r.body, "run") == static_cast<std::uint64_t>(i));
     CHECK(r.body.find(R"("match":true)") != std::string::npos);
