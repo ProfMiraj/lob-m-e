@@ -360,8 +360,8 @@ describe('/trade: a result that is not known', () => {
   it.each([
     ['504 report_timeout', TIMEOUT, 'report_timeout'],
     ['500 internal_error', [500, { error: 'internal_error', message: 'internal error' }] as [number, unknown], 'internal_error'],
-    ['502 from the proxy', [502, 'bad gateway'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 502'],
-    ['503 that is not overload', [503, 'unavailable'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 503'],
+    ['502 from the proxy', [502, 'bad gateway'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 502'],
+    ['503 that is not overload', [503, 'unavailable'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 503'],
     ['200 without reports', [200, '<!doctype html>'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 200'],
     ['no answer', NEVER, 'NO ANSWER'],
   ])('%s: says so, offers no retry, keeps the client id and reads the orders', async (_, reply, reason) => {

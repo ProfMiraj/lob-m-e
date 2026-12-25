@@ -32,6 +32,8 @@ export function problem(answer?: Answer): string {
   if (!answer) return 'LOADING';
   const { status, body } = answer;
   if (typeof body?.error === 'string') return `${body.error} · ${cell(body.message)}`;
+  // The core and the ops service send JSON with each error, so this one comes from the proxy in front of them.
+  if (status >= 500 && !body) return `NO CONNECTION TO THE SERVER, HTTP ${status}`;
   return status ? `UNREADABLE ANSWER, HTTP ${status}` : 'NO ANSWER';
 }
 

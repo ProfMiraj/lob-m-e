@@ -132,6 +132,7 @@ describe('/replay: running', () => {
 it.each([
   ['the core does not answer', undefined, 'NO DATA · NO ANSWER'],
   ['the answer is not JSON', [200, '<!doctype html>'], 'NO DATA · UNREADABLE ANSWER, HTTP 200'],
+  ['the proxy in front does not reach the core', [502, ''], 'NO DATA · NO CONNECTION TO THE SERVER, HTTP 502'],
   ['the answer has no runs', [200, {}], 'NO DATA · UNREADABLE ANSWER, HTTP 200'],
   ['the core gives an error', [500, { error: 'internal_error', message: 'internal error' }], 'NO DATA · internal_error · internal error'],
 ] as const)('/replay shows no runs and the cause when %s', async (_, reply, text) => {
