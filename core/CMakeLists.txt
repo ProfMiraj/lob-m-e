@@ -45,11 +45,12 @@ add_executable(lob_replay src/replay_main.cpp)
 target_link_libraries(lob_replay PRIVATE lob_log)
 target_compile_definitions(lob_replay PRIVATE LOB_GIT_SHA="${LOB_GIT_SHA}")
 find_package(Threads REQUIRED)
-# Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
-add_library(lob_engine STATIC src/engine/engine.cpp)
+# Matching thread (T15): ring -> lob::submit -> event log -> execution reports. The JSON log lines
+# (T28) are here and not in lob_metrics, which links this library: the engine writes one too.
+add_library(lob_engine STATIC src/engine/engine.cpp src/metrics/log.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
-# Observability (T28): metrics text and JSON log lines; fed by the report sink and engine::Stats.
-add_library(lob_metrics STATIC src/metrics/metrics.cpp src/metrics/log.cpp)
+# Observability (T28): the metrics text; fed by the report sink and engine::Stats.
+add_library(lob_metrics STATIC src/metrics/metrics.cpp)
 target_link_libraries(lob_metrics PUBLIC lob_engine)
 # API edge (T17): routes, JSON and the read model, with no transport (part 2 adds the server).
 # Matching, book and risk never link it (design-doc/02 2).
