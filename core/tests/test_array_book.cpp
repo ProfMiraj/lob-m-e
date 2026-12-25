@@ -150,12 +150,15 @@ void emptied_side_is_not_scanned() {
         return std::holds_alternative<Trade>(b.fill(taker, h));
       };
       CHECK(b.add(resting(1, s, better, 1)) && b.best(s) == better);
+      CHECK(b.add(resting(4, s, better, 1)) && !b.add(resting(4, s, better, 1)));  // two at a level
+      CHECK(b.remove(4) && b.best(s) == better);
       CHECK(b.remove(1) && !b.best(s) && !b.front(s));                 // empty by remove
       CHECK(b.add(resting(2, s, worse, 1)) && b.best(s) == worse);     // full again, worse price
       CHECK(b.add(resting(3, s, better, 1)) && b.best(s) == better);
       CHECK(fill_one() && b.best(s) == worse && b.front(s)->id == 2);  // not empty: the scan
       CHECK(std::holds_alternative<OrderAmended>(b.amend(2, better, 1, h)));  // empty by amend,
       CHECK(b.best(s) == better && b.front(s)->id == 2);                      // full again, better
+      CHECK(b.add(resting(5, s, better, 1)) && fill_one() && b.best(s) == better);  // two at a level
       CHECK(fill_one() && !b.best(s) && !b.front(s));                  // empty by fill
     }
   }
