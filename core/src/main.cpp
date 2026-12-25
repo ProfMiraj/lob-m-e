@@ -28,6 +28,8 @@ namespace fs = std::filesystem;
 
 // Once a second, and a last time when it is destroyed: logs overload as it starts and clears, and
 // writes the snapshot if it has a file (tmp file, then rename: a reader never sees half of one).
+// Overload starts with an Overload reject. It clears after a second without one in which the ring
+// is not full: clients that wait for room send nothing new, but the core has not caught up.
 // shortcut: metrics reach ops through this file until T17 part 2 serves the API's GET /metrics.
 class MetricsWriter {
  public:
@@ -51,7 +53,8 @@ class MetricsWriter {
     while (!last) {
       last = cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; });
       const std::uint64_t seen = m_.overloads();
-      if ((seen > overloads) != overloaded) {
+      const bool full = ring_.size() >= ring_.capacity();
+      if ((seen > overloads || (overloaded && full)) != overloaded) {
         overloaded = !overloaded;
         lob::logjson::write(overloaded ? "warn" : "info", overloaded ? "overload" : "overload_cleared",
                             {{"overload_rejects", static_cast<std::int64_t>(seen)},

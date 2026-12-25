@@ -143,7 +143,8 @@ std::string Metrics::render(std::size_t ring_depth, std::size_t ring_capacity,
   sample(out, "lob_resting_orders", {}, stats.resting_orders.load(kRelaxed));
   head(out, "lob_batch_receipt_timestamp_seconds", "gauge",
        "Receipt time of the oldest command of the batch in work; 0 if no batch is in work. An old "
-       "time means that the matching thread is stuck, for example in the log commit.");
+       "time means that the matching thread is stuck, for example in the log commit, or that far "
+       "behind: the time since the receipt includes the wait in the ring.");
   sample(out, "lob_batch_receipt_timestamp_seconds", {},
          seconds(stats.batch_receipt_ns.load(kRelaxed)));
   head(out, "lob_last_overload_timestamp_seconds", "gauge",

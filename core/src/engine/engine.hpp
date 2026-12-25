@@ -65,7 +65,8 @@ struct Stats {
   std::atomic<Sequence> last_sequence{0};        // of the last command reported
   std::atomic<std::uint64_t> resting_orders{0};  // in the book
   // The receipt stamp of the first, so the oldest, command of the batch in work; 0 between batches.
-  // Set before its commit: an old one shows a stuck matching thread, also when the ring is empty.
+  // Set before its commit. An old one shows a matching thread that is stuck, also when the ring is
+  // empty, or that far behind: the time since the receipt includes the wait in the ring.
   std::atomic<TimestampNs> batch_receipt_ns{0};
   metrics::Histogram receipt_to_report;  // each command: ingress stamp to the end of its commit
   metrics::Histogram log_commit;         // each batch: log write and fsync
