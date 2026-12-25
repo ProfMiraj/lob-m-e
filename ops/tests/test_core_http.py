@@ -4,14 +4,28 @@ import json
 import time
 
 import pytest
-from core_stand_in import answer
+from core_stand_in import StandInCore, answer
 
 from lob_ops import tools
-from lob_ops.core_http import check_url
+from lob_ops.core_http import check_url, connect, send
 from lob_ops.gateway import CoreGateway
 
 CANCEL = {"type": "cancel_order", "order_id": 1, "account": 3}
 CANCELLED = {"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1}]}
+
+
+def test_a_connection_that_fails_shows_before_anything_is_sent():
+    core = StandInCore()
+    conn = connect(core.url + "/x/", 5)
+    assert core.requests == []
+    body = b'{"account": 3}'
+    assert send(conn, "POST", core.url + "/x/", "/orders", 1000, body)[0] == 404
+    ((method, path, got, headers),) = core.requests
+    assert (method, path, got) == ("POST", "/x/orders", body)
+    assert headers == {"Host": core.url[7:], "Accept-Encoding": "identity", "Content-Length": "14"}
+    core.close()
+    with pytest.raises(ConnectionRefusedError):
+        connect(core.url, 5)
 
 
 def test_a_redirect_is_not_followed(serve):

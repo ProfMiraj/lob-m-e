@@ -80,18 +80,34 @@ def parse(body: bytes) -> Any:
     return value
 
 
-def ask(method: str, base_url: str, path: str, seconds: float, max_bytes: int) -> tuple[int, bytes]:
-    """The status and the body. Raises OSError or HTTPException. seconds: for the connection, and again for the answer."""
+def connect(base_url: str, seconds: float) -> http.client.HTTPConnection:
+    """Raises OSError, and then nothing was sent. seconds: for the connection, and again for the answer."""
     url = urllib.parse.urlsplit(base_url)
     kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = kind(url.hostname, url.port or kind.default_port, timeout=seconds)
     conn.response_class = _Answer
     try:
-        conn.request(method, url.path.rstrip("/") + path)
+        conn.connect()
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def send(conn: http.client.HTTPConnection, method: str, base_url: str, path: str, max_bytes: int,
+         body: bytes | None = None) -> tuple[int, bytes]:
+    """The status and the body of the answer. Raises OSError or HTTPException, and then the core may have the request."""
+    try:
+        conn.request(method, urllib.parse.urlsplit(base_url).path.rstrip("/") + path, body)
         resp = conn.getresponse()
-        body = resp.read(max_bytes + 1)
+        answer = resp.read(max_bytes + 1)
     finally:
         conn.close()
-    if len(body) > max_bytes:
+    if len(answer) > max_bytes:
         raise TooLarge(f"the answer is over {max_bytes} bytes")
-    return resp.status, body
+    return resp.status, answer
+
+
+def ask(method: str, base_url: str, path: str, seconds: float, max_bytes: int) -> tuple[int, bytes]:
+    """Both steps, for a caller that does not need to know which one failed."""
+    return send(connect(base_url, seconds), method, base_url, path, max_bytes)
