@@ -130,9 +130,9 @@ add_test(NAME crash_recovery_drill
          COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../docs/runbooks/crash-recovery-drill.sh
                  $<TARGET_FILE_DIR:lob_core>)
 set_tests_properties(crash_recovery_drill PROPERTIES TIMEOUT 300)
-# The core and the Python service together: an order through both (T35), and attacks on the order routes (T39). 77 is the
-# exit code for "skipped".
-foreach(t stack attacks)
+# The core and the Python service together: an order through both (T35), attacks on the order routes, and a part that is
+# killed or stands still (T39). 77 is the exit code for "skipped".
+foreach(t stack attacks failures)
   add_test(NAME ${t} COMMAND sh -c
            "command -v python3 >/dev/null || { echo 'skipped: no python3'; exit 77; }; exec python3 \"$0\" \"$1\""
            ${CMAKE_CURRENT_SOURCE_DIR}/../test_${t}.py $<TARGET_FILE:lob_core>)
