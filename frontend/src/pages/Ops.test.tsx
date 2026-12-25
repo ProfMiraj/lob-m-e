@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import App from '../App';
 import { NEVER, fakeBackend, panel, rows, wait, type Call } from '../fakes';
 
 const TOKEN = 'alice-token-0123456789-0123456789';
+const BOB = 'bob-token-0123456789-0123456789';
+const PEOPLE: Record<string, { actor: string; account: number | null }> = {
+  [`Bearer ${TOKEN}`]: { actor: 'alice', account: 2 }, [`Bearer ${BOB}`]: { actor: 'bob', account: null },
+};
 const cancel = (order_id: number) => ({ name: 'cancel_order', args: { order_id, account: 7 } });
 const PROPOSAL = {
   id: 'P2', proposer: 'bob', title: 'Order 4 is far from the market', summary: 'Cancel it.', action: cancel(4),
@@ -14,6 +17,7 @@ const PROPOSAL = {
   state: 'drafted', approver: null, editors: [], result: null, digest: 'aa11',
 };
 const NOTE = { ...PROPOSAL, id: 'P1', title: 'Feed was slow', action: null, digest: 'cc33' };
+const ME = 'GET /ops-api/me';
 const LIST = 'GET /ops-api/proposals';
 const AUDIT = 'GET /ops-api/audit?limit=50';
 const DECIDE = 'POST /ops-api/proposals/P2/decision';
@@ -38,19 +42,28 @@ const signIn = async (token = TOKEN) => {
   await press('Use token');
 };
 
-beforeEach(async () => {
+// As a new tab, or a reload: the login lives in a module, so each test needs a new one.
+const openTab = async () => {
+  vi.useRealTimers();
+  vi.resetModules();
+  const { default: App } = await import('../App');
   vi.useFakeTimers();
-  consoleSpies.forEach((m) => vi.spyOn(console, m));
-  proposals = [PROPOSAL, NOTE];
-  const guarded = (reply: () => [number, unknown]) => (call: Call) =>
-    (call.headers.Authorization === `Bearer ${TOKEN}` ? reply() : DENIED);
-  backend = fakeBackend({
-    [LIST]: guarded(() => [200, { actor: 'alice', proposals }]),
-    [AUDIT]: guarded(() => [200, { records: [] }]),
-  });
   window.history.pushState(null, '', '/ops');
   render(<App />);
   await wait();
+};
+
+beforeEach(async () => {
+  consoleSpies.forEach((m) => vi.spyOn(console, m));
+  proposals = [PROPOSAL, NOTE];
+  const guarded = (reply: (person: object) => [number, unknown]) => (call: Call): [number, unknown] =>
+    (call.headers.Authorization in PEOPLE ? reply(PEOPLE[call.headers.Authorization]) : DENIED);
+  backend = fakeBackend({
+    [ME]: guarded((person) => [200, person]),
+    [LIST]: guarded(() => [200, { actor: 'x', proposals }]),
+    [AUDIT]: guarded(() => [200, { records: [] }]),
+  });
+  await openTab();
 });
 afterEach(() => {
   cleanup();
@@ -59,45 +72,61 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('/ops: the token', () => {
-  it('asks for a token, then shows who the service says you are', async () => {
+describe('/ops: the login', () => {
+  const FORM = { name: 'Sign in' };
+  const visit = async (key: string) => {
+    fireEvent.keyDown(window, { key });
+    await wait();
+  };
+  // The route answers only when the test says so: the oldest call first.
+  const hold = (route: string) => {
+    const open: ((reply: [number, unknown]) => void)[] = [];
+    const normal = backend.routes[route];
+    backend.routes[route] = () => new Promise((resolve) => { open.push(resolve); });
+    return {
+      open,
+      stop: () => { backend.routes[route] = normal; },
+      answer: async (...reply: [number, unknown]) => {
+        open.shift()!(reply);
+        await wait();
+      },
+    };
+  };
+
+  it('asks one time without a token, then shows who the service says you are, and the queue', async () => {
+    expect(backend.calls.filter((c) => c.route.includes('/ops-api')).map((c) => [c.route, c.headers.Authorization])).toEqual([[ME, undefined]]);
     expect(rows('Approval queue')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
+    expect(rows('Audit log')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
     expect(alert()).toBeUndefined(); // no token was refused yet
-    expect((screen.getByLabelText('Token') as HTMLInputElement).type).toBe('password');
-    expect((screen.getByLabelText('Token') as HTMLInputElement).name).toBe(''); // a field with a name can go into a URL
     await signIn();
-    expect(screen.getByText('SIGNED IN AS alice')).toBeTruthy();
-    expect(screen.queryByLabelText('Token')).toBeNull();
+    expect(screen.queryByRole('region', FORM)).toBeNull();
     expect(rows('Approval queue')).toEqual([
       ['P2', 'drafted', '', 'Order 4 is far from the market', 'bob'], ['P1', 'drafted', '', 'Feed was slow', 'bob'],
     ]);
   });
 
-  it('says who signed in, for a screen reader too', async () => {
-    expect(status('Signed in').textContent).toBe(''); // the line is there before its text, so the change is announced
+  it('says who signed in and with which account, for a screen reader too', async () => {
+    const line = status('Signed in');
+    expect(line.textContent).toBe('');
     await signIn();
-    expect(status('Signed in').textContent).toBe('SIGNED IN AS alice');
+    expect(line.textContent).toBe('SIGNED IN AS alice · ACCOUNT 2');
+    await press('Log out');
+    expect(line.textContent).toBe('');
+    await signIn(BOB);
+    expect(line.textContent).toBe('SIGNED IN AS bob · NO ACCOUNT');
+    expect(line.isConnected).toBe(true); // the line is there before its text, so the change is announced
   });
 
-  it('is not sent, and not lost without a word, when it has a character that no header can carry', async () => {
-    const calls = backend.calls.length;
-    await signIn(`${TOKEN}…`);
-    const field = screen.getByLabelText('Token') as HTMLInputElement;
-    expect(field.validity.patternMismatch).toBe(true); // the browser shows the title of the field
-    expect(field.title).toBe('Only letters, digits and . _ ~ + / = -');
-    expect(backend.calls).toHaveLength(calls);
-    await signIn(` ${TOKEN} `); // spaces from a copy do no harm
-    expect(status('Signed in').textContent).toBe('SIGNED IN AS alice');
-  });
-
-  it('goes out in the Authorization header only: not in storage, a URL, a cookie, the page or a log line', async () => {
+  it('the token goes out in the Authorization header to /ops-api only: not in storage, a URL, a cookie, the page or a log line', async () => {
     const store = vi.spyOn(Storage.prototype, 'setItem');
     await signIn();
     backend.routes[DECIDE] = [409, { error: 'refused', message: 'no' }];
     await press('P2');
     await press('Reject');
-    const withToken = backend.calls.filter((c) => c.headers.Authorization === `Bearer ${TOKEN}`);
+    for (const key of ['1', '2', '3', '4', '5', '7', '6']) await visit(key);
+    const withToken = backend.calls.filter((c) => c.headers?.Authorization === `Bearer ${TOKEN}`);
     expect(withToken.length).toBeGreaterThan(3);
+    expect(withToken.filter((c) => !c.route.includes(' /ops-api/'))).toEqual([]);
     expect(JSON.stringify(backend.calls.map(({ route, body }) => [route, body]))).not.toContain(TOKEN);
     expect(store).not.toHaveBeenCalled();
     expect(document.cookie).toBe('');
@@ -106,41 +135,182 @@ describe('/ops: the token', () => {
     for (const m of consoleSpies) expect(JSON.stringify(vi.mocked(console[m]).mock.calls)).not.toContain(TOKEN);
   });
 
-  it('is forgotten on request and when the user leaves the page', async () => {
+  it('stays when the page changes, and ends with a reload', async () => {
     await signIn();
-    await press('P2');
-    await press('Forget token');
-    expect(rows('Approval queue')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
-    expect(screen.queryByRole('region', { name: 'Proposal P2' })).toBeNull();
-    await signIn();
-    fireEvent.keyDown(window, { key: '2' });
-    fireEvent.keyDown(window, { key: '6' });
-    await wait();
-    expect(screen.getByLabelText('Token')).toBeTruthy();
+    await visit('2');
+    await visit('6');
+    expect(status('Signed in').textContent).toBe('SIGNED IN AS alice · ACCOUNT 2');
+    expect(rows('Approval queue')).toHaveLength(2);
+    cleanup();
+    await openTab();
+    expect(screen.getByRole('region', FORM)).toBeTruthy();
     expect(backend.calls.at(-1)!.headers.Authorization).toBeUndefined();
   });
 
-  it('does not come back with an answer that arrives after Forget token', async () => {
+  it.each([
+    ['Log out', undefined, undefined],
+    ['a 401', DENIED, 'unauthorized · a valid bearer token is required'],
+    ['a 503 auth_not_configured', CLOSED, undefined],
+  ] as [string, [number, unknown] | undefined, string | undefined][])('%s empties the page: the next person sees nothing of the last one', async (_, refusal, reason) => {
     await signIn();
-    const held: (() => void)[] = [];
-    const list = backend.routes[LIST] as (call: Call) => [number, unknown];
-    backend.routes[LIST] = (call) => (call.headers.Authorization
-      ? new Promise((resolve) => { held.push(() => resolve(list(call))); }) : list(call));
+    await press('P2');
+    backend.routes[DECIDE] = [200, { ...PROPOSAL, state: 'rejected' }];
+    await press('Reject');
+    expect(status('Last step').textContent).toBe('P2 · rejected');
+    type('Title', 'half a title');
+    const list = backend.routes[LIST];
+    if (refusal) backend.routes[LIST] = refusal;
+    await press(refusal ? 'Reload' : 'Log out');
+    const empty = () => {
+      expect(status('Last step').textContent).toBe('');
+      expect(screen.queryByRole('region', { name: 'Proposal P2' })).toBeNull();
+    };
+    empty();
+    expect(status('Signed in').textContent).toBe('');
+    expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'New proposal' })).toBeNull();
+    expect(alert()).toBe(reason);
+    backend.routes[LIST] = list;
+    if (refusal === CLOSED) await press('Reload'); // the service has tokens again
+    await signIn(BOB);
+    expect(status('Signed in').textContent).toBe('SIGNED IN AS bob · NO ACCOUNT');
+    empty();
+    expect(alert()).toBeUndefined();
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('');
+  });
+
+  it('Log out takes away the refusal of the last step too', async () => {
+    await signIn();
+    await press('P2');
+    backend.routes[DECIDE] = [409, { error: 'refused', message: 'no' }];
+    await press('Reject');
+    expect(alert()).toBe('refused · no');
+    await press('Log out');
+    expect(alert()).toBeUndefined();
+  });
+
+  it('the queue of the last person is never on the page of the next one, also not for a moment', async () => {
+    const drawn: string[] = [];
+    const observer = new MutationObserver((changes) => {
+      changes.forEach((c) => c.addedNodes.forEach((node) => drawn.push(node.textContent!)));
+    });
+    await signIn();
+    const late = hold(LIST);
     await press('Reload');
-    await press('Forget token');
-    held.forEach((answer) => answer());
+    await press('Log out');
+    observer.observe(document.body, { childList: true, subtree: true });
+    await late.answer(200, { actor: 'alice', proposals: [{ ...NOTE, title: 'Of alice' }] });
+    await signIn(BOB); // the queue of bob has not come yet
+    expect(rows('Approval queue')).toEqual([['NO DATA · LOADING']]);
+    expect(rows('Audit log')).toEqual([['NO DATA · LOADING']]);
+    observer.disconnect();
+    expect(drawn.join()).toContain('SIGNED IN AS bob');
+    expect(drawn.join()).not.toContain('Of alice');
+  });
+
+  it('an old queue does not replace a newer one', async () => {
+    await signIn();
+    const list = hold(LIST);
+    await press('Reload');
+    await press('Reload');
+    list.open.pop()!([200, { proposals: [NOTE] }]);
     await wait();
-    expect(held).toHaveLength(1);
+    await list.answer(200, { proposals: [PROPOSAL, NOTE] });
+    expect(rows('Approval queue')).toHaveLength(1);
+  });
+
+  it.each([
+    ['401', DENIED], ['503', CLOSED], ['200', [200, { actor: 'alice', proposals: [NOTE] }]],
+  ] as [string, [number, unknown]][])('a late %s to the last person changes nothing for the next one', async (_, reply) => {
+    await signIn();
+    const late = hold(LIST);
+    await press('Reload');
+    await press('Reload');
+    await press('Log out');
+    await late.answer(...reply);
     expect(rows('Approval queue')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
     expect(status('Signed in').textContent).toBe('');
+    expect(alert()).toBeUndefined();
+    late.stop();
+    await signIn(BOB);
+    await late.answer(...reply);
+    expect(late.open).toHaveLength(0);
+    expect(status('Signed in').textContent).toBe('SIGNED IN AS bob · NO ACCOUNT');
+    expect(rows('Approval queue')).toHaveLength(2);
+  });
+
+  it('a 401 can end the login while a step is on its way: its late answer is not for the next person', async () => {
+    await signIn();
+    await press('P2');
+    const list = hold(LIST);
+    const step = hold(DECIDE);
+    await press('Reload');
+    await press('Reject');
+    await list.answer(...DENIED);
+    expect(screen.getByRole('region', FORM)).toBeTruthy();
+    expect(status('Last step').textContent).toBe('');
+    list.stop();
+    await signIn(BOB);
+    expect(button('Reload').getAttribute('aria-disabled')).toBe('false'); // the step of alice does not close the page of bob
+    const calls = backend.calls.length;
+    await step.answer(200, { ...PROPOSAL, state: 'rejected' });
+    expect(status('Last step').textContent).toBe('');
+    expect(backend.calls).toHaveLength(calls); // and it reads nothing with the token of bob
+  });
+
+  it('a step of the last person that ends late does not open the buttons during a step of the next one', async () => {
+    await signIn();
+    await press('P2');
+    const [list, audit] = [hold(LIST), hold(AUDIT)];
+    backend.routes[DECIDE] = [200, { ...PROPOSAL, state: 'rejected' }];
+    await press('Reject');
+    await list.answer(...DENIED); // the read after the step
+    list.stop();
+    audit.stop();
+    await signIn(BOB);
+    await press('P2');
+    backend.routes[DECIDE] = NEVER;
+    await press('Reject');
+    await audit.answer(200, { records: [] });
+    expect(button('Reject').getAttribute('aria-disabled')).toBe('true');
+    expect(status('Last step').textContent).toBe('STEP RUNNING. THIS CAN TAKE 60 SECONDS.');
+  });
+
+  it('a 401 to a step ends the login, and the page sends nothing more', async () => {
+    await signIn();
+    await press('P2');
+    backend.routes[DECIDE] = DENIED;
+    await press('Reject');
+    expect(backend.calls.at(-1)!.route).toBe(DECIDE);
+    expect(alert()).toBe('unauthorized · a valid bearer token is required');
+    expect(screen.getByRole('region', FORM)).toBeTruthy();
+  });
+
+  it('a 401 to the read after a new proposal: the next person does not see that proposal open', async () => {
+    await signIn();
+    backend.routes['POST /ops-api/proposals'] = [201, { ...NOTE, id: 'P3' }];
+    proposals = [{ ...NOTE, id: 'P3' }];
+    const [list, audit] = [hold(LIST), hold(AUDIT)];
+    type('Title', 'T');
+    type('Summary', 'S');
+    await press('Propose');
+    await list.answer(...DENIED);
+    list.stop();
+    audit.stop();
+    await signIn(BOB);
+    await audit.answer(200, { records: [] }); // the step of the last person ends only now
+    expect(rows('Approval queue')).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: 'Proposal P3' })).toBeNull();
   });
 
   it('shows a refused token in the words of the service, and does not keep it', async () => {
     await signIn('wrong');
     expect(alert()).toBe('unauthorized · a valid bearer token is required');
-    expect((screen.getByLabelText('Token') as HTMLInputElement).value).toBe('');
+    expect(backend.sent(LIST)).toHaveLength(0);
     await press('Reload');
+    expect(backend.calls.at(-1)).toMatchObject({ route: ME, headers: {} });
     expect(backend.calls.at(-1)!.headers.Authorization).toBeUndefined();
+    expect(alert()).toBeUndefined();
   });
 });
 
@@ -159,7 +329,7 @@ describe('/ops: the evidence', () => {
 
 describe('/ops: the service is closed or away', () => {
   const reload = async (reply?: [number, unknown]) => {
-    if (reply) backend.routes[LIST] = reply;
+    if (reply) backend.routes[ME] = backend.routes[LIST] = reply;
     else delete backend.routes[LIST];
     await press('Reload');
   };
@@ -168,15 +338,18 @@ describe('/ops: the service is closed or away', () => {
     await reload(CLOSED);
     const text = 'NO DATA · auth_not_configured · no token is configured, so the service is closed';
     expect(rows('Approval queue')).toEqual([[text]]);
+    expect(rows('Audit log')).toEqual([[text]]);
     expect(screen.queryByLabelText('Token')).toBeNull();
     expect(screen.queryByRole('region', { name: 'New proposal' })).toBeNull();
     await reload(DENIED);
     expect(rows('Approval queue')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
+    backend.routes[ME] = [200, { actor: 'alice', account: 2 }];
     backend.routes[LIST] = [200, { actor: 'alice', proposals }];
     await signIn();
-    expect(screen.getByText('SIGNED IN AS alice')).toBeTruthy();
+    expect(screen.getByText('SIGNED IN AS alice · ACCOUNT 2')).toBeTruthy();
     await reload(CLOSED);
     expect(screen.queryByText(/SIGNED IN/)).toBeNull();
+    expect(screen.queryByLabelText('Token')).toBeNull();
     expect(rows('Approval queue')).toEqual([[text]]);
   });
 
@@ -279,12 +452,12 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
     backend.routes[DECIDE] = NEVER;
     await press('Reject');
-    for (const name of ['Approve', 'Reject', 'Propose', 'Reload', 'Forget token']) {
+    for (const name of ['Approve', 'Reject', 'Propose', 'Reload', 'Log out']) {
       expect(button(name).getAttribute('aria-disabled')).toBe('true');
       await press(name);
     }
     expect(backend.sent('POST')).toHaveLength(1);
-    expect(screen.getByText('SIGNED IN AS alice')).toBeTruthy();
+    expect(screen.getByText('SIGNED IN AS alice · ACCOUNT 2')).toBeTruthy();
   });
 
   it('409 after a change: shows it, loads the new action and digest, and needs a new reading', async () => {

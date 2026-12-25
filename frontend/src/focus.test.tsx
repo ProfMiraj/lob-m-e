@@ -119,10 +119,11 @@ describe('/trade: the focus', () => {
 it('/ops: the focus goes to the page after a sign-in, and stays at the proposal after a decision', async () => {
   let proposal: object = PROPOSAL;
   const list = () => [200, { actor: 'alice', proposals: [proposal] }] as [number, unknown];
-  backend.routes['GET /ops-api/proposals'] = [401, { error: 'unauthorized', message: 'x' }];
+  backend.routes['GET /ops-api/me'] = [401, { error: 'unauthorized', message: 'x' }];
+  backend.routes['GET /ops-api/proposals'] = list;
   backend.routes['GET /ops-api/audit?limit=50'] = [200, { records: [] }];
   await open('/ops');
-  backend.routes['GET /ops-api/proposals'] = list;
+  backend.routes['GET /ops-api/me'] = [200, { actor: 'alice', account: null }];
   type('Token', 'alice-token');
   await press('Use token');
   expect(document.activeElement).toBe(screen.getByRole('main'));
