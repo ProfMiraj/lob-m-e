@@ -94,6 +94,7 @@ POST /ops-api/proposals
 201 Created
 {"id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
  "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "given": {"title": "Order 1 has no owner", "summary": "The client of account 3 is gone."},
  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
  "evidence": {"citations": [], "low_confidence": true,
               "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
@@ -103,7 +104,8 @@ POST /ops-api/proposals
 ```
 
 The service adds the evidence line to the summary. If the model-backed drafter is on, a model writes
-`title` and `summary` from the given ones and the evidence, and the summary says so. The answer can then
+`title` and `summary` from the given ones and the evidence, and the summary says so. `given` always has the
+`title` and the `summary` as the proposer wrote them, so show it when it differs. The answer can then
 take about 30 seconds. `low_confidence` is true when the search did not find a good section, or when
 there was no `query`: a person must then check the documents by hand. `digest` is the SHA-256 of the
 action. It changes when the action changes.
@@ -166,6 +168,7 @@ POST /ops-api/proposals/P1/decision
 200 OK
 {"id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
  "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "given": {"title": "Order 1 has no owner", "summary": "The client of account 3 is gone."},
  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
  "evidence": {"citations": [], "low_confidence": true,
               "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
@@ -189,6 +192,7 @@ POST /ops-api/proposals/P1/execute
 {"proposal": {
   "id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
   "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+  "given": {"title": "Order 1 has no owner", "summary": "The client of account 3 is gone."},
   "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
   "evidence": {"citations": [], "low_confidence": true,
                "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
@@ -224,6 +228,7 @@ POST /ops-api/proposals
 201 Created
 {"id": "P2", "proposer": "alice", "title": "Order 1 again",
  "summary": "Check it. Evidence: 0 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "given": {"title": "Order 1 again", "summary": "Check it."},
  "action": null, "evidence": {"citations": [], "low_confidence": true, "events": []},
  "state": "drafted", "approver": null, "editors": [], "result": null,
  "digest": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"}
@@ -238,6 +243,7 @@ POST /ops-api/proposals/P2/edit
 200 OK
 {"id": "P2", "proposer": "alice", "title": "Order 1 again",
  "summary": "Check it. Evidence: 0 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "given": {"title": "Order 1 again", "summary": "Check it."},
  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
  "evidence": {"citations": [], "low_confidence": true, "events": []},
  "state": "drafted", "approver": null, "editors": ["bob"], "result": null,
@@ -269,12 +275,14 @@ GET /ops-api/proposals
 {"actor": "carol", "proposals": [
  {"id": "P2", "proposer": "alice", "title": "Order 1 again",
   "summary": "Check it. Evidence: 0 event(s); docs: none. Retrieval below gate: verify by hand.",
+  "given": {"title": "Order 1 again", "summary": "Check it."},
   "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
   "evidence": {"citations": [], "low_confidence": true, "events": []},
   "state": "drafted", "approver": null, "editors": ["bob"], "result": null,
   "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"},
  {"id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
   "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+  "given": {"title": "Order 1 has no owner", "summary": "The client of account 3 is gone."},
   "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
   "evidence": {"citations": [], "low_confidence": true,
                "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,

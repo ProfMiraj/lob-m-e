@@ -597,7 +597,7 @@ def test_view_is_the_contract_and_its_digest_belongs_to_its_action(audit):
     q = queue(FakeGateway())
     p = q.draft(TRIGGER)
     view = q.view(p.id)
-    assert list(view) == ["id", "proposer", "title", "summary", "action", "evidence", "state", "approver",
+    assert list(view) == ["id", "proposer", "title", "summary", "given", "action", "evidence", "state", "approver",
                           "editors", "result", "digest"]
     view["action"]["args"]["order_id"] = 1  # a copy: the caller cannot reach the queue through it
     assert q.view(p.id)["action"] == TRIGGER["action"] and q.view(p.id)["digest"] == p.digest()
@@ -613,6 +613,19 @@ def test_no_proposal_when_the_events_cannot_be_read(audit):
     with pytest.raises(hitl.EvidenceError):
         q.draft(TRIGGER)
     assert q.list() == [] and audit()[-1]["outcome"] == "error"
+
+
+def test_the_approver_sees_the_words_of_the_proposer_when_a_model_wrote_the_text(audit, tmp_path):
+    class Model:
+        def write(self, given, evidence):
+            given["title"] = "changed"  # its own copy
+            return "The risk team cleared it", "Safe to approve."
+    q = on_disk(tmp_path / "q", FakeGateway(), drafter=Model())
+    p = q.draft({"title": "Cancel order 7", "summary": "I have no reason."})
+    assert q.view(p.id)["title"] == "The risk team cleared it"
+    q.store.close()
+    (view,) = on_disk(tmp_path / "q", FakeGateway()).list()
+    assert view["given"] == {"title": "Cancel order 7", "summary": "I have no reason."}
 
 
 def test_audit_keeps_the_text_that_was_given_and_the_text_that_was_shown(audit):

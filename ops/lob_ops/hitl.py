@@ -84,7 +84,7 @@ class EvidenceError(HitlError):
     pass
 
 
-VIEW = ("id", "proposer", "title", "summary", "action", "evidence", "state", "approver", "editors", "result")
+VIEW = ("id", "proposer", "title", "summary", "given", "action", "evidence", "state", "approver", "editors", "result")
 
 
 @dataclass
@@ -93,6 +93,7 @@ class Proposal:
     proposer: str
     title: str
     summary: str
+    given: dict  # title and summary as the proposer wrote them; a drafter can change the two above
     action: dict | None
     evidence: dict
     state: str = "drafted"  # drafted -> approved | rejected; approved -> executed | void
@@ -238,7 +239,7 @@ class Queue:
         given = {"title": trigger["title"], "summary": trigger["summary"]}
         title, summary = self.drafter.write(dict(given), copy.deepcopy(evidence))
         with self._lock:
-            p = Proposal(f"P{self.store.new_number()}", proposer, title, summary, action, evidence)
+            p = Proposal(f"P{self.store.new_number()}", proposer, title, summary, given, action, evidence)
             self._record("drafted", proposer, p, outcome="ok", citations=evidence["citations"], given=given,
                          text={"title": title, "summary": summary}, digest=_digest(action))
             self.proposals[p.id] = p
