@@ -244,7 +244,8 @@ def test(lob_core, folder):
                 with suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
             stack.output += stack.process.communicate()[0]
-        print(f"--- the output of run.py ---\n{stack.output}---")
+        output = re.sub("[0-9a-f]{64}", "(token)", stack.output)  # everybody can read the log of a CI run
+        print(f"--- the output of run.py ---\n{output}---")
         raise
 
 
