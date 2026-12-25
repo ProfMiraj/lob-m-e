@@ -11,4 +11,10 @@ python3 research/narrate.py docs/benchmarks/<result>.json <replay report>.json
 python3 -m pytest research   # the fixtures are synthetic: never quote their numbers
 ```
 
+`analysis_report.py` runs `narrate.py` on the committed results and writes the [analysis report](../docs/benchmarks/2026-12-25-analysis-report.md), with the limits of each run under its heading. Do not edit the report by hand: a test compares it with the output of the script, and checks each number against its field.
+
+```bash
+python3 research/analysis_report.py
+```
+
 Results from the Oracle VM are operability evidence only, and the tool cannot detect them. Do not narrate them as benchmarks.
