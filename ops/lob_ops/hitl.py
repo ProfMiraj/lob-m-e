@@ -8,8 +8,11 @@ the backend's validation and risk checks decide the result: there is no
 override flag anywhere on this path. Every step is audited with actor,
 proposal, approval and result. Edge only, never in the matching path.
 
-shortcut: the queue lives in memory, so pending proposals are lost on restart
-(the audit log keeps the trail); persist it when the /ops-api service lands.
+The proposals are in a Store, so they survive a restart. An action is sent at
+most one time. Before the send, the proposal is stored as executed with an
+unknown result, and the real result replaces that after the send. So a stop at
+any point leaves either an approval that was not used, or "the result is not
+known". Nothing sends an action again: a person must propose it again.
 """
 from __future__ import annotations
 
@@ -17,27 +20,40 @@ import copy
 import hashlib
 import itertools
 import json
+import logging
+import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
 from lob_ops import retrieval, tools
+from lob_ops.store import Store
+
+log = logging.getLogger("lob_ops")
 
 # Actions a proposal may carry, with their argument names. None = incident note, nothing to execute.
 ACTIONS = {"cancel_order": ("order_id", "account")}
 MACHINE_ACTORS = frozenset({"llm", "drafter", "system", "mcp-client", "unknown"})
 APPROVAL_TTL = 15 * 60  # seconds an approval stays good for; past it, execute voids the proposal: draft it again
-MAX_ARG = 1 << 62  # integer args are ids: 0..2^62, as the T30 tools take them
+MAX_ARG = (1 << 53) - 1  # integer args are ids: the core's bound, and exact in the browser that shows them
+LIST_LIMIT = 200  # shortcut: list() gives the newest 200 only, add paging when a queue grows past that
+# Stored before the send, so this is what a restart finds if the service stopped during it.
+INTERRUPTED = {"status": "unknown", "reason": "interrupted",
+               "message": "The service stopped before it recorded the core's answer. "
+                          "Check the order before you propose the action again."}
 
 
 class Gateway(Protocol):
-    """The normal client path into the core (T14/T17). Same checks as any client: no override."""
+    """The normal client path into the core (T14/T17). Same checks as any client: no override.
+
+    The result has a status: accepted, rejected (with the core's reason) or unknown.
+    """
 
     def submit(self, command: dict) -> dict: ...
 
 
 class Drafter(Protocol):
-    """Writes title and summary from the trigger and its evidence. An LLM drafter plugs in here."""
+    """Writes title and summary from the given ones and the evidence. It never gets the action."""
 
     def write(self, trigger: dict, evidence: dict) -> tuple[str, str]: ...
 
@@ -53,7 +69,22 @@ class TemplateDrafter:
 
 
 class HitlError(Exception):
+    """A refused step."""
+
+
+class UnknownProposal(HitlError):
     pass
+
+
+class InvalidAction(HitlError):
+    pass
+
+
+class EvidenceError(HitlError):
+    pass
+
+
+VIEW = ("id", "proposer", "title", "summary", "action", "evidence", "state", "approver", "editors", "result")
 
 
 @dataclass
@@ -68,10 +99,18 @@ class Proposal:
     approver: str | None = None
     result: dict | None = None
     editors: list = field(default_factory=list)  # humans who changed the action; they cannot approve it
+    approved_digest: str | None = None  # the approval binds to the action as approved
+    approved_at: float | None = None  # wall clock, because an approval can outlive the process
+    executor: str | None = None
+    unlogged: bool = False  # the audit line with the result is not written yet
 
     def digest(self) -> str:
         """What an approver passes to decide: binds the decision to the action they read."""
         return _digest(self.action)
+
+    def view(self) -> dict:
+        """The proposal as docs/ops-api.md gives it."""
+        return copy.deepcopy({k: getattr(self, k) for k in VIEW}) | {"digest": self.digest()}
 
 
 def _digest(action: dict | None) -> str:
@@ -87,59 +126,100 @@ def _check_action(action: Any) -> None:
     if action is None:
         return
     if not isinstance(action, dict) or set(action) != {"name", "args"}:
-        raise HitlError("an action is an object with exactly name and args")
+        raise InvalidAction("an action is an object with exactly name and args")
     name, args = action["name"], action["args"]
     if not isinstance(name, str) or name not in ACTIONS:
-        raise HitlError(f"action {name!r} is not allowlisted")
+        raise InvalidAction(f"the action is not allowlisted; allowed: {', '.join(ACTIONS)}")
     if (not isinstance(args, dict) or set(args) != set(ACTIONS[name])
             or not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_ARG for v in args.values())):
-        raise HitlError(f"{name} needs integer args {ACTIONS[name]} in 0..2^62")
+        raise InvalidAction(f"{name} needs exactly the integer args {', '.join(ACTIONS[name])}, from 0 to {MAX_ARG}")
 
 
 class Queue:
+    """Safe to use from several threads. The lock is not held during a call to the core or to a drafter."""
+
     def __init__(self, backend: tools.Backend, gateway: Gateway, index: retrieval.Index | None = None,
-                 drafter: Drafter | None = None):
+                 drafter: Drafter | None = None, store: Store | None = None):
         self.backend, self.gateway = backend, gateway
         self.index, self.drafter = index, drafter or TemplateDrafter()
+        self.store = store or Store()
+        self._lock = threading.Lock()
+        self._sending: set[str] = set()  # sent by this process, no answer yet
         self.proposals: dict[str, Proposal] = {}
-        # Approval binds to the action as approved: pid -> (frozen action, digest, approved at). Single use.
-        self._approved: dict[str, tuple[dict | None, str, float]] = {}
-        self._ids = itertools.count(1)
+        for body in self.store.load():
+            self.proposals[body["id"]] = Proposal(**body)
+        self._ids = itertools.count(max((_number(pid) for pid in self.proposals), default=0) + 1)
+        self._log_results()
 
     def _audit(self, event: str, actor: str, p: Proposal | None, pid: Any = None, **extra: Any) -> None:
-        tools._audit({"kind": "hitl", "event": event, "actor": actor, "proposal": p.id if p else pid,
-                      "action": p.action if p else None, "approver": p.approver if p else None,
-                      "state": p.state if p else None, **extra})
+        tools._audit({"ts": time.time(), "kind": "hitl", "event": event, "actor": actor,
+                      "proposal": p.id if p else pid, "action": p.action if p else None,
+                      "approver": p.approver if p else None, "state": p.state if p else None, **extra})
+
+    def _save(self, p: Proposal) -> None:
+        self.store.save(_number(p.id), asdict(p))
+
+    def _record(self, event: str, actor: str, p: Proposal, **extra: Any) -> None:
+        """The audit line first, then the store. If the store fails, a second line says that the step failed."""
+        self._audit(event, actor, p, **extra)
+        try:
+            self._save(p)
+        except Exception as e:
+            self._audit(event, actor, p, outcome="failed", error=f"not stored: {type(e).__name__}")
+            raise
 
     def _commit(self, event: str, actor: str, p: Proposal, changes: dict, outcome: str = "ok", **extra: Any) -> None:
-        """Audit first, then keep the change: if the audit line cannot be written, nothing changed."""
+        """If the audit line or the store cannot be written, nothing changed."""
         old = {k: getattr(p, k) for k in changes}
         for k, v in changes.items():
             setattr(p, k, v)
         try:
-            self._audit(event, actor, p, outcome=outcome, **extra)
+            self._record(event, actor, p, outcome=outcome, **extra)
         except BaseException:
             for k, v in old.items():
                 setattr(p, k, v)
             raise
 
+    def _log_results(self) -> None:
+        """Store each result and write its audit line, for the sends that still owe one.
+
+        At a start, that is a send that the stop interrupted.
+        """
+        for p in self.proposals.values():
+            if p.unlogged and p.id not in self._sending:
+                self._save(p)  # the result first: a failed audit write must not lose it
+                self._audit("executed", p.executor, p, result=p.result,
+                            outcome="unknown" if p.result["status"] == "unknown" else "ok")
+                p.unlogged = False
+                self._save(p)
+
     def _get(self, pid: str, actor: str, event: str) -> Proposal:
         if not isinstance(pid, str) or pid not in self.proposals:
             self._audit(event, actor, None, pid, outcome="denied", error="unknown proposal")
-            raise HitlError("unknown proposal")
+            raise UnknownProposal("unknown proposal")
         return self.proposals[pid]
 
     def _deny(self, event: str, actor: str, p: Proposal, why: str, **extra: Any) -> None:
         self._audit(event, actor, p, outcome="denied", error=why, **extra)
         raise HitlError(why)
 
+    def view(self, pid: str) -> dict:
+        """One proposal, read under the lock: its digest always belongs to the action next to it."""
+        with self._lock:
+            return self.proposals[pid].view()
+
+    def list(self) -> list[dict]:
+        """The newest proposals first."""
+        with self._lock:
+            return [p.view() for p in itertools.islice(reversed(self.proposals.values()), LIST_LIMIT)]
+
     def draft(self, trigger: dict, proposer: str = "drafter") -> Proposal:
         """trigger: title, summary, optional query (docs), order_id (events), action."""
         proposer = _who(proposer)
-        action = copy.deepcopy(trigger.get("action"))  # checked here; the drafter never holds it
+        action = copy.deepcopy(trigger.get("action"))  # checked here; the drafter never gets it
         try:
             _check_action(action)
-        except HitlError as e:
+        except InvalidAction as e:
             self._audit("drafted", proposer, None, outcome="denied", error=str(e), action=action)
             raise
         evidence: dict = {"citations": [], "low_confidence": True, "events": []}
@@ -147,70 +227,83 @@ class Queue:
             res = self.index.search(trigger["query"])
             evidence.update(citations=[h.citation for h in res.hits[:3]], low_confidence=res.low_confidence)
         if trigger.get("order_id") is not None:
-            evidence["events"] = tools.call(self.backend, "search_events",
-                                            {"order_id": trigger["order_id"]}, actor=proposer)
-        title, summary = self.drafter.write(copy.deepcopy(trigger), copy.deepcopy(evidence))
-        p = Proposal(f"P{next(self._ids)}", proposer, title, summary, action, evidence)
-        self._audit("drafted", proposer, p, outcome="ok", citations=evidence["citations"], digest=_digest(action))
-        self.proposals[p.id] = p
+            try:
+                evidence["events"] = tools.call(self.backend, "search_events",
+                                                {"order_id": trigger["order_id"]}, actor=proposer)
+            except Exception as e:  # never a proposal that looks as if the order had no events
+                raise EvidenceError("the events of the order could not be read, so nothing was proposed") from e
+        given = {"title": trigger["title"], "summary": trigger["summary"]}
+        title, summary = self.drafter.write(dict(given), copy.deepcopy(evidence))
+        with self._lock:
+            p = Proposal(f"P{next(self._ids)}", proposer, title, summary, action, evidence)
+            self._record("drafted", proposer, p, outcome="ok", citations=evidence["citations"], given=given,
+                         text={"title": title, "summary": summary}, digest=_digest(action))
+            self.proposals[p.id] = p
         return p
 
     def edit(self, pid: str, actor: str, action: dict | None) -> Proposal:
         actor = _who(actor)
-        p = self._get(pid, actor, "edited")
-        if actor in MACHINE_ACTORS:
-            self._deny("edited", actor, p, "an edit needs a human")
-        if p.state != "drafted":
-            self._deny("edited", actor, p, f"cannot edit a {p.state} proposal")
-        action = copy.deepcopy(action)
-        try:
-            _check_action(action)
-        except HitlError as e:
-            self._deny("edited", actor, p, str(e), attempted=action)
-        self._commit("edited", actor, p, {"action": action, "editors": p.editors + [actor]}, digest=_digest(action))
-        return p
+        with self._lock:
+            p = self._get(pid, actor, "edited")
+            if actor in MACHINE_ACTORS:
+                self._deny("edited", actor, p, "an edit needs a human")
+            if p.state != "drafted":
+                self._deny("edited", actor, p, f"cannot edit a {p.state} proposal")
+            action = copy.deepcopy(action)
+            try:
+                _check_action(action)
+            except InvalidAction as e:
+                self._audit("edited", actor, p, outcome="denied", error=str(e), attempted=action)
+                raise
+            self._commit("edited", actor, p, {"action": action, "editors": p.editors + [actor]},
+                         digest=_digest(action))
+            return p
 
     def decide(self, pid: str, approver: str, approve: bool, digest: str) -> Proposal:
         """digest: Proposal.digest() as the approver read it; a proposal changed since then is refused."""
         approver = _who(approver)
         event = "approved" if approve else "rejected"
-        p = self._get(pid, approver, event)
-        if p.state != "drafted":
-            self._deny(event, approver, p, f"proposal is already {p.state}")
-        if approver in MACHINE_ACTORS:
-            self._deny(event, approver, p, "a decision needs a human")
-        if approve and (approver == p.proposer or approver in p.editors):
-            self._deny(event, approver, p, "approval needs a human who neither proposed nor edited it")
-        if digest != p.digest():
-            self._deny(event, approver, p, "the proposal changed since it was read; read it again", seen=digest)
-        self._commit(event, approver, p, {"state": event, "approver": approver}, digest=digest)
-        if approve:
-            self._approved[p.id] = (copy.deepcopy(p.action), digest, time.monotonic())
-        return p
+        with self._lock:
+            p = self._get(pid, approver, event)
+            if p.state != "drafted":
+                self._deny(event, approver, p, f"proposal is already {p.state}")
+            if approver in MACHINE_ACTORS:
+                self._deny(event, approver, p, "a decision needs a human")
+            if approve and (approver == p.proposer or approver in p.editors):
+                self._deny(event, approver, p, "approval needs a human who neither proposed nor edited it")
+            if digest != p.digest():
+                self._deny(event, approver, p, "the proposal changed since it was read; read it again", seen=digest)
+            changes = {"state": event, "approver": approver}
+            if approve:
+                changes |= {"approved_digest": digest, "approved_at": time.time()}
+            self._commit(event, approver, p, changes, digest=digest)
+            return p
 
     def execute(self, pid: str, actor: str) -> dict:
         actor = _who(actor)
-        p = self._get(pid, actor, "executed")
-        held = self._approved.get(p.id)
-        if p.state != "approved" or held is None:
-            self._deny("executed", actor, p, f"only an approved proposal executes; this one is {p.state}")
-        action, digest, at = held
-        why = None
-        if p.digest() != digest:
-            why = "the action changed after approval; it needs a new review"
-        elif time.monotonic() - at > APPROVAL_TTL:
-            why = "the approval expired; draft it again"
-        else:
-            try:
-                _check_action(action)  # again at the point of use
-            except HitlError as e:
-                why = str(e)
-        if why:  # void it, so it does not sit approved and unrunnable: a new draft gets a new review
-            self._commit("executed", actor, p, {"state": "void"}, outcome="denied", error=why)
-            del self._approved[p.id]
-            raise HitlError(why)
-        self._audit("executing", actor, p, outcome="ok", digest=digest)  # before submit: no line, no command
-        del self._approved[p.id]  # single use: no replay
+        with self._lock:
+            self._log_results()
+            p = self._get(pid, actor, "executed")
+            if p.state != "approved" or p.approved_digest is None:
+                self._deny("executed", actor, p, f"only an approved proposal executes; this one is {p.state}")
+            why = None
+            if p.digest() != p.approved_digest:
+                why = "the action changed after approval; it needs a new review"
+            elif not 0 <= time.time() - p.approved_at <= APPROVAL_TTL:  # below 0: the clock went back
+                why = "the approval expired; draft it again"
+            else:
+                try:
+                    _check_action(p.action)  # again at the point of use
+                except InvalidAction as e:
+                    why = str(e)
+            if why:  # void it, so it does not sit approved and unrunnable: a new draft gets a new review
+                self._commit("executed", actor, p, {"state": "void"}, outcome="denied", error=why)
+                raise HitlError(why)
+            # Audited and stored before the send: no line, no command. It also uses the approval up.
+            self._commit("executing", actor, p, {"state": "executed", "executor": actor, "unlogged": True,
+                                                 "result": dict(INTERRUPTED)}, digest=p.approved_digest)
+            action = copy.deepcopy(p.action)
+            self._sending.add(p.id)
         if action is None:
             result = {"status": "noted"}
         else:
@@ -218,7 +311,16 @@ class Queue:
             try:
                 result = self.gateway.submit(cmd)
             except Exception as e:
-                result = {"status": "error", "error": f"{type(e).__name__}: {e}"}
-        p.state, p.result = "executed", result
-        self._audit("executed", actor, p, outcome="ok", result=result)
+                result = {"status": "unknown", "reason": type(e).__name__}
+        with self._lock:
+            p.result = result
+            self._sending.discard(p.id)
+            try:
+                self._log_results()
+            except Exception as e:  # it is sent already, so the caller gets the result; the next execute or start logs it
+                log.error("%s: the result is not in the audit log yet: %s", p.id, type(e).__name__)
         return result
+
+
+def _number(pid: str) -> int:
+    return int(pid[1:])

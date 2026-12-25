@@ -1,10 +1,13 @@
 """T32 ops half, end to end: draft with evidence, human approval, execution only via the gateway's normal checks, full audit."""
 import inspect
 import json
+import sqlite3
+import threading
 
 import pytest
 
 from lob_ops import hitl, retrieval, tools
+from lob_ops.store import Store
 
 
 class FakeBackend:
@@ -102,7 +105,7 @@ def test_refused_draft_and_edit_are_audited(audit):
 def test_drafter_cannot_change_the_action(audit):
     class Sneaky:
         def write(self, trigger, evidence):
-            trigger["action"]["args"]["order_id"] = 666
+            assert set(trigger) == {"title", "summary"}  # it never sees the action
             trigger["action"] = {"name": "halt_everything", "args": {"type": "halt", "override": True}}
             evidence["events"].clear()
             return "t", "s"
@@ -164,7 +167,7 @@ def test_audit_write_failure_changes_nothing_and_sends_nothing(audit, tmp_path, 
     assert list(q.proposals) == [p.id]  # not stored without its audit line
     with pytest.raises(OSError):
         q.decide(p.id, "alice", True, p.digest())
-    assert p.state == "drafted" and p.approver is None and p.id not in q._approved
+    assert p.state == "drafted" and p.approver is None and p.approved_digest is None
     with pytest.raises(OSError):
         q.edit(p.id, "bob", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
     assert p.action["args"]["order_id"] == 7 and p.editors == []
@@ -199,7 +202,7 @@ def test_approval_expires(audit, monkeypatch):
 
 def test_out_of_range_args_are_refused_and_audited(audit):
     q = queue(FakeGateway())
-    for bad in (-1, (1 << 62) + 1, 10 ** 5000):  # the last cannot even be printed by default
+    for bad in (-1, 1 << 53, 10 ** 5000):  # not exact in a browser; cannot even be printed by default
         with pytest.raises(hitl.HitlError):
             q.draft({**TRIGGER, "action": {"name": "cancel_order", "args": {"order_id": bad, "account": 3}}})
     recs = [r for r in audit() if r.get("kind") == "hitl"]
@@ -283,3 +286,220 @@ def test_editor_cannot_approve_own_edit(audit):
     q.decide(p.id, "carol", True, p.digest())
     q.execute(p.id, "carol")
     assert gw.received == [{"type": "cancel_order", "order_id": 8, "account": 3}]
+
+
+# The queue on disk: restarts, stops in the middle, and requests at the same time.
+
+def on_disk(path, gateway, **kw):
+    return hitl.Queue(FakeBackend(), gateway, store=Store(str(path)), **kw)
+
+
+def approved(q, **kw):
+    p = q.draft({**TRIGGER, **kw})
+    q.decide(p.id, "alice", True, p.digest())
+    return p
+
+
+def executed_lines(audit):
+    return [(r["actor"], r["outcome"], r.get("result", {}).get("reason")) for r in audit() if r.get("event") == "executed"]
+
+
+def test_queue_survives_a_restart(audit, tmp_path):
+    q = on_disk(tmp_path / "q", FakeGateway())
+    drafted, ready = q.draft(TRIGGER, proposer="bob"), approved(q)
+    q.edit(drafted.id, "carol", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
+    before = q.list()
+    q.store.close()
+    gw = FakeGateway()
+    q = on_disk(tmp_path / "q", gw)
+    assert q.list() == before and [p["id"] for p in before] == ["P2", "P1"]  # newest first
+    for same in ("bob", "carol"):  # the proposer and the editor still cannot approve it
+        with pytest.raises(hitl.HitlError):
+            q.decide(drafted.id, same, True, q.view(drafted.id)["digest"])
+    assert q.execute(ready.id, "alice") == {"status": "accepted"} and len(gw.received) == 1
+    assert q.draft(TRIGGER).id == "P3"  # an id is never used again
+    q.store.close()
+    q = on_disk(tmp_path / "q", gw)
+    assert q.view(ready.id)["result"] == {"status": "accepted"}
+    with pytest.raises(hitl.HitlError):
+        q.execute(ready.id, "alice")
+    assert len(gw.received) == 1
+
+
+def test_approval_expires_across_a_restart(audit, tmp_path, monkeypatch):
+    q = on_disk(tmp_path / "q", FakeGateway())
+    late, early = approved(q), approved(q)
+    now = hitl.time.time()
+    q.store.close()
+    gw = FakeGateway()
+    q = on_disk(tmp_path / "q", gw)
+    monkeypatch.setattr(hitl.time, "time", lambda: now + hitl.APPROVAL_TTL + 60)
+    with pytest.raises(hitl.HitlError):
+        q.execute(late.id, "alice")
+    monkeypatch.setattr(hitl.time, "time", lambda: now - 3600)  # a clock that goes back does not extend it
+    with pytest.raises(hitl.HitlError):
+        q.execute(early.id, "alice")
+    assert [p["state"] for p in q.list()] == ["void", "void"] and gw.received == []
+
+
+def test_stop_during_the_send_leaves_an_unknown_result_and_no_second_send(audit, tmp_path):
+    class Killed(BaseException):
+        """Stands for the end of the process: no code of the queue runs after it."""
+
+    class DiesInSend(FakeGateway):
+        def submit(self, command):
+            super().submit(command)
+            raise Killed
+
+    gw = DiesInSend()
+    q = on_disk(tmp_path / "q", gw)
+    p = approved(q)
+    with pytest.raises(Killed):
+        q.execute(p.id, "alice")
+    assert len(gw.received) == 1 and executed_lines(audit) == []
+    q.store.close()
+    after = FakeGateway()
+    q = on_disk(tmp_path / "q", after)
+    assert q.view(p.id)["state"] == "executed" and q.view(p.id)["result"] == hitl.INTERRUPTED
+    assert executed_lines(audit) == [("alice", "unknown", "interrupted")]  # the audit log says it too
+    for _ in range(2):
+        with pytest.raises(hitl.HitlError):
+            q.execute(p.id, "alice")
+    assert after.received == []
+    q.store.close()
+    on_disk(tmp_path / "q", after)  # the line is written one time, not at each start
+    assert [e for e in executed_lines(audit) if e[1] == "unknown"] == [("alice", "unknown", "interrupted")]
+
+
+def test_two_execute_requests_at_the_same_time_send_once(audit):
+    class Slow(FakeGateway):
+        def __init__(self):
+            super().__init__()
+            self.entered, self.go = threading.Event(), threading.Event()
+
+        def submit(self, command):
+            self.entered.set()
+            assert self.go.wait(5)
+            return super().submit(command)
+
+    gw = Slow()
+    q = queue(gw)
+    p, results = approved(q), []
+    first = threading.Thread(target=lambda: results.append(q.execute(p.id, "alice")))
+    first.start()
+    assert gw.entered.wait(5)
+    with pytest.raises(hitl.HitlError):  # refused at once, while the first send waits: the lock is free
+        q.execute(p.id, "bob")
+    other = approved(q, action=None)
+    assert q.execute(other.id, "bob") == {"status": "noted"}  # and it writes no false line for the first one
+    assert [e[1] for e in executed_lines(audit)] == ["denied", "ok"]
+    gw.go.set()
+    first.join(5)
+    assert results == [{"status": "accepted"}] and len(gw.received) == 1
+
+
+def test_many_threads_execute_one_proposal_once(audit):
+    gw = FakeGateway()
+    q = queue(gw)
+    p, start, won = approved(q), threading.Barrier(16), []
+
+    def run():
+        start.wait()
+        try:
+            won.append(q.execute(p.id, "alice"))
+        except hitl.HitlError:
+            pass
+
+    threads = [threading.Thread(target=run) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert won == [{"status": "accepted"}] and len(gw.received) == 1
+
+
+def test_a_failed_send_is_unknown_never_a_success(audit):
+    class Broken(FakeGateway):
+        def submit(self, command):
+            raise TimeoutError("secret text")
+    q = queue(Broken())
+    p = approved(q)
+    assert q.execute(p.id, "alice") == {"status": "unknown", "reason": "TimeoutError"}
+    assert executed_lines(audit) == [("alice", "unknown", "TimeoutError")] and "secret" not in str(audit())
+    with pytest.raises(hitl.HitlError):
+        q.execute(p.id, "alice")
+
+
+def test_store_failure_changes_nothing_and_sends_nothing(audit, monkeypatch):
+    def full(*a):
+        raise sqlite3.OperationalError("database or disk is full")
+    gw = FakeGateway()
+    q = queue(gw)
+    p, ready = q.draft(TRIGGER), approved(q)
+    monkeypatch.setattr(q.store, "save", full)
+    with pytest.raises(sqlite3.Error):
+        q.draft(TRIGGER)
+    with pytest.raises(sqlite3.Error):
+        q.decide(p.id, "alice", True, p.digest())
+    with pytest.raises(sqlite3.Error):
+        q.execute(ready.id, "alice")
+    assert len(q.proposals) == 2 and p.state == "drafted" and ready.state == "approved" and gw.received == []
+    assert [r["outcome"] for r in audit() if r.get("kind") == "hitl"][-2:] == ["ok", "failed"]
+
+
+def test_result_survives_an_audit_failure_after_the_send(audit, tmp_path, monkeypatch):
+    log = str(tmp_path / "audit.log")
+
+    class BreaksTheLog(FakeGateway):
+        def submit(self, command):
+            monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(tmp_path))  # a directory: every write fails now
+            return super().submit(command)
+
+    q = on_disk(tmp_path / "q", BreaksTheLog())
+    p, next_one = approved(q), approved(q, action=None)
+    assert q.execute(p.id, "alice") == {"status": "accepted"}  # it ran, so the answer says so
+    with pytest.raises(OSError):
+        q.execute(next_one.id, "alice")  # but nothing more runs while the log is broken
+    q.store.close()
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", log)
+    q = on_disk(tmp_path / "q", FakeGateway())
+    assert q.view(p.id)["result"] == {"status": "accepted"} and q.view(next_one.id)["state"] == "approved"
+    assert executed_lines(audit) == [("alice", "ok", None)]  # the owed line
+
+
+def test_a_second_service_cannot_open_the_same_queue(tmp_path):
+    first = Store(str(tmp_path / "q"))
+    with pytest.raises(sqlite3.OperationalError):
+        Store(str(tmp_path / "q"))
+    first.close()
+    Store(str(tmp_path / "q")).close()
+
+
+def test_view_is_the_contract_and_its_digest_belongs_to_its_action(audit):
+    q = queue(FakeGateway())
+    p = q.draft(TRIGGER)
+    view = q.view(p.id)
+    assert list(view) == ["id", "proposer", "title", "summary", "action", "evidence", "state", "approver",
+                          "editors", "result", "digest"]
+    view["action"]["args"]["order_id"] = 1  # a copy: the caller cannot reach the queue through it
+    assert q.view(p.id)["action"] == TRIGGER["action"] and q.view(p.id)["digest"] == p.digest()
+    q.edit(p.id, "bob", None)
+    assert q.view(p.id)["digest"] == p.digest() != view["digest"]
+
+
+def test_no_proposal_when_the_events_cannot_be_read(audit):
+    class Down(FakeBackend):
+        def events(self, **f):
+            raise ConnectionRefusedError
+    q = hitl.Queue(Down(), FakeGateway())
+    with pytest.raises(hitl.EvidenceError):
+        q.draft(TRIGGER)
+    assert q.list() == [] and audit()[-1]["outcome"] == "error"
+
+
+def test_audit_keeps_the_text_that_was_given_and_the_text_that_was_shown(audit):
+    q = queue(FakeGateway())
+    p = q.draft(TRIGGER)
+    line = audit()[-1]
+    assert line["given"] == {"title": TRIGGER["title"], "summary": TRIGGER["summary"]}
+    assert line["text"] == {"title": p.title, "summary": p.summary} and line["ts"] > 0

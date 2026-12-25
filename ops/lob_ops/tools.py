@@ -169,7 +169,8 @@ def audit_path() -> Path:
 AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
 # Fields a caller or backend controls, so they can be large. Over the cap, only the ones
 # over FIELD_MAX_BYTES are replaced: a short tool name stays queryable as-is.
-_BULKY = ("tool", "actor", "approver", "proposal", "args", "error", "action", "attempted", "result", "citations")
+_BULKY = ("tool", "actor", "approver", "proposal", "args", "error", "action", "attempted", "result", "citations",
+          "given", "text")
 FIELD_MAX_BYTES = 1024
 
 
