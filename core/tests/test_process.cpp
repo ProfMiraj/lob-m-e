@@ -115,6 +115,11 @@ void a_killed_core_goes_on() {
   const prom::Text counted = scrape(first.port());
   CHECK(prom::value(counted, "lob_reports_total", accepted) == 1);
   CHECK(prom::value(counted, "lob_last_sequence") == 1);
+  const std::string latency = "lob_receipt_to_report_seconds";  // one value: that of the order
+  CHECK(prom::value(counted, latency, {}, "_count") == 1);
+  CHECK(prom::value(counted, latency, {}, "_sum") > 0);
+  CHECK(prom::value(counted, latency, {{"quantile", "0.999"}}) >=
+        prom::value(counted, latency, {}, "_sum"));
   CHECK(first.stop(SIGKILL) == 128 + SIGKILL);
 
   Process second;
@@ -159,6 +164,28 @@ void a_locked_log_is_not_recovered() {
   Process core;  // the end is one that a recovery cuts
   CHECK(field(core.logged("recovered"), "cut_bytes") == 8);
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+}
+
+// A damaged snapshot is no reason not to start: the core says why it does not use the snapshot, and
+// has the state from the log.
+void a_refused_snapshot_is_logged() {
+  const std::filesystem::path dir = tmp.path / "refused", snap = dir / "DEMO.snap";
+  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
+  ::setenv("LOB_SNAPSHOT_DIR", dir.c_str(), 1);
+  std::string book;
+  {
+    Process core;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
+    book = ask(core.port(), request("GET", "/book/DEMO")).body;
+    CHECK(core.stop(SIGTERM) == 0);
+  }
+  std::ofstream(snap, std::ios::binary) << "not a snapshot";
+  Process core;
+  CHECK(core.logged("snapshot_refused").find("DEMO.snap: format version") != std::string::npos);
+  CHECK(field(core.logged("recovered"), "last_sequence") == 1);
+  CHECK(ask(core.port(), request("GET", "/book/DEMO")).body == book);
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+  ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
 }
 
 // SIGTERM with open connections, a WebSocket, and orders on their way: the process ends with 0, and
@@ -265,6 +292,7 @@ int main() {
   ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
   a_locked_log_is_not_recovered();
+  a_refused_snapshot_is_logged();
   sigterm_loses_no_order();
   a_replay_of_the_running_core();
   a_benchmarks_file_is_served_unchanged();
