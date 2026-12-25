@@ -159,11 +159,12 @@ class StandInCore:
     def _change(self, order_id, account, amend):
         """A cancel without amend."""
         order = self.orders.get(order_id)
-        if order is None or not order["remaining"]:
-            reason = "already_terminal" if order else "unknown_order"
-            client_id = 0  # the core no longer holds the order
+        finished = order is not None and not order["remaining"]
+        if order is None or finished or order["account"] != account:
+            reason = "already_terminal" if finished else "unknown_order"
+            client_id = 0  # the core no longer holds the order, or it is of another account
             sequence = self._event("OrderRejected", order_id, account, client_id, reason=reason)
-            return (422 if order else 404), {
+            return (422 if finished else 404), {
                 "error": reason, "message": "rejected by the core; see reports", "sequence": sequence, "reports": [
                     {"kind": "rejected", "account": account, "client_id": client_id, "order_id": order_id,
                      "quantity": 0, "remaining": 0, "reason": reason}]}
@@ -176,6 +177,5 @@ class StandInCore:
             kind, now = "cancelled", {"quantity": order["remaining"], "remaining": 0}
             order["remaining"] = 0
             sequence = self._event("OrderCancelled", order_id, order["account"], client_id, quantity=now["quantity"])
-        # No owner check, as in lob_core today. The report belongs to the owner, and only his own answer shows it.
-        return 200, {"sequence": sequence, "reports": [] if account != order["account"] else [
+        return 200, {"sequence": sequence, "reports": [
             {"kind": kind, "account": account, "client_id": client_id, "order_id": order_id, **now}]}

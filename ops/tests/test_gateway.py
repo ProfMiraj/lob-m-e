@@ -104,10 +104,12 @@ def test_a_reject_of_the_stand_in_has_the_form_of_the_core(core):
 
 
 def test_an_order_of_another_account_is_unknown(core):
-    """The core has no owner check yet: it cancels the order, and shows account 4 no report of an order of account 3."""
+    """The core refuses the cancel, and its answer to account 4 shows nothing of the order of account 3."""
     result = CoreGateway(core.url).submit({**CANCEL, "account": 4})
-    assert core.orders[1]["remaining"] == 0
-    assert (result["status"], result["reason"], result["sequence"]) == ("unknown", "http_200", 2)
+    assert core.orders[1]["remaining"] == 5
+    assert result == {"status": "rejected", "reason": "unknown_order", "message": "rejected by the core; see reports",
+                      "sequence": 2, "reports": [{"kind": "rejected", "account": 4, "client_id": 0, "order_id": 1,
+                                                  "quantity": 0, "remaining": 0, "reason": "unknown_order"}]}
 
 
 def error(code, **more):

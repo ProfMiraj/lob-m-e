@@ -5,9 +5,10 @@ citations (T31) and events fetched through the audited read tools (T30). A
 human approves, rejects or edits it. Only an approved proposal executes, once,
 and only as the same command any client would send through the gateway, so
 the core decides the result: there is no override flag anywhere on this path.
-For a cancel, the one action, the core checks that the order exists and still
-rests; its risk limits are for new orders and amends. Every step is audited with actor,
-proposal, approval and result. Edge only, never in the matching path.
+For a cancel, the one action, the core checks that the order still rests and
+belongs to the account in the action; its risk limits are for new orders and
+amends. Every step is audited with actor, proposal, approval and result. Edge
+only, never in the matching path.
 
 The proposals are in a Store, so they survive a restart. An action is sent at
 most one time. Before the send, the proposal is stored as executed with an

@@ -74,7 +74,8 @@ def cancel(core_url: str, account: int, order_id: int, symbol: str) -> Answer:
 
 
 def _change(core_url: str, method: str, account: int, order_id: int, query: str, fields: dict | None = None) -> Answer:
-    """The owner check, then the command. The core itself changes an order for every account (docs/api.md)."""
+    """The owner check, then the command. The core checks the owner too, but its answer to a stranger shows if an order
+    rests or is finished (docs/api.md). This one is the same for both, and for an id that was never issued."""
     status, answer = read(core_url, "/orders", account)
     found, more = answer.get("orders"), answer.get("more")
     if status != 200 or not isinstance(found, list) or not isinstance(more, bool) or not all(
