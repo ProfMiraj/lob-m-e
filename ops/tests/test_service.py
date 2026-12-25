@@ -149,6 +149,7 @@ def test_every_configured_token_is_compared(api, monkeypatch):
     (f"alice:{ALICE},", 2), (f"alice:{ALICE},,bob:{BOB}", 2),
     (f"alice:{ALICE},alice:{BOB}", 2), (f"alice:{ALICE},bob:{ALICE}", 2),
     (f"Alice:{ALICE}", 1), (f"al ice:{ALICE}", 1), (f"llm:{ALICE}", 1), (f"drafter:{ALICE}", 1),
+    (f"-alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
     (f"alice:{ALICE} {BOB}", 1), (f"alice:{ALICE}é", 1), (f"alice:{ALICE};bob:{BOB}", 1),
 ])
 def test_a_malformed_token_setting_stops_the_start(setting, entry):

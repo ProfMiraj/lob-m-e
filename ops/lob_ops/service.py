@@ -59,7 +59,8 @@ def parse_tokens(setting: str) -> dict[str, bytes]:
         name, _, token = entry.strip().partition(":")
         digest = hashlib.sha256(token.encode()).digest()
         if not _NAME.fullmatch(name) or name in hitl.MACHINE_ACTORS:
-            why = "the name must be a person's: 1 to 32 of a-z 0-9 . _ - (name:token,name:token)"
+            why = ("the name must be 1 to 32 of a-z 0-9 . _ - and start with a letter or a digit, and "
+                   f"{', '.join(sorted(hitl.MACHINE_ACTORS))} are reserved (name:token,name:token)")
         elif not _TOKEN.fullmatch(token):
             why = "the token must have at least 32 characters, only A-Z a-z 0-9 . _ ~ + / = -"
         elif name in people or digest in people.values():
@@ -259,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         for name in TEXT_LIMITS.keys() & body.keys():
             text = body[name]
             if not isinstance(text, str) or not text.strip() or len(text) > TEXT_LIMITS[name]:
-                raise _invalid(f"{name} must be a string of 1 to {TEXT_LIMITS[name]} characters")
+                raise _invalid(f"{name} must be a string of 1 to {TEXT_LIMITS[name]} characters, not only white space")
         order_id = body.get("order_id", 0)
         if type(order_id) is not int or not 0 <= order_id <= hitl.MAX_ARG:
             raise _invalid(f"order_id must be an integer from 0 to {hitl.MAX_ARG}")
