@@ -1,10 +1,10 @@
-"""The container files of the ops service, read as text: no test builds an image."""
+"""The container files of the ops service, and the Caddyfile in front of it, read as text: no test builds an image."""
 import inspect
 import re
 from fnmatch import fnmatch
 from pathlib import Path
 
-from lob_ops import drafter, service, tools
+from lob_ops import drafter, orders, service, tools
 
 OPS = Path(__file__).resolve().parents[1]
 
@@ -26,6 +26,36 @@ def test_the_ops_container_has_no_capability_and_waits_for_the_longest_request()
 def test_the_base_image_is_pinned():
     first = (OPS / "Dockerfile").read_text().splitlines()[0]
     assert re.fullmatch(r"FROM python:3\.12\.\d+-slim-\w+@sha256:[0-9a-f]{64}", first)
+
+
+def block(lines):
+    """A block of a Caddyfile as {line: the block that it opens, or None}, without comments."""
+    found = {}
+    for line in lines:
+        line = line.partition("#")[0].strip()
+        if line == "}":
+            break
+        if line:
+            found[line.removesuffix(" {")] = block(lines) if line.endswith(" {") else None
+    return found
+
+
+def test_caddy_sends_orders_to_the_ops_service_and_a_fixed_list_to_the_core():
+    """The effect of these lines needs a running Caddy: the health check in deploy/docker-compose.ci.yml."""
+    site = block(iter((OPS.parent / "deploy/Caddyfile").read_text().splitlines()))["{$LOB_DOMAIN:localhost}"]
+    assert site["handle /api/*"] == {
+        "@orders path /api/orders /api/orders/* /api/position": None,
+        "handle @orders": {"reverse_proxy ops:8000": {f"request_buffers {orders.MAX_BODY // 1024}KiB": None}},
+        "handle": {
+            "uri strip_prefix /api": None,  # and only then the comparison
+            "@core path /health /book/* /trades /metrics /benchmarks /replay": None,
+            "handle @core": {"reverse_proxy core:8080": {"request_buffers 4KiB": None,
+                                                         "transport http": {"keepalive 30s": None}}},
+            "handle": {"respond 404": None}}}
+    assert site["handle /ops-api/*"] == {
+        "reverse_proxy ops:8000": {f"request_buffers {service.MAX_BODY // 1024}KiB": None}}
+    # Caddy sorts the blocks of one level, so a second one for /api/ could take a path from the first.
+    assert [line for line in site if line.startswith("handle")] == ["handle /api/*", "handle /ws/*", "handle /ops-api/*", "handle"]
 
 
 def in_image(path):
