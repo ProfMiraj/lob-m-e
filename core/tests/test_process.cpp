@@ -137,6 +137,30 @@ void a_killed_core_goes_on() {
   CHECK(field(second.logged("stopped"), "last_sequence") == 2);
 }
 
+// The lock comes before the recovery, which cuts the torn end off a log: that end can be the write
+// of the core that holds the lock. So a second core must leave the file as it is.
+void a_locked_log_is_not_recovered() {
+  const std::filesystem::path dir = tmp.path / "torn", log = dir / "DEMO.log";
+  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
+  {
+    Process core;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
+    CHECK(core.stop(SIGTERM) == 0);
+  }
+  using namespace std::string_literals;
+  std::ofstream(log, std::ios::binary | std::ios::app) << "\x50\0\0\0half"s;  // of 0x50 bytes
+  const auto torn = std::filesystem::file_size(log);
+  {
+    const eventlog::Lock lock(log);
+    Process core;
+    CHECK(core.wait() == 3 && std::filesystem::file_size(log) == torn);
+    CHECK(core.logged("locked").find("do not delete the lock file") != std::string::npos);
+  }
+  Process core;  // the end is one that a recovery cuts
+  CHECK(field(core.logged("recovered"), "cut_bytes") == 8);
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+}
+
 // SIGTERM with open connections, a WebSocket, and orders on their way: the process ends with 0, and
 // each order that got through has its answer and is in the log.
 void sigterm_loses_no_order() {
@@ -240,6 +264,7 @@ int main() {
   ::setenv("LOB_LISTEN", "127.0.0.1:0", 1);
   ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
+  a_locked_log_is_not_recovered();
   sigterm_loses_no_order();
   a_replay_of_the_running_core();
   a_benchmarks_file_is_served_unchanged();

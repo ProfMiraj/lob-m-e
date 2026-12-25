@@ -162,8 +162,9 @@ Lock::Lock(const std::filesystem::path& log) {
   const int err = errno;
   ::close(fd_);
   if (err == EWOULDBLOCK)
-    throw Locked("event log " + log.string() + " is in use by another process (it holds " + file +
-                 ")");
+    throw Locked("event log " + log.string() + " is in use by another process, which holds " +
+                 file + "; do not delete the lock file: two processes would then write into one "
+                 "log, and answered orders would be lost");
   errno = err;
   fail("lock " + file);
 }
