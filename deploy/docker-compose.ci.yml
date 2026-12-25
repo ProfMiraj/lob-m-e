@@ -6,3 +6,12 @@ services:
     ports: !override
       - "8080:80"
       - "8443:443"
+    # Healthy in CI means more (T17): Caddy reaches the core and the ops service, and it hides the
+    # event log. This test replaces the one of docker-compose.yml; the times stay. Caddy's own CA
+    # signed the certificate for localhost, so wget does not check it. $$ is a $ for the shell.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          get() { wget -q -O /dev/null --no-check-certificate "https://localhost$$1"; };
+          get /api/health && get /ops-api/health && get /api/events 2>&1 | grep -q ' 404 '

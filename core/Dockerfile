@@ -15,6 +15,7 @@ FROM scratch AS benchmarks
 FROM base
 COPY --from=build /build/lob_core /build/lob_replay /usr/local/bin/
 COPY --from=benchmarks . /usr/local/share/lob-m-e/benchmarks
-# New volumes on these two folders take this owner. The user is set in docker-compose.yml.
+# New volumes on these two folders take this owner.
 RUN mkdir -p /data/event-log /data/snapshots && chown -R 10001:10001 /data
+USER 10001:10001
 CMD ["lob_core"]

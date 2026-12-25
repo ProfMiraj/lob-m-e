@@ -82,7 +82,8 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
 - **The places are not kept free for anybody.** The limit on WebSockets keeps them from taking every
   place. But one client can also fill the other 64 with requests whose bodies never arrive, about 7
   new ones a second, because each one may wait 10 seconds. Then all others get 503
-  `too_many_connections`.
+  `too_many_connections`. The Caddyfile has a setting that keeps such requests to `/api/*` in Caddy,
+  but those to `/ws/*` still reach the core (design-doc/02, section 7.1).
 - **Each answer** has the header `X-Content-Type-Options: nosniff`.
 - **What the server refuses** with 400 `bad_request`: a line that does not end with CR LF, another
   control character, a target that is not a path of printable ASCII, a folded header, a space before

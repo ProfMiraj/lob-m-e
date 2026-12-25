@@ -4,7 +4,7 @@ Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM
 
 | Service | What runs today | Health check |
 |---|---|---|
-| `caddy` | HTTPS reverse proxy: `/api/*` to core:8080 without `/api`, `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80. `/api/events` is 404: it names the accounts of all clients | Caddy admin API answers inside the container |
+| `caddy` | HTTPS reverse proxy: `/api/*` to core:8080 without `/api`, `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80. `/api/events` is 404: it names the accounts of all clients | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, and `/api/events` is 404 (`docker-compose.ci.yml`) |
 | `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
 | `core` | `lob_core` on port 8080 (T17), built in `core/Dockerfile`; event log and snapshots on volumes | `GET /health`, asked by `lob_core --probe` |
 | `ops` | the approval queue on port 8000 (T32); closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |
@@ -46,7 +46,7 @@ Anybody who reaches the site can send orders for any account, because orders nee
 
 ## The core container
 
-- **User.** `lob_core` runs as the user 10001, without capabilities. The log, its lock file and the snapshots have the mode 0600, so only this user and root read them. `backup.sh` and `restore.sh` run in the image of the core as the same user. `kafka-publisher` runs as root and mounts the log read-only.
+- **User.** `lob_core` runs as the user 10001, without capabilities. The log, its lock file and the snapshots have the mode 0600, so only this user and root read them. `backup.sh` and `restore.sh` run in the image of the core as the same user. `kafka-publisher` runs as root and mounts the log read-only. If the core does not start and its log says `Permission denied` or `cannot open event log`, the volumes belong to another user, for example from an older image that ran as root. [crash-recovery.md](../docs/runbooks/crash-recovery.md), section "In the compose project", has the repair, which nobody ran yet.
 - **Address.** It listens on 8080 inside the compose network. No port of it is published.
 - **Benchmarks.** The image has the folder `docs/benchmarks/`, and `GET /benchmarks` gives its `summary.json`. A new file needs a new image.
 - **Stop.** `docker compose stop core` ends the running requests, writes the log and takes at most about 3 seconds. Docker kills the core after 30 seconds. That can happen while it reads a long log at its start, and it loses nothing.

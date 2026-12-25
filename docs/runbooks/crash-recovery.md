@@ -25,13 +25,14 @@
 
 ## When `lob_core` refuses to start
 
-It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exits with 1 and changes no file. Each reason means that acknowledged orders may be missing, so there is no automatic repair. First copy both directories to a safe place.
+It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exits with 1 and changes no file. Each of the first three reasons means that acknowledged orders may be missing, so there is no automatic repair. First copy both directories to a safe place.
 
 | Message | Meaning | Action |
 |---|---|---|
 | `is damaged after record N` | The log holds bytes that are not a valid record: a disk or copy fault, or a power loss that left garbage in the last write. A crash of the process alone cannot cause it | After a power loss, first check if record N is the last one that a client had an answer for. If it is, only the last write is bad, and the log up to the byte in the message is complete. Else restore the last backup (deploy/ORACLE.md, section 7). Orders acknowledged after that backup are lost |
 | `committed records are missing` | The log ends before the snapshot was taken, or it is gone, or the snapshot is from another log | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log. Do the same if another core used this snapshot folder |
 | `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
+| `Permission denied`, `cannot open event log` | The files or their directory belong to another user, for example root. Nothing says that the log is bad | Give both directories to the user that runs `lob_core`. In the compose project, see below |
 
 A line with `"event":"locked"` and exit code 3 is another case: a `lob_core` runs on this log. Nothing is wrong with the log. Stop that process first.
 
@@ -48,6 +49,17 @@ If it ends with an uncaught exception on stderr that names the log or `DEMO.snap
 ## In the compose project
 
 Work in `deploy/`. `docker compose logs core` shows the lines above. Docker starts the core again after each end with an error, so one that refuses to start writes the same `fatal` line again and again: `docker compose stop core` ends that. The files are in the volumes `event-log` and `snapshots`, and `docker compose exec core lob_replay /data/event-log/DEMO.log --live-hash HASH` is the check of step 4. Nobody ran these commands yet (design-doc/02, section 9).
+
+If the volumes belong to another user, for example because an older image wrote them as root, stop the core and give them to its user, 10001:
+
+```bash
+docker compose stop core
+docker run --rm --user 0 -v deploy_event-log:/data/event-log -v deploy_snapshots:/data/snapshots \
+  lob-m-e/core:local chown -R 10001:10001 /data
+docker compose up -d --wait
+```
+
+This is `docker run` and not `docker compose run`, because the compose file takes the right to change an owner away from the core. `docker volume ls` shows the names of the volumes: they start with the project name, which is `deploy` unless `COMPOSE_PROJECT_NAME` is set. Nobody ran this repair yet.
 
 ## Drill
 
