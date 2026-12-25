@@ -1,4 +1,5 @@
 """T32 ops half, end to end: draft with evidence, human approval, execution only via the gateway's normal checks, full audit."""
+import dataclasses
 import inspect
 import json
 import sqlite3
@@ -155,6 +156,48 @@ def test_decision_binds_to_the_version_read(audit):
     assert gw.received == [{"type": "cancel_order", "order_id": 8, "account": 3}]
 
 
+def test_a_reject_binds_to_the_version_read_too(audit):
+    q = queue(FakeGateway())
+    p = q.draft(TRIGGER)
+    seen = p.digest()
+    q.edit(p.id, "bob", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
+    with pytest.raises(hitl.HitlError, match="changed since it was read"):
+        q.decide(p.id, "alice", False, seen)
+    assert p.state == "drafted" and p.approver is None
+
+
+def test_a_slow_drafter_does_not_hold_the_queue(audit, tmp_path):
+    asked, answer = threading.Event(), threading.Event()
+
+    class Slow:
+        def write(self, given, evidence):
+            asked.set()
+            assert answer.wait(5)
+            return "t", "s"
+    q = on_disk(tmp_path / "q", FakeGateway())
+    ready = approved(q)
+    q.drafter = Slow()
+    drafting = threading.Thread(target=q.draft, args=(TRIGGER,))
+    drafting.start()
+    assert asked.wait(5)
+    others = threading.Thread(target=lambda: (q.list(), q.execute(ready.id, "alice")))
+    others.start()
+    others.join(2)
+    free = not others.is_alive()
+    answer.set()
+    drafting.join(5)
+    assert free and ready.state == "executed" and len(q.list()) == 2
+
+
+def test_the_list_has_the_newest_200(audit):
+    q = queue(FakeGateway())
+    p = q.draft(TRIGGER)
+    for n in range(2, 202):
+        q.proposals[f"P{n}"] = dataclasses.replace(p, id=f"P{n}")
+    ids = [v["id"] for v in q.list()]
+    assert len(ids) == 200 and (ids[0], ids[-1]) == ("P201", "P2")
+
+
 def test_audit_write_failure_changes_nothing_and_sends_nothing(audit, tmp_path, monkeypatch):
     import os
     gw = FakeGateway()
@@ -286,6 +329,47 @@ def test_editor_cannot_approve_own_edit(audit):
     q.decide(p.id, "carol", True, p.digest())
     q.execute(p.id, "carol")
     assert gw.received == [{"type": "cancel_order", "order_id": 8, "account": 3}]
+
+
+@pytest.mark.parametrize("state", ["approved", "rejected", "executed", "void"])
+def test_a_decision_is_final(audit, clocks, state):
+    gw = FakeGateway()
+    q = queue(gw)
+    p = q.draft(TRIGGER)
+    q.decide(p.id, "alice", state != "rejected", p.digest())
+    if state == "void":
+        clocks.wait(hitl.APPROVAL_TTL + 1)
+        with pytest.raises(hitl.HitlError):
+            q.execute(p.id, "alice")
+    elif state == "executed":
+        q.execute(p.id, "alice")
+    before, sent, lines = q.view(p.id), list(gw.received), len(audit())
+    assert before["state"] == state
+    for again in (lambda: q.decide(p.id, "carol", True, p.digest()), lambda: q.decide(p.id, "carol", False, p.digest()),
+                  lambda: q.decide(p.id, "alice", True, p.digest()),
+                  lambda: q.edit(p.id, "carol", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})):
+        with pytest.raises(hitl.HitlError, match=state):
+            again()
+    assert q.view(p.id) == before and [r["outcome"] for r in audit()[lines:]] == ["denied"] * 4
+    if state == "approved":
+        assert q.execute(p.id, "alice") == {"status": "accepted"}  # what alice approved, not what carol tried
+        assert gw.received == [{"type": "cancel_order", "order_id": 7, "account": 3}]
+    else:
+        with pytest.raises(hitl.HitlError):
+            q.execute(p.id, "alice")
+        assert gw.received == sent
+
+
+def test_the_action_is_checked_again_before_it_is_sent(audit):
+    gw = FakeGateway()
+    q = queue(gw)
+    p = q.draft(TRIGGER)
+    q.decide(p.id, "alice", True, p.digest())
+    p.action = {"name": "halt_everything", "args": {}}  # with an approval that fits, as a changed queue file could have
+    p.approved_digest = p.digest()
+    with pytest.raises(hitl.HitlError, match="not allowlisted"):
+        q.execute(p.id, "alice")
+    assert p.state == "void" and gw.received == []
 
 
 # The queue on disk: restarts, stops in the middle, and requests at the same time.
