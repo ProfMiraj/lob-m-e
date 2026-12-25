@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from core_stand_in import StandInCore
+from core_stand_in import StandInCore, answer as reply
 
 OPS = Path(__file__).resolve().parents[1]
 REAL_CORE = os.environ.get("LOB_TEST_CORE_URL")
@@ -205,6 +205,39 @@ def test_each_person_can_change_only_their_own_orders(service, core_url):
         assert ask(who, "GET", "/position") == (200, {"account": account, "position": 0})
         assert service(who, "GET", "/me") == (200, {"actor": who, "account": account})
     assert service.stop() == 0 and not [t for t in TOKENS.values() if t in service.stderr]
+
+
+def test_after_a_lost_answer_the_same_client_id_never_trades_twice(service, core_url, serve):
+    """What the 504 tells a person to do. In a real core, the order trades at once. In the stand-in, it rests."""
+    lost, account = [], ACCOUNT + 3
+
+    def between(handler):
+        """Passes each request on to the core, and loses the answer to the first new order."""
+        body = handler.rfile.read(int(handler.headers.get("Content-Length") or 0))
+        status, answer = request(handler.command, core_url + handler.path, json.loads(body or "null"))
+        if handler.command == "POST" and not lost:
+            lost.append(status)
+        else:
+            reply(json.dumps(answer).encode(), status)(handler)
+
+    def ask(method, path, fields=None):
+        return request(method, service.url.replace("/ops-api", "/api") + path, fields, TOKENS["alice"])
+
+    def state():
+        return (ask("GET", "/position")[1]["position"], [o["client_id"] for o in ask("GET", "/orders")[1]["orders"]])
+
+    service.stop()
+    service.env.update(LOB_CORE_URL=serve(between)[0], LOB_OPS_TOKENS=f"alice:{TOKENS['alice']}:{account},bob:{TOKENS['bob']}")
+    service.start()
+    position, _ = state()
+    assert request("POST", f"{core_url}/orders", order(account=account + 1, side="sell", price="2.00", quantity=3))[0] == 200
+    new = {k: v for k, v in order(price="2.00", quantity=3).items() if k != "account"}
+    status, answer = ask("POST", "/orders", new)
+    assert (status, answer["error"], lost) == (504, "result_unknown", [200])
+    after = state()
+    assert after == ((position + 3, []) if REAL_CORE else (0, [new["client_id"]]))  # traded: not in the open orders
+    status, answer = ask("POST", "/orders", new)
+    assert (status, answer["error"]) == (400, "duplicate_client_order_id") and state() == after
 
 
 def test_unapproved_proposal_cannot_execute(service, core_url):
@@ -395,6 +428,7 @@ def test_a_bad_setting_stops_the_start_without_its_value(service, tmp_path):
                          ({"LOB_OPS_SYMBOL": ""}, "LOB_OPS_SYMBOL must name"), ({"LOB_OPS_SYMBOL": " \t "}, "LOB_OPS_SYMBOL must name"),
                          ({"LOB_CORE_URL": f"http://{secret} core:8080"}, "core URL must be"),
                          ({"LOB_CORE_URL": f"http://core/{secret} x"}, "core URL must be"),
+                         ({"LOB_CORE_URL": f"http://{secret}..core"}, "core URL must be"),
                          ({"LOB_OPS_DB": both, "LOB_OPS_AUDIT_LOG": both}, two), ({"LOB_OPS_DB": log}, two),
                          ({"LOB_OPS_DB": str(link)}, two), ({"LOB_OPS_DB": queue, "LOB_OPS_AUDIT_LOG": queue}, two),
                          ({"LOB_OPS_AUDIT_LOG": ""}, "LOB_OPS_AUDIT_LOG must name a file that the service can write"),

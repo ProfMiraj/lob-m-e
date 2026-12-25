@@ -17,7 +17,7 @@ def serve():
                 seen.append(self.path)
                 reply(self)
 
-            do_DELETE = do_GET
+            do_POST = do_DELETE = do_GET
 
             def log_message(self, *args):
                 pass

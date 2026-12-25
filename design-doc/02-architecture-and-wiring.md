@@ -356,7 +356,7 @@ core/            C++20 matching engine, gateway, book A/B, events, risk
 core/tests/
 core/bench/
 frontend/        React/TypeScript finance terminal
-ops/             Python retrieval, MCP tools, incident/HITL service
+ops/             Python retrieval, MCP tools, incident/HITL service, order routes
 research/        Python feed generation, replay/backtest, analysis
 deploy/          Docker Compose, Caddyfile, Oracle notes, backup scripts
 docs/            runbooks, benchmark reports, failure modes, roadmap

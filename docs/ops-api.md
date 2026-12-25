@@ -39,7 +39,7 @@ it, order 1 of account 3 rests with 5 lots.
 
 Every route but health needs `Authorization: Bearer <token>`. Each token belongs to one person, and
 the name of the token is the actor in the audit log. No body field can name another actor. A token can have
-one account, and no field, parameter or header can name another account.
+one account. On the order routes, no field, parameter or header can name another account.
 
 | Step | Who |
 |---|---|
@@ -74,11 +74,11 @@ refuses a setting where two people have one account. It cannot know who had a nu
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
 | 409 | `owner_unknown` | Order routes: the account has more open orders than the core lists (1000), and the id is not in the list. So the owner check has no answer, and nothing was sent. |
 | 413 | `body_too_large` | The body is over 65536 bytes, or over 4096 bytes on an order route. It was not read. |
-| 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal, or the open orders, again before you repeat the step. |
+| 500 | `internal_error` | A fault, for example the audit log cannot be written. Before you repeat the step, read the proposal again. On an order route, read the open orders and the position, as after a 504. |
 | 503 | `auth_not_configured` | No token is configured. Every route but health is closed. |
 | 503 | `core_unavailable` | Queue: the events of the order could not be read from the core. Nothing was proposed. Without `order_id`, a proposal works while the core is down. Order routes: the service cannot connect to the core, or a read has no clear answer, also the read of the owner check. No command was sent. |
 | 503 | `busy` | All 32 connections are in use. Nothing was sent. |
-| 504 | `result_unknown` | Order routes: the command went out, but no clear answer of the core came back. It may have run, or it can still run. Read the open orders before you repeat it. |
+| 504 | `result_unknown` | Order routes: the command went out, but no clear answer of the core came back. It may have run, or it can still run. Before you repeat it, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. |
 
 A refusal by the core is not an error in the queue. It is the `result` of the execution, with status 200. On
 an order route, it passes on with its own status and its own JSON, so there each error of
@@ -471,7 +471,7 @@ through for an order of another person.
 |---|---|
 | 200 | The core took the command. The body has the `sequence` and the `reports`. |
 | 4xx, or 503 with an `error` | The command did nothing, and it will do nothing later. |
-| 500 or 504 | The result is not known. Read the open orders before you repeat the command. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
+| 500 or 504 | The result is not known. Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
 
 A command goes to the core one time. The service never repeats it. If the core sends an answer that is not in the
 form of [api.md](api.md), or a status that is not there, the answer to a command is a 504.
@@ -610,11 +610,12 @@ DELETE /api/orders/2?symbol=DEMO
 | `LOB_OPS_DB` | The file of the queue. Required. |
 | `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. It must be another file than the queue. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. The host is required: `:8000` stops the start. For every IPv4 address, write `0.0.0.0:8000`. |
-| `LOB_CORE_URL` | The core, default `http://core:8080`. White space or a control character in it stops the start. A line end after it does not. |
+| `LOB_CORE_URL` | The core, default `http://core:8080`. White space, a control character or a host name in a wrong form (`a..b`, or a part of more than 63 characters) stops the start. A line end after the URL does not. |
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every approved cancel, default `DEMO`. The order routes do not use it: there, the request names the instrument. The core has one instrument for each process, and an action names only the order id. An empty value, or one of only white space, stops the start. But the start does not ask the core: with an instrument that the core does not have, the service starts, and each approved cancel is `rejected` with `invalid_instrument`. |
 
-A wrong setting stops the start, except an instrument that the core does not have. The error says what is wrong and never shows the value.
+A setting in a wrong form stops the start. The start does not ask the core, so a wrong address or an instrument that
+the core does not have does not stop it. The error says what is wrong and never shows the value.
 
 Only the user that runs the service can read the queue and the audit log. The service sets this for the files
 that it makes, not for files that are already there.
@@ -641,6 +642,9 @@ that it makes, not for files that are already there.
 
 - **Who holds a token can trade for its account.** The tokens are in a setting of the service. There is no sign-up
   page, no password and no expiry, and a change needs a restart.
+- **Each token also opens the approval queue,** also the token of a person without an account. With a proposal that
+  has an `order_id`, a person can read the newest events of every order: the account, the side, the price and the
+  quantity, also for an order of another person. So only the order routes keep the orders of other people closed.
 - **The login protects only the routes of this service.** The core has no login. A program that reaches the port of the
   core can still send, change and cancel orders for every account. In the containers, no port of the core is published,
   but Caddy sends `/api/*` to the core until #84 (T37).

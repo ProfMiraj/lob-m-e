@@ -141,7 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             at = traceback.extract_tb(e.__traceback__)[-1]
             log.error("%s failed: %s at %s:%s", self.command, type(e).__name__, os.path.basename(at.filename), at.lineno)
             self._send_error(ApiError(500, "internal_error",
-                                      "the request failed; read the proposal or the open orders again before you repeat it"))
+                                      "the request failed; before you repeat it, read the proposal, or the open orders and "
+                                      "the position; a new order with the same client_id never executes twice"))
         else:
             self._send(status, payload)
 

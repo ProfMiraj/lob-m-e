@@ -258,7 +258,7 @@ Then show the tests of these rules, in terminal B:
 python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: 11 tests, then `10 passed, 1 skipped`. Point at these four:
+On the screen: 13 tests, then `12 passed, 1 skipped`. Point at these four:
 
 - `test_unapproved_proposal_cannot_execute`
 - `test_approval_cannot_bypass_backend_risk_checks`

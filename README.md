@@ -51,7 +51,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The page `/ops` shows the action and its digest before an approval, sends that digest with the decision, and keeps the token in memory only (tested with a stand-in service) | `frontend/src/pages/Ops.test.tsx` |
 | The real parts work together, without containers: an order, an amend and a cancel show on `/ws/`, a cancel runs only after a second person approves it, and after a stop and a new start the open orders and the approval queue are the same. `python3 test_stack.py` goes through the page server, as a browser does. `ctest` and CI run it without the page server | `test_stack.py` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
-| Over HTTP, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
+| In the approval queue, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
@@ -187,6 +187,7 @@ python3 run.py          # builds and starts the core, the approval service and t
 ```
 
 - **Open** http://127.0.0.1:5173/. For `/ops`, `run.py` prints a token for `alice` and one for `bob`, new at each start.
+  It does not use a `LOB_OPS_TOKENS` of your own.
 - **The data** stays in `event-log/`, `snapshots/` and `ops-data/`, and the next start goes on with it. To start
   empty, stop `run.py` and move or delete all three folders together.
 - **Other ports:** `LOB_LISTEN` (core, `127.0.0.1:8080`), `LOB_OPS_LISTEN` (approval service, `127.0.0.1:8000`) and
