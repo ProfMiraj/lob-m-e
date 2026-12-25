@@ -253,7 +253,7 @@ void metrics_are_right_after_a_recovery() {
   const auto resting = static_cast<double>(rec.state.book.size());
   lob::metrics::Metrics m;
   lob::engine::Engine eng(vod(), *ring, log, [&](const ExecutionReport& r) { m.on_report(r); },
-                          std::move(rec.state), snap);
+                          {}, std::move(rec.state), snap);
   const std::int64_t now = lob::gateway::now_ns();
   auto t = prom::parse(m.render(ring->size(), ring->capacity(), eng.stats(), now));
   CHECK(rec.last_sequence == 6 && prom::value(t, "lob_last_sequence") == 6);

@@ -1,7 +1,8 @@
 // lob_core: recovers one instrument's state from its snapshot and event log, runs its matching
 // engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
-// its ring through the API edge (T17); until then nothing feeds it. Logs are JSON lines on stdout
-// (T28). With LOB_METRICS_FILE set, a metrics snapshot is written there every second.
+// its ring through the API edge (T17, core/src/api); until its server (T17 part 2) listens,
+// nothing feeds it. Logs are JSON lines on stdout (T28). With LOB_METRICS_FILE set, a metrics
+// snapshot is written there every second.
 #include <pthread.h>
 #include <chrono>
 #include <condition_variable>
@@ -16,6 +17,8 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
+#include "api/api.hpp"
 #include "engine/engine.hpp"
 #include "log/recovery.hpp"
 #include "metrics/log.hpp"
@@ -106,13 +109,21 @@ int main() {
     // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
     const auto start = std::chrono::steady_clock::now();
     auto recovered = lob::recovery::recover(log, snapshot);
+    // The engine feeds the metrics and the API's read model: reports back to the requests, events
+    // into market data. Declared before the engine, both outlive it.
     lob::metrics::Metrics metrics;
-    // T17 routes the reports to the requesters, counts gateway rejects in metrics, and starts its
-    // gateway at last_sequence + 1.
+    lob::api::ReadModel model(recovered.state, recovered.last_trades);
     lob::engine::Engine engine(
-        ins, *ring, log, [&metrics](const lob::engine::ExecutionReport& r) { metrics.on_report(r); },
+        ins, *ring, log,
+        [&metrics, &model](const lob::engine::ExecutionReport& r) {
+          metrics.on_report(r);
+          model.on_report(r);
+        },
+        [&model](const std::vector<lob::Event>& e) { model.on_batch(e); },
         std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
+    // The only producer; part 2 serves api.handle, and starts the gateway at last_sequence + 1.
+    lob::api::Api api(ins, *ring, model);
     lob::logjson::write(
         "info", "recovered",
         {{"records", static_cast<std::int64_t>(recovered.records)},
