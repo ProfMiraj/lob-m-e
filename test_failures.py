@@ -106,7 +106,7 @@ class Market(Parts):
                 thread.result()  # raises what went wrong there
 
     def wait_for_orders(self, people):
-        """Until each one has a 200 for an order from now on."""
+        """Until each one got a new 200."""
         start = len(self.sent)
 
         def all_have_one():
@@ -222,6 +222,9 @@ def core_is_killed(market):
             taken = market.in_the_log(who)[order["client_id"]]
             assert market.send(who, order, again=True) == (400 if taken else 200)
             taken_without_answer += taken
+        # A kill rarely comes between the log and the answer. For the core, this is the same: an order that it has comes again.
+        who, order = market.random.choice([(who, order) for who, order, status in market.sent if status == 200])
+        assert market.send(who, order, again=True) == 400, "after its start, the core takes an order again that it has in its log"
         market.check()
         answers += Counter(status for _, _, status in market.sent) + Counter({503: len(CROWD)})
         if number > KILLS and unclear:

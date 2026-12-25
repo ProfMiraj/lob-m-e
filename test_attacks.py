@@ -209,10 +209,13 @@ def attacks(alice, bob, own, his):
 
 
 def send(port, data):
-    """All bytes that come back until the service closes the connection."""
+    """The status, the JSON and all bytes that come back until the service closes the connection."""
     with socket.create_connection(("127.0.0.1", port), timeout=20) as connection:
         connection.sendall(data)
-        return b"".join(iter(lambda: connection.recv(65536), b""))
+        connection.shutdown(socket.SHUT_WR)  # nothing more comes: also a service that waits for a next request ends here
+        answer = b"".join(iter(lambda: connection.recv(65536), b""))
+    head, _, rest = answer.partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.JSONDecoder().raw_decode(rest.decode())[0], answer.decode()
 
 
 def test(parts):
@@ -226,10 +229,10 @@ def test(parts):
     def command(who, line, body=None):
         """The same bytes as in an attack, with one good token: the core takes the command."""
         before = parts.sequence()
-        answer = send(parts.service, request(line, f"Authorization: Bearer {parts.tokens[who]}", body=body))
-        assert answer.startswith(b"HTTP/1.0 200 ") and parts.sequence() == before + 1, answer
+        status, answer, _ = send(parts.service, request(line, f"Authorization: Bearer {parts.tokens[who]}", body=body))
+        assert status == 200 and parts.sequence() == before + 1, answer
         time.sleep(PAUSE)
-        return json.loads(answer.partition(b"\r\n\r\n")[2])["reports"][0]["order_id"]
+        return answer["reports"][0]["order_id"]
 
     own, gone, his = (command(who, "POST /api/orders", order()) for who in ("alice", "alice", "bob"))
     command("alice", f"PATCH /api/orders/{gone}", change())
@@ -239,12 +242,11 @@ def test(parts):
     before = state()
     for name, requests, status, error in attacks(parts.tokens["alice"], parts.tokens["bob"], own, his):
         for data in requests:
-            answer = send(parts.service, data)
-            seen = f"{name}\nsent: {data.decode()}\nanswer: {answer.decode()}"
-            assert answer.startswith(b"HTTP/1.0 %d " % status), f"not {status}: {seen}"
-            assert json.loads(answer.partition(b"\r\n\r\n")[2])["error"] == error, f"not {error}: {seen}"
-            assert answer.count(b"HTTP/1.") == 1, f"a second answer: {seen}"
-            assert b"access-control-" not in answer.lower(), f"another site may read this: {seen}"
+            got, body, answer = send(parts.service, data)
+            seen = f"{name}\nsent: {data.decode()}\nanswer: {answer}"
+            assert (got, body.get("error")) == (status, error), f"not {status} {error}: {seen}"
+            assert answer.count("HTTP/1.") == 1, f"a second answer: {seen}"
+            assert "access-control-" not in answer.lower(), f"another site may read this: {seen}"
             assert state() == before, f"something changed in the core: {seen}"
             if status != 401:
                 time.sleep(PAUSE)
