@@ -30,11 +30,11 @@ def not_json(name):
 
 class Client:
     def __init__(self, server):
-        self.address, self.queue = server.server_address, server.queue
+        self.address, self.queue, self.server = server.server_address, server.queue, server
 
     def __call__(self, method, path, body=None, who="alice", headers=None):
         """status, JSON body, headers. body: bytes as they are, or a value to send as JSON."""
-        conn = http.client.HTTPConnection(*self.address, timeout=5)
+        conn = http.client.HTTPConnection(*self.address, timeout=12)
         headers = dict(headers or {})
         if who:
             headers["Authorization"] = f"Bearer {BY_NAME[who]}"
@@ -63,7 +63,7 @@ class Client:
 
 def start(core, tokens=TOKENS):
     queue = hitl.Queue(tools.HttpBackend(core.url), CoreGateway(core.url))
-    server = service.Server(("127.0.0.1", 0), queue, service.parse_tokens(tokens))
+    server = service.Server(("127.0.0.1", 0), queue, service.parse_tokens(tokens), core.url)
     threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     return server
 
@@ -93,6 +93,19 @@ def api(core, audit):
 
 # Who
 
+def test_me_is_the_person_of_the_token_and_the_account(core, audit):
+    server = start(core, f"alice:{ALICE}:2,bob:{BOB}:0,carol:{CAROL}")
+    api = Client(server)
+    for who, account in (("alice", 2), ("bob", 0), ("carol", None)):
+        assert api("GET", "/ops-api/me", who=who)[:2] == (200, {"actor": who, "account": account})
+    for headers in ({}, {"Authorization": "Bearer " + "x" * 40}):
+        status, answer, _ = api("GET", "/ops-api/me", who=None, headers=headers)
+        assert (status, answer["error"]) == (401, "unauthorized")
+    assert api("GET", "/ops-api/me?account=2")[0] == 400 and api("POST", "/ops-api/me", {})[0] == 405
+    server.shutdown()
+    server.server_close()
+
+
 def test_health_is_open_and_every_other_route_needs_a_token(api, audit):
     assert api("GET", "/ops-api/health", who=None)[:2] == (200, {"status": "ok"})
     pid = api.propose()["id"]
@@ -111,7 +124,8 @@ def test_closed_when_no_token_is_configured(core, audit):
         api = Client(server)
         assert api("GET", "/ops-api/health", who=None)[0] == 200
         for who in (None, "alice"):
-            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit"), ("DELETE", "/ops-api/proposals")):
+            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit"), ("DELETE", "/ops-api/proposals"),
+                                 ("GET", "/ops-api/me")):
                 status, answer, _ = api(method, path, who=who)
                 assert (status, answer["error"]) == (503, "auth_not_configured")
         server.shutdown()
@@ -149,14 +163,22 @@ def test_every_configured_token_is_compared(api, monkeypatch):
     (f"alice:{ALICE},", 2), (f"alice:{ALICE},,bob:{BOB}", 2),
     (f"alice:{ALICE},alice:{BOB}", 2), (f"alice:{ALICE},bob:{ALICE}", 2),
     (f"Alice:{ALICE}", 1), (f"al ice:{ALICE}", 1), (f"llm:{ALICE}", 1), (f"drafter:{ALICE}", 1),
-    (f"-alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
+    (f"-alice:{ALICE}", 1), (f".alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
     (f"alice:{ALICE} {BOB}", 1), (f"alice:{ALICE}é", 1), (f"alice:{ALICE};bob:{BOB}", 1),
+    *((f"alice:{ALICE}:{account}", 1) for account in ("", "-1", "10000", "+2", "2.0", " 2", "0x2", "２", "x", ALICE, "2:3", "2:")),
+    (f"alice:{ALICE}:7,bob:{BOB}:7", 2), (f"alice:{ALICE}:7,bob:{BOB}:07", 2), (f"alice:{ALICE}:0,bob:{BOB}:0", 2),
 ])
 def test_a_malformed_token_setting_stops_the_start(setting, entry):
     with pytest.raises(ValueError) as e:
         service.parse_tokens(setting)
     assert str(e.value).startswith(f"LOB_OPS_TOKENS entry {entry}: ")
     assert ALICE not in str(e.value) and "xxx" not in str(e.value)
+
+
+def test_a_token_can_have_an_account():
+    setting = f"alice:{ALICE}:2, bob:{BOB}:0,carol:{CAROL},dave:{'d' * 32}:0009,erin:{'e' * 32}:9999"
+    accounts = {name: account for name, (_, account) in service.parse_tokens(setting).items()}
+    assert accounts == {"alice": 2, "bob": 0, "carol": None, "dave": 9, "erin": 9999}
 
 
 def test_no_token_in_logs_audit_answers_or_reprs(api, core, audit, caplog, capfd, monkeypatch):
@@ -283,6 +305,7 @@ def test_a_deep_answer_of_the_core_does_not_stop_the_queue(api, core):
     {}, {"title": "t"}, {**INCIDENT, "extra": 1}, {**INCIDENT, "title": 5}, {**INCIDENT, "title": ""},
     {**INCIDENT, "title": "  "}, {**INCIDENT, "title": "x" * 201}, {**INCIDENT, "summary": "x" * 4001},
     {**INCIDENT, "summary": None}, {**INCIDENT, "query": ""}, {**INCIDENT, "query": None}, {**INCIDENT, "query": "x" * 501},
+    {**INCIDENT, "summary": " \n\t "}, {**INCIDENT, "query": " \n\t "},
     {**INCIDENT, "order_id": "1"}, {**INCIDENT, "order_id": 1.0}, {**INCIDENT, "order_id": True},
     {**INCIDENT, "order_id": -1}, {**INCIDENT, "order_id": 1 << 53}, {**INCIDENT, "order_id": None},
     b'{"title": "t", "summary": "s", "order_id": NaN}',
@@ -439,6 +462,15 @@ def test_a_get_with_a_body_and_broken_http_are_refused(api):
         assert answer.startswith(b"HTTP/1.0 400 ") and b"invalid_request" in answer, data
 
 
+@pytest.mark.parametrize("line, status", [
+    ("GET /ops-api/health HTTP/0.9", 200), ("GET /ops-api/proposals HTTP/0.9", 401), ("POST /ops-api/proposals HTTP/0.9", 401),
+    ("DELETE /ops-api/health HTTP/0.9", 405), ("GET /ops-api/health x HTTP/0.9", 400), ("GET HTTP/0.9", 401),
+    ("POST HTTP/0.9", 400), ("HTTP/0.9", 400),
+])
+def test_a_request_line_that_ends_in_http_0_9_gets_a_status_line(api, line, status):
+    assert api.raw(f"{line}\r\n\r\n".encode()).startswith(b"HTTP/1.0 %d " % status)
+
+
 def test_only_one_request_for_each_connection(api):
     one = f"GET /ops-api/health HTTP/1.1\r\nConnection: keep-alive\r\n\r\n"
     assert api.raw((one * 2).encode()).count(b"HTTP/1.0 200") == 1
@@ -528,8 +560,10 @@ def test_a_fault_gives_no_detail_and_the_service_goes_on(api, monkeypatch, caplo
     assert api("GET", "/ops-api/health")[0] == 200
 
 
-def test_the_examples_of_the_contract(api, core):
+def test_the_examples_of_the_contract(core, audit):
     """Every request in docs/ops-api.md, in order, gives the answer that follows it."""
+    server = start(core, f"alice:{ALICE}:2,bob:{BOB}:9,carol:{CAROL}")
+    api = Client(server)
     text = (Path(__file__).resolve().parents[2] / "docs" / "ops-api.md").read_text(encoding="utf-8")
     examples = re.findall(r"```request(?: as (\w+))?\n(.*?)```\n+```response\n(.*?)```", text, re.S)
     assert len(examples) >= 10 and len(examples) == text.count("```request")
@@ -539,3 +573,5 @@ def test_the_examples_of_the_contract(api, core):
         status, answer, _ = api(method, path, body.encode() if body.strip() else None, who or None)
         line, _, expected = response.partition("\n")
         assert (status, answer) == (int(line.split()[0]), json.loads(expected)), first
+    server.shutdown()
+    server.server_close()

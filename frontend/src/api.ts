@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-// HTTP to the backend, same origin: Caddy sends /api to the core and /ops-api to the ops service.
+// HTTP to the backend, same origin. The proxy (Caddy or Vite) sends /ops-api, /api/orders and /api/position to the ops
+// service, and a fixed list of the other /api routes to the core.
 // status 0: no answer. body null: an answer that is not a JSON object. Each page checks the shape it needs.
 export type Answer = { status: number; body: Record<string, unknown> | null };
-type Options = { json?: unknown; token?: string; timeout?: number };
+export type Options = { json?: unknown; token?: string; timeout?: number };
 
 export async function request(method: string, path: string, { json, token, timeout = 10000 }: Options = {}): Promise<Answer> {
   const abort = new AbortController();

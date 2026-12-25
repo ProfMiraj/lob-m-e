@@ -4,13 +4,28 @@ import json
 import time
 
 import pytest
-from core_stand_in import answer
+from core_stand_in import StandInCore, answer
 
 from lob_ops import tools
+from lob_ops.core_http import check_url, connect, send
 from lob_ops.gateway import CoreGateway
 
 CANCEL = {"type": "cancel_order", "order_id": 1, "account": 3}
 CANCELLED = {"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1}]}
+
+
+def test_a_connection_that_fails_shows_before_anything_is_sent():
+    core = StandInCore()
+    conn = connect(core.url + "/x/", 5)
+    assert core.requests == []
+    body = b'{"account": 3}'
+    assert send(conn, "POST", core.url + "/x/", "/orders", 1000, body)[0] == 404
+    ((method, path, got, headers),) = core.requests
+    assert (method, path, got) == ("POST", "/x/orders", body)
+    assert headers == {"Host": core.url[7:], "Accept-Encoding": "identity", "Content-Length": "14"}
+    core.close()
+    with pytest.raises(ConnectionRefusedError):
+        connect(core.url, 5)
 
 
 def test_a_redirect_is_not_followed(serve):
@@ -50,6 +65,31 @@ def test_the_connection_goes_to_the_address_of_the_url(monkeypatch, url, address
     monkeypatch.setattr(http.client.socket, "create_connection", connect)
     assert CoreGateway(url).submit(CANCEL)["reason"] == "ConnectionRefusedError"
     assert seen == [address]
+
+
+@pytest.mark.parametrize("url", [
+    "http://my core:8080", "http://core ", "http://core:8080 ", "http://co\tre", "http://co\nre", "http://co\r\nre", "http://core\x00",
+    "http://core\x7f", "http://core\u00a0", "http://core/a b", "http://core/a\tb", "http://core/a\nb", "http://core/\x1b",
+    "http://core/\x85", "http://core/\u2003", "http://core/ \n",
+    "http://a..b:8080", "http://.core", "http://core..", "http://" + "a" * 64, "http://a." + "b" * 64 + ".c",  # no name can look so
+])
+def test_a_core_url_with_white_space_a_control_character_or_a_wrong_host_is_refused(url):
+    with pytest.raises(ValueError) as e:
+        check_url(url)
+    assert type(e.value) is ValueError and str(e.value) == "the core URL must be http(s)://host[:port]"  # and not the value
+
+
+@pytest.mark.parametrize("host", ["core", "core.", "my_core", "a" * 63, "core.example.com", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"])
+def test_a_host_that_a_connection_can_use_is_accepted(host):
+    check_url(f"http://{host}")
+    check_url(f"http://{host}:8080/")
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "/\n"])
+def test_a_line_end_after_the_core_url_is_no_fault(serve, end):
+    """As in a setting that comes from a file."""
+    core, got = serve(answer(b'{"events": []}'))
+    assert tools.HttpBackend(core + end).events(order_id=1) == [] and got == ["/events?order_id=1"]
 
 
 def test_no_proxy_is_used(serve, monkeypatch):

@@ -8,6 +8,6 @@
 Each runbook must be drilled, not just written:
 
 - **Crash recovery:** drilled with `crash-recovery-drill.sh`. The record is in [crash-recovery.md](crash-recovery.md#drill-record), and `ctest` runs the same script.
-- **Back up and restore:** drilled in CI on Arm (the job `restore drill (arm64)`), with a log that holds no orders.
+- **Back up and restore:** drilled in CI on Arm (the job `restore drill (arm64)`), with a log that holds one order. Nothing checks that this order is there after the restore.
 - **Oracle VM:** not drilled. The deployment on the Oracle machine was never done.
 - **Health check:** not drilled. It has tests (`ops/tests/test_health.py`).

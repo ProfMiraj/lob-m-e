@@ -17,7 +17,7 @@ services:
     stop_grace_period: 30s  # a stop takes at most about 4 s; while the log is read at the start, it waits for that
     environment:
       LOB_LISTEN: 0.0.0.0:8080  # inside the compose network only: no port is published
-      LOB_DOMAIN: ${LOB_DOMAIN:-localhost}  # the pages of this site may send orders
+      LOB_DOMAIN: ${LOB_DOMAIN:-localhost}  # the pages of this site may open /ws/ and start a replay
       LOB_LOG_DIR: /data/event-log
       LOB_SNAPSHOT_DIR: /data/snapshots
       LOB_BENCHMARKS_FILE: /usr/local/share/lob-m-e/benchmarks/summary.json
@@ -66,7 +66,7 @@ services:
       LOB_CORE_URL: http://core:8080
       LOB_OPS_DB: /data/ops-queue.sqlite3
       LOB_OPS_AUDIT_LOG: /data/ops-audit.log
-      LOB_OPS_TOKENS: ${LOB_OPS_TOKENS:-}  # empty: every route but health is closed
+      LOB_OPS_TOKENS: ${LOB_OPS_TOKENS:-}  # empty: every route but health is closed, so nobody can trade on the pages
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}  # empty: no model
       LOB_OPS_LLM_DAILY_CALLS: ${LOB_OPS_LLM_DAILY_CALLS:-20}
     volumes:

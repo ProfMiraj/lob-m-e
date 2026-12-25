@@ -6,7 +6,7 @@ Claim boundary: portfolio/showcase system proving design, correctness and measur
 
 ## 1. Project definition
 
-A production-shaped, single-node limit order book and matching engine in C++20, with a Python research/ops layer and a finance-terminal React frontend, designed to run always-on for £0 on an Oracle Cloud Always Free Arm VM via Docker Compose and Caddy (not deployed yet). It accepts sequenced order commands for configured instruments, maintains a price-time-priority book in integer ticks, matches limit/market orders with partial fills, cancels and amends under deterministic rules including self-trade prevention and risk limits, records every decision in an append-only event log that replays to identical state, and reports book depth, trades, position and p50/p99 latency/throughput from measured benchmarks. It deliberately excludes price prediction, custody, clearing, settlement and multi-venue routing. Internally it is a modular monolith with a single-threaded deterministic matching core fed by a gateway through an SPSC ring buffer, symbol-sharded by design, Kafka downstream only as an optional profile, and an LLM operations layer at the edges that never touches matching, risk enforcement or the latency path.
+A production-shaped, single-node limit order book and matching engine in C++20, with a Python research/ops layer and a finance-terminal React frontend, designed to run always-on for £0 on an Oracle Cloud Always Free Arm VM via Docker Compose and Caddy (not deployed yet). It accepts sequenced order commands for configured instruments, maintains a price-time-priority book in integer ticks, matches limit/market orders with partial fills, cancels and amends under deterministic rules including self-trade prevention and risk limits, records every decision in an append-only event log that replays to identical state, and reports book depth, trades, position and p50/p99 latency/throughput from measured benchmarks. It deliberately excludes price prediction, custody, clearing, settlement and multi-venue routing. Internally it is a modular monolith with a single-threaded deterministic matching core fed by a gateway through an SPSC ring buffer, symbol-sharded by design, Kafka downstream only as an optional profile, and an LLM operations layer at the edges that never touches matching, risk enforcement or the latency path. The orders of the web pages go through the Python service, which has the login (D13).
 
 ## 2. First principles
 
@@ -43,6 +43,7 @@ Out of scope: prediction/alpha, custody, clearing, settlement, smart order routi
 | D10 | Kafka downstream only, optional profile, £0 guardrails | 2026-12-24 | Self-hosted KRaft single broker, off by default, short retention, capped resources. Core correctness independent of Kafka. |
 | D11 | Docker Compose + Caddy deployment | 2026-12-24 | Lighter than Coolify on 2 OCPU/12 GB, infrastructure visible in repo. Coolify rejected for overhead. |
 | D12 | React routes | 2026-12-24 | `/`, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`. |
+| D13 | Orders of the pages go through the Python service: login, one account for each person, owner check. It makes no risk decision and no matching decision | 2026-12-25 | The core has no people and no tokens, and the service has both. Rejected: a login in the C++ server, `forward_auth` in Caddy, cookies and passwords. |
 
 Tick definition: smallest allowed price step per instrument. Example tick size £0.01: £355.06 = 35506 ticks, valid; £100.005 = half-tick, rejected at gateway. Valid prices are any integer multiple of tick size.
 
@@ -92,6 +93,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 
 ### 4.6 Python research/ops layer
 - Feed/order-flow generation, replay/backtest driver, strategy simulation, benchmark harness support, analysis notebooks/scripts.
+- Order routes for people (T36): a token gives the person, the person has one account, and before each cancel and amend the service checks that the order is an open order of this account. Each person can send at most 10 order commands in any second (T38). The service is an edge: it makes no risk decision and no matching decision, and the core decides those. The pages send and read their orders only this way (T37, D13). Contract: `docs/ops-api.md`.
 - Never in matching path.
 
 ### 4.7 LLM operations layer (edges only)
@@ -99,10 +101,10 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 - Read-mostly MCP tools: show book, explain reject, search events, show replay status, show benchmark summary. Allowlist, audit log, no direct book mutation.
 - Incident automation with human-in-the-loop approval: LLM drafts, human approves in frontend, backend executes approved action and audits actor/action/time.
 - Post-trade/backtest analysis narrating measured numbers only, no invented alpha.
-- Failure isolation: LLM/retrieval/MCP down means matching continues.
+- Failure isolation: LLM/retrieval/MCP down means matching continues. The retrieval, the approval queue and the order routes are in one Python service. While it is down, matching and market data go on, but the pages cannot trade.
 
 ### 4.8 React finance-terminal frontend
-Routes locked D12. Display/interaction only, no matching or money maths beyond formatting. WebSocket snapshot + throttled diffs, sequence-gap resnapshot, stale-data indicators, tabular numerals, colour reserved for meaning.
+Routes locked D12. One login for `/trade` and `/ops` (T37); the other routes need none. Display/interaction only, no matching or money maths beyond formatting. WebSocket snapshot + throttled diffs, sequence-gap resnapshot, stale-data indicators, tabular numerals, colour reserved for meaning.
 
 Shell and design system (T22, `frontend/src/styles.css`, `frontend/src/Panel.tsx`):
 - Layout: top bar (routes, feed state), page of panels in a grid with 4px gutters, status bar. A panel is a 1px-ruled box with an uppercase title and a table. No cards, hero, rounded corners or shadows.
@@ -152,7 +154,7 @@ The property test (`core/tests/test_property.cpp`) sends seeded random command s
 
 In code (`lob::match`, `core/include/lob/matching.hpp`, T04): one template over `lob::OrderBook`. It accepts the order, fills while the best opposite price crosses, then rests a GTC limit remainder or cancels (`OrderCancelled`) the remainder of a market order, whatever its time in force, or of an IOC limit. All of one command's events carry its sequence, in emission order: accepted, trades, cancelled. The risk checks (T06) run before it; STP is checked inside its fill loop (`lob::execute`), before each fill; FOK is rejected by the risk checks.
 
-Cancel and amend in code (`lob::cancel_order`, `lob::amend_order`, same header, T05) act only on a resting order. Any other id is rejected `AlreadyTerminal` if the engine issued it and `UnknownOrder` otherwise. The engine issues order ids densely from 1, so ids 1..`last_id` were issued, and an issued id that is not resting has reached a terminal state; no list of past orders is kept. Cancel emits `OrderCancelled` with the lots left. Amend sets the new price and new total quantity (filled lots included; a total at or below the filled lots is rejected `InvalidQuantity`) under the queue-position rule above: a total no larger at the same price keeps the order's place, anything else moves it to the back of the level at its new price. If the new price crosses, the amended order trades at once as the aggressor, at resting prices, through the same loop as `match`, and its remainder rests, unless STP stops it (next paragraph). Events, all with the amend's sequence: `OrderAmended`, then one `Trade` per fill, then `OrderCancelled` after an STP stop. Account ownership of the order is not checked yet (decision pending); `detail::target` is the one place it goes.
+Cancel and amend in code (`lob::cancel_order`, `lob::amend_order`, same header, T05) act only on a resting order. Any other id is rejected `AlreadyTerminal` if the engine issued it and `UnknownOrder` otherwise. The engine issues order ids densely from 1, so ids 1..`last_id` were issued, and an issued id that is not resting has reached a terminal state; no list of past orders is kept. Cancel emits `OrderCancelled` with the lots left. Amend sets the new price and new total quantity (filled lots included; a total at or below the filled lots is rejected `InvalidQuantity`) under the queue-position rule above: a total no larger at the same price keeps the order's place, anything else moves it to the back of the level at its new price. If the new price crosses, the amended order trades at once as the aggressor, at resting prices, through the same loop as `match`, and its remainder rests, unless STP stops it (next paragraph). Events, all with the amend's sequence: `OrderAmended`, then one `Trade` per fill, then `OrderCancelled` after an STP stop. The core does not check who owns the order. The Python service checks it on its order routes (T36). A check in the core as well is #87 (T40), on hold; `detail::target` is the one place it goes.
 
 STP in code (`lob::execute`, T06). The partial self-cross rule, specified by `core/tests/test_risk.cpp` (`stp_cancel_newest`): before each fill the loop looks at the first resting order in priority on the other side (`OrderBook::front`). If it crosses and belongs to the incoming order's account, the incoming order's remainder is cancelled (`OrderCancelled`, reason `SelfTradePrevention`) and the resting order stays untouched. Fills made before that point stand. The loop never skips the own order to reach orders behind it. This holds for any type and time in force, GTC included, so a remainder never rests into a crossed book, and for an amend that crosses. A whole self-cross (the own order is first) gives `OrderAccepted` then `OrderCancelled` with the full quantity and no trade. An incoming order filled by others before it reaches its own order, or whose own order does not cross, gets no STP. The incoming order is accepted before matching, so a self-cross is a cancel, not a reject.
 
@@ -197,7 +199,7 @@ Report measured numbers only, with method:
 - Ring full: overload reject, metric and log line.
 - Kafka down: matching continues, downstream catches up from log.
 - Frontend disconnect/gap: resnapshot.
-- LLM/retrieval down: ops degraded, matching unaffected.
+- LLM or Python service down: matching and market data go on. Without the Python service, the pages cannot trade and nobody can approve an action.
 - Oracle VM reclaimed/lost: redeploy from repo, restore log/snapshot backup, replay.
 - Price drift beyond array band (B): reject outside band, no rebasing (decided 2026-12-24), tested (T20). The array covers the instrument's whole band, the band is fixed, and the core rejects a price outside it (section 7).
 - Duplicate/replayed commands: client ID + sequence idempotency checks.

@@ -58,7 +58,7 @@ Until then a restart takes longer: it applies every record after the old snapsho
 
 ## In the compose project
 
-Work in `deploy/`. `docker compose logs core` shows the lines above. Docker starts the core again after each end with an error, so one that refuses to start writes the same `fatal` line again and again: `docker compose stop core` ends that. The files are in the volumes `event-log` and `snapshots`, and `docker compose exec core lob_replay /data/event-log/DEMO.log --live-hash HASH` is the check of step 4. CI starts this project and restores a backup set into empty volumes, but it sends no order and restores no log with orders (design-doc/02, section 9). Nobody ran this `lob_replay` command in the container yet.
+Work in `deploy/`. `docker compose logs core` shows the lines above. Docker starts the core again after each end with an error, so one that refuses to start writes the same `fatal` line again and again: `docker compose stop core` ends that. The files are in the volumes `event-log` and `snapshots`, and `docker compose exec core lob_replay /data/event-log/DEMO.log --live-hash HASH` is the check of step 4. CI starts this project, sends one order and restores a backup set into empty volumes, but nothing checks that the order is there after the restore (design-doc/02, section 9). Nobody ran this `lob_replay` command in the container yet.
 
 If the volumes belong to another user, for example because an older image wrote them as root, stop the core and give them to its user, 10001:
 

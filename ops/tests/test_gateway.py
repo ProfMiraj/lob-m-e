@@ -5,6 +5,7 @@ import re
 import pytest
 from core_stand_in import StandInCore
 
+from lob_ops.core_http import ask
 from lob_ops.gateway import CoreGateway
 
 ORDER = {"symbol": "DEMO", "account": 3, "client_id": 1, "side": "buy", "type": "limit", "tif": "gtc",
@@ -42,6 +43,7 @@ def test_a_core_reject_is_the_result_with_its_reason(core):
 
 GATEWAY = "rejected by the gateway; no sequence was used"
 Q = {"symbol": "DEMO", "account": "3"}
+AMEND = {"symbol": "DEMO", "account": 3, "price": "1.01", "quantity": 4}
 
 
 @pytest.mark.parametrize("method, path, query, body, error, message", [
@@ -55,12 +57,40 @@ Q = {"symbol": "DEMO", "account": "3"}
     ("POST", "/orders", {}, {k: v for k, v in ORDER.items() if k != "tif"}, "missing_field", "missing field: tif"),
     ("POST", "/orders", {}, {**ORDER, "account": 10000, "client_id": 2}, "invalid_value", "account must be from 0 to 9999"),
     ("POST", "/orders", {}, ORDER, "duplicate_client_order_id", GATEWAY),
+    ("PATCH", "/orders/1", {}, {**AMEND, "side": "buy"}, "unknown_field", "accepted fields: symbol, account, price, quantity"),
+    ("PATCH", "/orders/1", {}, {"symbol": "DEMO", "account": 3, "quantity": 4}, "missing_field", "missing field: price"),
+    ("PATCH", "/orders/1", {}, {**AMEND, "quantity": 4.0}, "invalid_number",
+     "numbers must be integers from -9007199254740991 to 9007199254740991"),
+    ("PATCH", "/orders/x", {}, AMEND, "invalid_value", "the order id must be an integer from 0 to 9007199254740991"),
+    ("GET", "/orders", {}, None, "missing_field", "missing query parameter: account"),
+    ("GET", "/position", {"account": "3", "symbol": "DEMO"}, None, "unknown_field", "accepted query parameters: account"),
+    ("GET", "/position", {"account": "10000"}, None, "invalid_value", "account must be from 0 to 9999"),
 ])
 def test_the_stand_in_refuses_what_the_core_refuses(core, method, path, query, body, error, message):
     """The refusals of docs/api.md: nothing changed, and no sequence was used."""
     status, answer = core.answer(method, path, query, json.dumps(body).encode())
     assert (status, json.loads(answer)) == (400, {"error": error, "message": message})
     assert len(core.events) == 1 and core.orders[1]["remaining"] == 5
+
+
+def test_the_stand_in_records_each_command_and_can_go_wrong_at_each_one(core):
+    core.fault = (503, error("overload"))
+    for method, path in (("POST", "/orders"), ("PATCH", "/orders/1"), ("DELETE", "/orders/1")):
+        assert ask(method, core.url, path, 5, 1000) == core.fault
+    assert ask("GET", core.url, "/position?account=3", 5, 1000) == (200, b'{"account": 3, "position": 0}')
+    core.read_fault = b"HTTP/1.1 299 \r\n\r\nhalf"  # as it is
+    assert ask("GET", core.url, "/orders?account=3", 5, 1000) == (299, b"half")
+    assert [(method, path) for method, path, *_ in core.commands] == [
+        ("POST", "/orders"), ("PATCH", "/orders/1"), ("DELETE", "/orders/1")]
+    assert len(core.requests) == 5 and core.cancels == ["/orders/1"] and len(core.events) == 1
+
+
+def test_the_stand_in_gives_the_newest_open_orders(core):
+    core.most = 2
+    for client_id in (2, 3):
+        core.answer("POST", "/orders", {}, json.dumps({**ORDER, "client_id": client_id}).encode())
+        answer = json.loads(core.answer("GET", "/orders", {"account": "3"}, b"")[1])
+        assert ([o["order_id"] for o in answer["orders"]], answer["more"]) == ([client_id - 1, client_id], client_id > 2)
 
 
 def test_a_reject_of_the_stand_in_has_the_form_of_the_core(core):
