@@ -58,7 +58,7 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 27 tests, then `100% tests passed`.
+On the screen: 29 tests, then `100% tests passed`.
 
 > "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
@@ -124,12 +124,27 @@ On the screen: `"start_record": 0` and a `replay_hash`, then a `start_record` of
 ### 7. Start and stop the engine (terminal A)
 
 ```bash
-core/build/lob_core
+LOB_METRICS_FILE=event-log/core.prom core/build/lob_core
 ```
 
-On the screen: a line that starts with `{"event":"recovered","records":0`, then `DEMO matching thread running, event log event-log/DEMO.log`. Press Ctrl-C. Then: `ring drained, log committed, matching thread stopped (last order id 0)`.
+On the screen: two JSON lines. The first one has `"event":"recovered","records":0`, the second one has `"event":"started"`.
 
-> "This is the real process. It recovers from its log on every start, and this log is empty. The last order id is 0, because no server sends orders to it yet. That server is the next large piece."
+> "This is the real process. It recovers from its log on every start, and this log is empty. Each log line is JSON, and a test checks that no secret gets into it."
+
+Leave it running. In terminal B:
+
+```bash
+grep -E '^lob_(ring_depth|receipt_to_report)' ../event-log/core.prom
+python3 -m lob_ops.health --metrics ../event-log/core.prom
+```
+
+On the screen: `lob_ring_depth 0`, the latency quantiles with the value `NaN` and a count of 0. Then one JSON line with `"ok": true`, `"overload": false` and `"stale": false`.
+
+> "The engine writes its metrics each second, and the health check reads them. No server sends orders to it yet, so there is no latency to show, and it says so. It does not show a sample number. The tests check the latency values with real commands."
+
+Go back to terminal A and press Ctrl-C. On the screen: a line with `"event":"stopped"` and `"last_order_id":0`. In terminal B, wait 10 seconds and run the health check again. Now it says `"stale": true`.
+
+> "The process is gone, so its numbers are old, and the check says so. The server is the next large piece."
 
 ### 8. Kill the engine and recover (terminal A)
 
@@ -211,7 +226,7 @@ Then show the verdict table in [the report that compares Book A and Book B](benc
 
 > "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
 
-> "Still to come: the server and the metrics."
+> "Still to come: the server."
 
 ## When a pull request merges, change these places
 
@@ -219,7 +234,6 @@ None of this works on `main` today. The list covers this script and the [README]
 
 | When this is on `main` | Change |
 |---|---|
-| PR #62, metrics | Step 7: show the metrics and the health state. |
 | PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Remove "no server" in this script and in the README. |
 | Issues #24 and #32, trade page and approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
 
