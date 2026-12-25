@@ -1,8 +1,31 @@
 """The container files of the ops service, read as text: no test builds an image."""
+import inspect
+import re
 from fnmatch import fnmatch
 from pathlib import Path
 
+from lob_ops import drafter, service, tools
+
 OPS = Path(__file__).resolve().parents[1]
+
+
+def compose_service(name):
+    text = (OPS.parent / "deploy/docker-compose.yml").read_text()
+    return re.search(rf"^  {name}:\n((?:    .*\n)+)", text, re.M)[1]
+
+
+def test_the_ops_container_has_no_capability_and_waits_for_the_longest_request():
+    ops = compose_service("ops")
+    assert '    cap_drop: ["ALL"]\n' in ops
+    grace = int(re.search(r"^    stop_grace_period: (\d+)s\b", ops, re.M)[1])
+    core = inspect.signature(tools.HttpBackend).parameters["timeout"].default
+    # A proposal: read it, connect to the core and read the events, ask the model, write headers and body, close.
+    assert grace > service.READ_SECONDS + 2 * core + drafter.TIMEOUT + 2 * service.WRITE_SECONDS + 1
+
+
+def test_the_base_image_is_pinned():
+    first = (OPS / "Dockerfile").read_text().splitlines()[0]
+    assert re.fullmatch(r"FROM python:3\.12\.\d+-slim-\w+@sha256:[0-9a-f]{64}", first)
 
 
 def in_image(path):

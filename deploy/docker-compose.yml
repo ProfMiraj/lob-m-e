@@ -52,7 +52,9 @@ services:
     image: lob-m-e/ops:local
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
     user: "10001:10001"  # owns /data in the image
+    stop_grace_period: 60s  # longer than the longest request, so a stop does not cut a send to the core
     environment:
       LOB_OPS_LISTEN: 0.0.0.0:8000
       LOB_CORE_URL: http://core:8080
