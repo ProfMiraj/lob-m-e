@@ -145,11 +145,13 @@ On the screen, in a few seconds: three cycles. Each one shows `Killed`, a `recov
 
 ### 9. Show the web terminal (browser)
 
-Open `http://localhost:5173/design`. Then press `2`, and then `1`.
+Open `http://localhost:5173/design`. Then press `2`, `1` and `3`.
 
-On the screen: the design documents and the decision log D1 to D12. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right. Then the Overview page, where the core is `UNREACHABLE`.
+On the screen: the design documents, the decision log D1 to D12 and the failure modes. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right. Then the Overview page, where the core is `UNREACHABLE`. Then the Trade page, with the order form and no orders. Do not send an order: no server can answer it.
 
-> "The design page shows the real design documents. The Book and Overview pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no connection. They never show sample numbers."
+> "The design page shows the real design documents. The other pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no data. They never show sample numbers."
+
+The keys `4`, `5` and `6` open the Replay, Benchmarks and Ops pages. Without a server, each one shows only `NO DATA` and the reason.
 
 ### 10. Call the read-only tools (terminal B)
 
@@ -220,7 +222,7 @@ None of this works on `main` today. The list covers this script and the [README]
 | When this is on `main` | Change |
 |---|---|
 | PR #62, metrics | Step 7: show the metrics and the health state. |
-| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Remove "no server" in this script and in the README. |
-| Issues #24 and #32, trade page and approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
+| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Enter an order on `/trade`, and one with the price `20000.00` to show a reject reason. Run a replay on `/replay`. Show `/benchmarks`. Remove "no server" in this script and in the README. |
+| Issue #32, the ops service | Step 11: approve on the `/ops` page. |
 
 The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.
