@@ -132,7 +132,7 @@ Both ways, all 5 runs together: the median of the runs, then the lowest and the 
 ## The load of the pages, in the containers
 
 20 people have an open trade page, each with a read of the open orders every 2 seconds. One person sends 10 orders a second. All of
-it goes for 60 seconds through Caddy to the ops service, which has 0.2 CPU and 128 MiB there (`deploy/docker-compose.yml`).
+it goes for 60 seconds through Caddy to the ops service, which has 0.2 CPU and 1 GiB of memory there (`deploy/docker-compose.yml`).
 
 On an x86 runner (the job "compose config, caps, up, health"):
 
