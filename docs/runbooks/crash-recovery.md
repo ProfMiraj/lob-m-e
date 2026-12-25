@@ -1,0 +1,77 @@
+# Crash recovery (T12)
+
+`lob_core` recovers on every start, before anything can send it an order. How it works and why: design-doc/02 6.4.
+
+## Restart after a crash
+
+1. Make sure that the old `lob_core` process is gone. Recovery can cut the end of the log, so two processes must never share a log.
+2. Start `lob_core` with the same `LOB_LOG_DIR` and `LOB_SNAPSHOT_DIR`.
+3. Wait for this line on stdout. The drill record below has real ones:
+
+   ```json
+   {"ts":"UTC","level":"info","event":"recovered","records":RECORDS,"last_sequence":SEQUENCE,"snapshot_record":SNAPSHOT,"cut_bytes":CUT,"recovery_us":TIME,"state_hash":"HASH"}
+   ```
+
+   The gateway may open only after this line. `recovery_us` is the recovery time: from the start of recovery until the matching thread runs. `snapshot_record` is the log record where the snapshot was taken, and 0 means a replay from record 1. `cut_bytes` is the size of the unfinished write that was removed from the end of the log. Nothing in it was acknowledged.
+4. To check the state again without trust in the snapshot, replay the whole log. Exit code 0 means that the state is the same:
+
+   ```bash
+   lob_replay "$LOB_LOG_DIR/DEMO.log" --live-hash HASH
+   ```
+
+   Do this before new orders arrive: they change the state.
+
+## When `lob_core` refuses to start
+
+It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exits with 1 and changes no file. Each reason means that acknowledged orders may be missing, so there is no automatic repair. First copy both directories to a safe place.
+
+| Message | Meaning | Action |
+|---|---|---|
+| `is damaged after record N` | The log holds bytes that are not a valid record: a disk or copy fault, or a power loss that left garbage in the last write. A crash of the process alone cannot cause it | After a power loss, first check if record N is the last one that a client had an answer for. If it is, only the last write is bad, and the log up to the byte in the message is complete. Else restore the last backup (deploy/ORACLE.md, section 7). Orders acknowledged after that backup are lost |
+| `committed records are missing` | The log ends before the snapshot was taken, or it is gone | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log |
+| `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
+
+A line with `"event":"snapshot_refused"` is not a refusal to start. The snapshot was invalid, so it was not used, and the state is complete. The engine replaces the snapshot later.
+
+To start with an empty book on purpose, move the log and the snapshot away together.
+
+## Drill
+
+```bash
+cmake -S core -B build && cmake --build build
+sh docs/runbooks/crash-recovery-drill.sh build > drill.txt; echo $?; cat drill.txt
+```
+
+`ctest` runs the same script (`crash_recovery_drill`). It works in a temp directory and never touches a live log. It repeats these steps three times on one log:
+
+1. Start an engine under a load that keeps its ring full. The client's side writes each execution report to a file as it arrives. Each report in that file is an acknowledgement.
+2. When the file is long enough and a snapshot exists, kill the process with `SIGKILL`.
+3. Start `lob_core` on the same files. It must print the `recovered` line and start from the snapshot.
+4. Compare the client's file with the log: every report must be there, in the same order, with the same values.
+5. Replay the whole log from record 1 with `lob_replay`. Its state hash must equal the one that `lob_core` printed.
+
+Then the script changes one byte of the log and starts `lob_core` again. It must refuse and exit with 1.
+
+What the drill does not prove: `SIGKILL` stops the process, not the machine, so the kernel still writes what the process gave it. A power loss can also tear the last write. If the write is cut short, recovery works: `test_recovery` cuts a log at every byte of its last 10 commands and recovers each one. If the disk leaves zeros or garbage in the last write instead, `lob_core` cannot tell that from damage, so it refuses to start (see the table above). No test cuts the power of a real disk.
+
+## Drill record
+
+One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The output of the script, unchanged. `lob_core` had no `ts` and `level` in its lines then (added in T28):
+
+```text
+crash recovery drill, 2026-12-24T22:37:30Z, Darwin arm64
+cycle 1: {"event":"recovered","records":34612,"last_sequence":24256,"snapshot_record":30071,"cut_bytes":0,"recovery_us":35373,"state_hash":"da2f43302eb25560"}
+42224 acknowledgements, sequences 1 to 24192, all in the recovered log, which ends at sequence 24256
+cycle 1: a full replay from record 1 gives the same state hash
+cycle 2: {"event":"recovered","records":74680,"last_sequence":52160,"snapshot_record":70024,"cut_bytes":0,"recovery_us":124311,"state_hash":"364d5a5cd2cd9dd6"}
+49041 acknowledgements, sequences 24257 to 52098, all in the recovered log, which ends at sequence 52160
+cycle 2: a full replay from record 1 gives the same state hash
+cycle 3: {"event":"recovered","records":156585,"last_sequence":109120,"snapshot_record":150058,"cut_bytes":0,"recovery_us":217112,"state_hash":"da14bce96b9dfbc2"}
+100567 acknowledgements, sequences 52161 to 109076, all in the recovered log, which ends at sequence 109120
+cycle 3: a full replay from record 1 gives the same state hash
+commit 882f85d8fe1a2f382281061f9d31a67b23a3824f
+damaged log: lob_core refused to start and exited with 1
+DRILL PASSED
+```
+
+Recovery took 35 ms, 124 ms and 217 ms for logs of 34,612, 74,680 and 156,585 records. These are three single measurements on a busy machine, not a benchmark. No kill in this run left a torn write (`cut_bytes` is 0). `test_recovery` covers torn writes.

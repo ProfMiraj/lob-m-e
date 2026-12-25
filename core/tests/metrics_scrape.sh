@@ -10,7 +10,7 @@ pid=
 trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$dir"' EXIT
 mkdir "$dir/log"
 secret=canary-7f3a9e1d
-LOB_LOG_DIR="$dir/log" LOB_METRICS_FILE="$dir/core.prom" LOB_TEST_SECRET=$secret \
+LOB_LOG_DIR="$dir/log" LOB_SNAPSHOT_DIR="$dir/snap" LOB_METRICS_FILE="$dir/core.prom" LOB_TEST_SECRET=$secret \
   AWS_SECRET_ACCESS_KEY=$secret "$bin" >"$dir/out" 2>"$dir/err" &
 pid=$!
 i=0
@@ -40,6 +40,7 @@ grep -q '"event":"stopped","signal":15' "$dir/out"
 json='^\{"ts":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z","level":"(info|warn|error)","event":"[a-z_]+"(,"[a-z_]+":("[^"\\]*"|-?[0-9]+))*\}$'
 if grep -vE "$json" "$dir/out"; then echo "not a JSON log line (above)"; exit 1; fi
 keys='ts|level|event|version|symbol|event_log|metrics_file|signal|last_order_id|last_sequence'
+keys="$keys|records|snapshot_record|cut_bytes|recovery_us|state_hash"
 if grep -oE '"[a-z_]+":' "$dir/out" | tr -d '":' | sort -u | grep -vxE "$keys"; then
   echo "unexpected log key (above)"; exit 1
 fi

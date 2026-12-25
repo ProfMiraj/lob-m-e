@@ -11,18 +11,32 @@ namespace {
 // shortcut: fixed batch; it bounds how long a batch's first command waits for its ack. Size it
 // from the T18 benchmark.
 constexpr std::size_t kMaxBatch = 64;
+// Log records between snapshots (T12): how many a restart re-runs through the matching code.
+// shortcut: fixed, and the matching thread waits for the write; measure the wait, and move the
+// write off the thread if it shows.
+constexpr std::uint64_t kSnapshotEvery = 10'000;
+#ifndef LOB_BOOK_B
+// shortcut: instruments have no config version yet; store it here when they do.
+constexpr std::uint64_t kConfigVersion = 1;
+#endif
 }  // namespace
 
 Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
-               const std::filesystem::path& log_file, ReportSink sink)
+               const std::filesystem::path& log_file, ReportSink sink, State state,
+               std::filesystem::path snapshot_file)
     : instrument_(std::move(instrument)),
       ring_(ring),
       log_(log_file, instrument_.symbol),
-      sink_(std::move(sink)) {
-  if (log_.committed() != 0)
-    throw std::runtime_error("event log " + log_file.string() + " already holds " +
-                             std::to_string(log_.committed()) +
-                             " records; resuming from it is recovery (T12)");
+      sink_(std::move(sink)),
+      state_(std::move(state)),
+      snapshot_file_(std::move(snapshot_file)) {
+  if (log_.committed() != state_.record)
+    throw std::runtime_error("event log " + log_file.string() + " holds " +
+                             std::to_string(log_.committed()) + " records, the state covers " +
+                             std::to_string(state_.record) + "; recover from the log first (T12)");
+  for (const Side side : {Side::Buy, Side::Sell})
+    for (const Order& o : state_.book.orders(side))
+      owners_.emplace(o.id, Owner{o.account, o.client_id});
   thread_ = std::thread([this] { run(); });
 }
 
@@ -56,9 +70,18 @@ std::size_t Engine::batch() {
     process(*c);
   }
   if (n == 0) return 0;
+  const std::uint64_t before = log_.committed();
   log_.commit();
   for (const ExecutionReport& r : pending_) sink_(r);
   pending_.clear();
+  // At each multiple of kSnapshotEvery, so restarts do not put it off; after the reports, so they
+  // do not wait for it. A failed write is fail-stop, as for the log.
+  if (!snapshot_file_.empty() && log_.committed() / kSnapshotEvery != before / kSnapshotEvery)
+#ifdef LOB_BOOK_B
+    throw std::logic_error("Book B has no snapshots");  // never runs: no caller can pass a file
+#else
+    snapshot::write(snapshot_file_, state_, log_, kConfigVersion);
+#endif
   return n;
 }
 
@@ -67,11 +90,12 @@ void Engine::process(const Command& c) {
   std::visit(
       [&](const auto& x) {
         // Dense ids: each NewOrder takes the next one, rejected or not.
-        if constexpr (std::is_same_v<std::decay_t<decltype(x)>, NewOrder>) ++last_id_;
-        submit(book_, risk_, instrument_, x, last_id_, events_);
+        if constexpr (std::is_same_v<std::decay_t<decltype(x)>, NewOrder>) ++state_.last_id;
+        submit(state_.book, state_.risk, instrument_, x, state_.last_id, events_);
+        state_.sequence = x.sequence;
       },
       c);
-  log_.append(events_);
+  state_.record = log_.append(events_);
   for (const Event& e : events_) report(e);
 }
 
@@ -99,7 +123,7 @@ void Engine::report(const Event& e) {
   } else {
     // A rejected command changed nothing: an order it names keeps what it had open.
     const auto& r = std::get<OrderRejected>(e);
-    const Order* o = book_.find(r.order_id);
+    const Order* o = state_.book.find(r.order_id);
     pending_.push_back({ReportKind::Rejected, seq, r.account, r.client_id, r.order_id, 0, 0,
                         o ? o->remaining : 0, r.reason});
   }

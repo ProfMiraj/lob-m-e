@@ -20,10 +20,30 @@ target_compile_features(lob_headers INTERFACE cxx_std_20)
 add_library(lob_gateway STATIC src/gateway/price_convert.cpp src/gateway/gateway.cpp)
 target_include_directories(lob_gateway PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_gateway PUBLIC lob_headers)
-# Event log (T09): file I/O, so outside core/include like the gateway.
-add_library(lob_log STATIC src/log/event_log.cpp)
+# Event log (T09), snapshot (T10), replay (T11) and recovery (T12): file I/O, so outside
+# core/include like the gateway.
+add_library(lob_log STATIC src/log/event_log.cpp src/log/snapshot.cpp src/log/replay.cpp
+            src/log/recovery.cpp)
 target_include_directories(lob_log PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lob_log PUBLIC lob_headers)
+# The commit that lob_replay and lob_bench record with their results, "-dirty" if a tracked file has
+# changes. shortcut: read at configure time, so a rebuild without a reconfigure keeps the old one; CI
+# configures each run, and a recorded benchmark needs a fresh build directory (bench/README.md).
+execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE LOB_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE git_failed ERROR_QUIET)
+execute_process(COMMAND git status --porcelain --untracked-files=no
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                OUTPUT_VARIABLE git_changes ERROR_QUIET)
+if(git_failed OR NOT LOB_GIT_SHA)
+  set(LOB_GIT_SHA unknown)
+elseif(git_changes)
+  string(APPEND LOB_GIT_SHA "-dirty")
+endif()
+# Replay report CLI (T11).
+add_executable(lob_replay src/replay_main.cpp)
+target_link_libraries(lob_replay PRIVATE lob_log)
+target_compile_definitions(lob_replay PRIVATE LOB_GIT_SHA="${LOB_GIT_SHA}")
 find_package(Threads REQUIRED)
 # Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
 add_library(lob_engine STATIC src/engine/engine.cpp)
@@ -33,6 +53,30 @@ add_library(lob_metrics STATIC src/metrics/metrics.cpp src/metrics/log.cpp)
 target_link_libraries(lob_metrics PUBLIC lob_engine)
 add_executable(lob_core src/main.cpp)
 target_link_libraries(lob_core PRIVATE lob_engine lob_metrics)
+# Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
+# The method fields come from here.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
+string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type_upper}}" bench_flags)
+if(LOB_SANITIZE)
+  string(APPEND bench_flags " -fsanitize=${LOB_SANITIZE}")
+endif()
+# Book B's engine (T21): the same source with LOB_BOOK_B, which selects ArrayBook (engine.hpp).
+# For the benchmark only: lob_core keeps Book A. Never link both engines into one program.
+add_library(lob_engine_b STATIC src/engine/engine.cpp)
+target_link_libraries(lob_engine_b PUBLIC lob_gateway lob_log Threads::Threads)
+target_compile_definitions(lob_engine_b PUBLIC LOB_BOOK_B)
+# lob_bench runs Book A and lob_bench_b runs Book B: same sources, same flags.
+foreach(b "" _b)
+  add_library(lob_bench_lib${b} STATIC bench/workload.cpp bench/bench.cpp)
+  target_include_directories(lob_bench_lib${b} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(lob_bench_lib${b} PUBLIC lob_engine${b})
+  target_compile_definitions(lob_bench_lib${b} PRIVATE
+    "LOB_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
+    "LOB_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\"" "LOB_FLAGS=\"${bench_flags}\""
+    "LOB_GIT_SHA=\"${LOB_GIT_SHA}\"")
+  add_executable(lob_bench${b} bench/main.cpp)
+  target_link_libraries(lob_bench${b} PRIVATE lob_bench_lib${b})
+endforeach()
 enable_testing()
 # New tests need no CMake edit: just add core/tests/test_<name>.cpp (ctest name <name>).
 file(GLOB LOB_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
@@ -46,14 +90,34 @@ foreach(src ${LOB_TEST_SOURCES})
   add_test(NAME ${name} COMMAND ${exe})
   list(APPEND LOB_TEST_TARGETS ${exe})
 endforeach()
+# Fails test_array_book if an emptied side of Book B scans the band (emptied_side_is_not_scanned).
+set_tests_properties(array_book PROPERTIES TIMEOUT 60)
 target_link_libraries(test_event_log PRIVATE lob_log)
+target_link_libraries(test_snapshot PRIVATE lob_log)
+# T11 clause 2 runs the CLI; its report stays in the build directory as the artefact.
+target_link_libraries(test_replay PRIVATE lob_log)
+add_dependencies(test_replay lob_replay)
+target_compile_definitions(test_replay PRIVATE LOB_REPLAY_EXE="$<TARGET_FILE:lob_replay>"
+                           LOB_REPLAY_REPORT="${CMAKE_BINARY_DIR}/replay-report.json")
 target_link_libraries(test_engine PRIVATE lob_engine)
 target_link_libraries(test_metrics PRIVATE lob_metrics)
 # The binary itself: metrics scrape, ops health check and log inspection (T28).
 add_test(NAME metrics_scrape COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics_scrape.sh
          $<TARGET_FILE:lob_core> ${CMAKE_CURRENT_SOURCE_DIR}/../ops)
+target_link_libraries(test_recovery PRIVATE lob_engine)
+# T12: the runbook's scripted kill and restart, on the binaries of this build.
+add_test(NAME crash_recovery_drill
+         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../docs/runbooks/crash-recovery-drill.sh
+                 $<TARGET_FILE_DIR:lob_core>)
+set_tests_properties(crash_recovery_drill PROPERTIES TIMEOUT 300)
+target_link_libraries(test_bench PRIVATE lob_bench_lib)
+# test_bench.cpp again, on Book B (T21): it must give the same pinned streams and counts.
+add_executable(test_bench_b tests/test_bench.cpp)
+target_link_libraries(test_bench_b PRIVATE lob_bench_lib_b)
+add_test(NAME bench_b COMMAND test_bench_b)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine lob_metrics ${LOB_TEST_TARGETS})
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_metrics lob_replay lob_bench_lib
+            lob_bench ${LOB_TEST_TARGETS} lob_engine_b lob_bench_lib_b lob_bench_b test_bench_b)
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()
@@ -65,3 +129,12 @@ add_test(NAME no_float_audit_catches_fixture
          COMMAND sh ${audit} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/float_header)
 set_tests_properties(no_float_audit_catches_fixture PROPERTIES
                      PASS_REGULAR_EXPRESSION "floating point found \\(6 lines\\)")
+# Determinism (T11): core/include reads no clock, random source, environment or file. The audit
+# must pass there and catch every violation in the fixture (10 lines), with no false positives.
+set(det_audit ${CMAKE_CURRENT_SOURCE_DIR}/tests/determinism_audit.sh)
+add_test(NAME core_reads_no_clock_random_env_or_files
+         COMMAND sh ${det_audit} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_test(NAME determinism_audit_catches_fixture
+         COMMAND sh ${det_audit} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/nondeterministic_header)
+set_tests_properties(determinism_audit_catches_fixture PROPERTIES
+                     PASS_REGULAR_EXPRESSION "nondeterminism found \\(10 lines\\)")

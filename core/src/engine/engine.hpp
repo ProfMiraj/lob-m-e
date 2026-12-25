@@ -7,11 +7,32 @@
 #include <functional>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "gateway/gateway.hpp"
-#include "lob/risk.hpp"
+#include "lob/array_book.hpp"
 #include "log/event_log.hpp"
+#include "log/snapshot.hpp"
 namespace lob::engine {
+// The book type, fixed at compile time: Book A. Only the benchmark's Book B targets (T21,
+// CMakeLists.txt) define LOB_BOOK_B.
+#ifdef LOB_BOOK_B
+using Book = ArrayBook;
+inline Book make_book(const Instrument& ins) { return Book(ins.band); }
+// The fields of snapshot::State that Engine uses, with Book B. The log library holds Book A, so
+// this engine has no recovery and no snapshots.
+struct State {
+  Book book;
+  RiskState risk{};
+  OrderId last_id{0};
+  std::uint64_t record{0};
+  Sequence sequence{0};
+};
+#else
+using Book = MapBook;
+inline Book make_book(const Instrument&) { return {}; }
+using State = snapshot::State;
+#endif
 // What an order's owner is told, derived from one event. A Trade gives two, aggressor first.
 enum class ReportKind : std::uint8_t { Accepted, Rejected, Fill, Cancelled, Amended, Expired };
 struct ExecutionReport {
@@ -32,12 +53,25 @@ struct ExecutionReport {
 using ReportSink = std::function<void(const ExecutionReport&)>;
 
 class Engine {
- public:
-  // Opens the event log at log_file and starts the matching thread. Throws what
-  // eventlog::Writer throws, and std::runtime_error if the log already holds records: resuming
-  // order ids and sequences from a log is recovery (T12).
+#ifdef LOB_BOOK_B
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
-         ReportSink sink);
+         ReportSink sink, State state, std::filesystem::path snapshot_file);
+
+ public:
+  // Book B: a new log and an empty book on the instrument's band. The constructor above is private,
+  // so a call that passes a recovered state or a snapshot file does not compile.
+  Engine(Instrument ins, gateway::CommandRing& ring, const std::filesystem::path& log_file,
+         ReportSink sink)
+      : Engine(ins, ring, log_file, std::move(sink), State{make_book(ins)}, {}) {}
+#else
+ public:
+  // Opens the event log at log_file and starts the matching thread from state: the default for a
+  // new log, recovery::recover's for one that holds records (T12). With a snapshot_file, the
+  // thread replaces it as the log grows (design-doc/02 6.4). Throws what eventlog::Writer throws,
+  // and std::runtime_error if state does not cover the whole log.
+  Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
+         ReportSink sink, State state = {}, std::filesystem::path snapshot_file = {});
+#endif
   ~Engine() { stop(); }
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
@@ -47,7 +81,7 @@ class Engine {
   void stop();
   // The last order id issued (ids are 1, 2, 3...: one per NewOrder, rejected ones included).
   // Read it only after stop().
-  OrderId last_id() const { return last_id_; }
+  OrderId last_id() const { return state_.last_id; }
 
  private:
   struct Owner {
@@ -63,13 +97,16 @@ class Engine {
   gateway::CommandRing& ring_;
   eventlog::Writer log_;
   ReportSink sink_;
-  MapBook book_;
-  RiskState risk_;
-  OrderId last_id_{0};
+  State state_;  // book, risk state, last order id, and the log record they stand at
+  std::filesystem::path snapshot_file_;
   std::unordered_map<OrderId, Owner> owners_;  // orders still open: events name only their id
   std::vector<Event> events_;                  // of the command being processed
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit
   std::atomic<bool> stopping_{false};
   std::thread thread_;
+
+ public:
+  // The type of the book that state_ holds. A benchmark result takes its book's name from here.
+  using Book = decltype(state_.book);
 };
 }  // namespace lob::engine

@@ -1,7 +1,7 @@
-// lob_core: runs the matching engine for one instrument until SIGINT or SIGTERM, then stops it
-// cleanly (design-doc/02 6.2). Requests reach its ring through the API edge (T17); until then
-// nothing feeds it. Logs are JSON lines on stdout (T28). With LOB_METRICS_FILE set, a metrics
-// snapshot is written there every second.
+// lob_core: recovers one instrument's state from its snapshot and event log, runs its matching
+// engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
+// its ring through the API edge (T17); until then nothing feeds it. Logs are JSON lines on stdout
+// (T28). With LOB_METRICS_FILE set, a metrics snapshot is written there every second.
 #include <pthread.h>
 #include <chrono>
 #include <condition_variable>
@@ -17,6 +17,7 @@
 #include <thread>
 #include <utility>
 #include "engine/engine.hpp"
+#include "log/recovery.hpp"
 #include "metrics/log.hpp"
 #include "metrics/metrics.hpp"
 namespace {
@@ -100,11 +101,30 @@ int main() {
   try {
     auto ring = std::make_unique<lob::gateway::CommandRing>();  // slots are inline: heap
     const auto log = lob::eventlog::default_dir() / (ins.symbol + ".log");
+    const auto snapshot = lob::snapshot::default_dir() / (ins.symbol + ".snap");
+    // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
+    const auto start = std::chrono::steady_clock::now();
+    auto recovered = lob::recovery::recover(log, snapshot);
     lob::metrics::Metrics metrics(lob::logjson::now_ns());
-    // T17 routes the reports to the requesters, and counts gateway rejects in metrics.
-    lob::engine::Engine engine(ins, *ring, log, [&metrics](const lob::engine::ExecutionReport& r) {
-      metrics.on_report(r, lob::logjson::now_ns());
-    });
+    // T17 routes the reports to the requesters, counts gateway rejects in metrics, and starts its
+    // gateway at last_sequence + 1.
+    lob::engine::Engine engine(
+        ins, *ring, log,
+        [&metrics](const lob::engine::ExecutionReport& r) {
+          metrics.on_report(r, lob::logjson::now_ns());
+        },
+        std::move(recovered.state), snapshot);
+    const auto took = std::chrono::steady_clock::now() - start;
+    lob::logjson::write(
+        "info", "recovered",
+        {{"records", static_cast<std::int64_t>(recovered.records)},
+         {"last_sequence", static_cast<std::int64_t>(recovered.last_sequence)},
+         {"snapshot_record", static_cast<std::int64_t>(recovered.snapshot_record)},
+         {"cut_bytes", static_cast<std::int64_t>(recovered.cut_bytes)},
+         {"recovery_us", std::chrono::duration_cast<std::chrono::microseconds>(took).count()},
+         {"state_hash", recovered.state_hash}});
+    if (!recovered.snapshot_refused.empty())  // the whole log was replayed instead
+      lob::logjson::write("warn", "snapshot_refused", {{"what", recovered.snapshot_refused}});
     const char* metrics_file = std::getenv("LOB_METRICS_FILE");
     std::unique_ptr<MetricsWriter> writer;
     if (metrics_file && *metrics_file)

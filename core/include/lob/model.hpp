@@ -76,6 +76,14 @@ struct Order {
   bool operator==(const Order&) const = default;
 };
 static_assert(std::is_trivially_copyable_v<Order>);
+// Calls f on every field of o in declaration order: the one list the snapshot (T10) and the state
+// hash (T11) write. A field added to Order must be added here; the size check is the reminder.
+template <class O, class F>
+constexpr void order_fields(O& o, F&& f) {
+  f(o.id); f(o.client_id); f(o.account); f(o.side); f(o.type); f(o.tif); f(o.price);
+  f(o.quantity); f(o.remaining); f(o.sequence); f(o.ingress_ns); f(o.state);
+}
+static_assert(sizeof(Order) == 88);
 constexpr Order to_order(const NewOrder& c, OrderId id) {
   return {id, c.client_id, c.account, c.side, c.type, c.tif, c.price, c.quantity, c.quantity,
           c.sequence, c.ingress_ns};
