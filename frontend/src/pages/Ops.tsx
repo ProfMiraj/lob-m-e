@@ -98,7 +98,8 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
         <tr>
           <td>Events</td>
           <td className="text">
-            {events.length === 0 ? 'NONE' : events.map((e, i) => <div key={i}>{JSON.stringify(e)}</div>)}
+            {events.length === 0 && (typeof order_id === 'number' ? "NONE IN THE CORE'S MEMORY (AT MOST THE NEWEST 100)" : 'NONE')}
+            {events.map((e, i) => <div key={i}>{JSON.stringify(e)}</div>)}
             {otherOrder && <div className="warn">{`THESE EVENTS ARE OF ORDER ${order_id}. THE ACTION IS ON ORDER ${target}.`}</div>}
           </td>
         </tr>

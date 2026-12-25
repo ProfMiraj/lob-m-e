@@ -116,12 +116,15 @@ def get_book(be: Backend, args: dict) -> dict:
     return be.book(_str(args, "symbol", True), _int(args, "depth", 10, 1, 100))
 
 
+EVENT_LIMIT = 100  # the newest ones, if the caller gives no limit
+
+
 def search_events(be: Backend, args: dict) -> list[dict]:
     """Events from the log filtered by order, account, type or sequence range (read-only)."""
     return be.events(
         order_id=_int(args, "order_id"), account=_int(args, "account"), type=_str(args, "type"),
         from_seq=_int(args, "from_seq"), to_seq=_int(args, "to_seq"),
-        limit=_int(args, "limit", 100, 1, 1000),
+        limit=_int(args, "limit", EVENT_LIMIT, 1, 1000),
     )
 
 

@@ -80,7 +80,7 @@ GET /ops-api/health
 | `title` | string, required | 1 to 200 characters |
 | `summary` | string, required | 1 to 4000 characters |
 | `query` | string | 1 to 500 characters. The service searches the documents with it, and cites up to 3 sections |
-| `order_id` | integer | 0 to 9007199254740991. The service reads the events of this order from the core |
+| `order_id` | integer | 0 to 9007199254740991. The service reads the newest 100 events of this order from the core. The core has only its last 10,000 records in memory, so an old order can show no event and still rest |
 | `action` | object or `null` | below. `null` or no field: an incident note, with nothing to send |
 
 The one action is `cancel_order`, with exactly two integers: `order_id`, from 0 to 9007199254740991, and

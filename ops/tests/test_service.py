@@ -208,6 +208,20 @@ def test_proposals_are_newest_first_with_the_events_of_the_order(api):
     assert listed[0]["evidence"]["events"][0]["type"] == "OrderAccepted" and listed[1]["evidence"]["events"] == []
 
 
+def test_the_evidence_says_when_it_can_be_incomplete(api, core):
+    """The core has its last 10,000 records in memory, and gives 100 of an order: an old order can show no event."""
+    evidence = lambda order_id: re.search(r"Evidence: (.*?); docs: ", api.propose(order_id=order_id)["summary"])[1]
+    assert evidence(99) == "0 event(s) of order 99 in the core's memory (at most the newest 100)"
+    for _ in range(98):
+        core._event("OrderAmended", 1, 3, 1)
+    assert evidence(1) == "99 event(s) of order 1"
+    for _ in range(5):
+        core._event("OrderAmended", 1, 3, 1)
+    assert evidence(1) == "100 event(s) of order 1 in the core's memory (at most the newest 100)"
+    events = api("GET", "/ops-api/proposals")[1]["proposals"][0]["evidence"]["events"]
+    assert [e["record"] for e in events] == list(range(5, 105))
+
+
 def test_nothing_is_proposed_when_the_core_is_down(audit):
     core = StandInCore()
     core.close()

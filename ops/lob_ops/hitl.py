@@ -66,8 +66,10 @@ class TemplateDrafter:
     def write(self, trigger: dict, evidence: dict) -> tuple[str, str]:
         cites = "; ".join(evidence["citations"]) or "none"
         note = " Retrieval below gate: verify by hand." if evidence["low_confidence"] else ""
-        order = evidence["order_id"]
-        events = "no order was looked up" if order is None else f"{len(evidence['events'])} event(s) of order {order}"
+        order, n = evidence["order_id"], len(evidence["events"])
+        events = "no order was looked up" if order is None else f"{n} event(s) of order {order}"
+        if order is not None and n in (0, tools.EVENT_LIMIT):  # the log can hold more: 0 is not "no such order"
+            events += f" in the core's memory (at most the newest {tools.EVENT_LIMIT})"
         return trigger["title"], f"{trigger['summary']} Evidence: {events}; docs: {cites}.{note}"
 
 
