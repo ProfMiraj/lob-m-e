@@ -32,11 +32,12 @@ from lob_ops.store import Store
 
 log = logging.getLogger("lob_ops")
 
-# Actions a proposal may carry, with their argument names. None = incident note, nothing to execute.
-ACTIONS = {"cancel_order": ("order_id", "account")}
+MAX_ARG = (1 << 53) - 1  # integer args are ids: the core's bound, and exact in the browser that shows them
+# Actions a proposal may carry, with the largest value of each argument (docs/api.md). None = incident note, nothing
+# to execute.
+ACTIONS = {"cancel_order": {"order_id": MAX_ARG, "account": 9999}}
 MACHINE_ACTORS = frozenset({"llm", "drafter", "system", "mcp-client", "unknown"})
 APPROVAL_TTL = 15 * 60  # seconds an approval stays good for; past it, execute voids the proposal: draft it again
-MAX_ARG = (1 << 53) - 1  # integer args are ids: the core's bound, and exact in the browser that shows them
 LIST_LIMIT = 200  # shortcut: list() gives the newest 200 only, add paging when a queue grows past that
 # Stored before the send, so this is what a restart finds if the service stopped during it.
 INTERRUPTED = {"status": "unknown", "reason": "interrupted",
@@ -133,9 +134,11 @@ def _check_action(action: Any) -> None:
     name, args = action["name"], action["args"]
     if not isinstance(name, str) or name not in ACTIONS:
         raise InvalidAction(f"the action is not allowlisted; allowed: {', '.join(ACTIONS)}")
-    if (not isinstance(args, dict) or set(args) != set(ACTIONS[name])
-            or not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_ARG for v in args.values())):
-        raise InvalidAction(f"{name} needs exactly the integer args {', '.join(ACTIONS[name])}, from 0 to {MAX_ARG}")
+    limits = ACTIONS[name]
+    if (not isinstance(args, dict) or set(args) != set(limits)
+            or not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= limits[k] for k, v in args.items())):
+        raise InvalidAction(f"{name} needs exactly these integers: "
+                            + ", ".join(f"{k} from 0 to {limit}" for k, limit in limits.items()))
 
 
 class Queue:

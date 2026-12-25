@@ -83,7 +83,8 @@ GET /ops-api/health
 | `order_id` | integer | 0 to 9007199254740991. The service reads the events of this order from the core |
 | `action` | object or `null` | below. `null` or no field: an incident note, with nothing to send |
 
-The one action is `cancel_order`, with exactly the integers `order_id` and `account`:
+The one action is `cancel_order`, with exactly two integers: `order_id`, from 0 to 9007199254740991, and
+`account`, from 0 to 9999, as in the core:
 
 ```request as alice
 POST /ops-api/proposals

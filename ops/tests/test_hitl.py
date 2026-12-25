@@ -253,6 +253,18 @@ def test_out_of_range_args_are_refused_and_audited(audit):
     assert recs[-1]["attempted"] == {"head": "", "length": 0}
 
 
+def test_an_account_that_the_core_cannot_have_is_refused(audit):
+    """Else a person approves it, and the core refuses it."""
+    q = queue(FakeGateway())
+    cancel = lambda account: {"name": "cancel_order", "args": {"order_id": 7, "account": account}}
+    p = q.draft({**TRIGGER, "action": cancel(9999)})
+    for step in (lambda: q.draft({**TRIGGER, "action": cancel(10_000)}), lambda: q.edit(p.id, "bob", cancel(10_000))):
+        with pytest.raises(hitl.InvalidAction, match="account from 0 to 9999"):
+            step()
+    assert p.action == cancel(9999)
+    q.draft({**TRIGGER, "action": {"name": "cancel_order", "args": {"order_id": hitl.MAX_ARG, "account": 0}}})
+
+
 def test_huge_proposal_id_is_capped_in_audit(audit):
     q = queue(FakeGateway())
     with pytest.raises(hitl.HitlError):
