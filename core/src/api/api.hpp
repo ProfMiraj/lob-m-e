@@ -31,6 +31,9 @@ inline constexpr std::chrono::milliseconds kReportTimeout{2000};
 // own when requests carry a login.
 inline constexpr int kOrdersPerSecond = 50;
 inline constexpr AccountId kMaxAccount = 9999;
+// A resting order stays in the memory of the core until it fills or is cancelled, over a restart
+// too, and makes each snapshot and each copy of the book longer.
+inline constexpr std::uint64_t kMaxOpenOrders = 100'000;
 
 struct Request {
   std::string_view method;  // "GET", "POST", ...
@@ -106,15 +109,21 @@ class ReadModel {
   mutable md::Snapshot view_;   // the publisher's state as of view_sequence_
 };
 
+struct ApiOptions {
+  gateway::Start start{};  // where the gateway goes on: recovery gives it
+  // Tests use other limits.
+  std::chrono::milliseconds report_timeout = kReportTimeout;
+  int orders_per_second = kOrdersPerSecond;
+  std::uint64_t open_orders = kMaxOpenOrders;
+};
+
 class Api {
  public:
-  // Owns the instrument's gateway, which goes on at `start`: no other producer may push to `ring`.
-  // Counts the commands that it and the gateway refuse in `metrics`, which the engine's report
-  // sink feeds too. `stats` is the engine's.
+  // Owns the instrument's gateway: no other producer may push to `ring`. Counts the commands that
+  // it and the gateway refuse in `metrics`, which the engine's report sink feeds too. `stats` is
+  // the engine's.
   Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
-      lob::metrics::Metrics& metrics, const engine::Stats& stats, gateway::Start start = {},
-      std::chrono::milliseconds report_timeout = kReportTimeout,
-      int orders_per_second = kOrdersPerSecond);
+      lob::metrics::Metrics& metrics, const engine::Stats& stats, ApiOptions options = {});
   // Any thread. Every failure is a JSON error response (contract: Errors).
   Response handle(const Request& r);
 
@@ -137,10 +146,9 @@ class Api {
   ReadModel& model_;
   lob::metrics::Metrics& metrics_;
   const engine::Stats& stats_;
-  std::chrono::milliseconds timeout_;
+  ApiOptions options_;  // `start` is moved into the gateway
   std::mutex producer_;  // the gateway's single producer (design-doc/02 5): one submit at a time
   gateway::Gateway gateway_;
-  int orders_per_second_;
   std::chrono::seconds second_{0};  // that orders_in_second_ counts
   int orders_in_second_{0};
 };

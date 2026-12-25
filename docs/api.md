@@ -47,9 +47,16 @@ in this order, and checks that the whole body is valid Prometheus text.
   A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is
   used, nothing reaches the core, and the same `client_id` can go again a second later. Reads have no
   such limit.
-- **One client can use up the limits.** The limit on order commands and the limits on connections
+- **Limit on open orders.** The whole core holds at most 100,000 open orders, because each one stays in
+  memory. Over the limit, a new `gtc` limit order gets 503 `too_many_open_orders`, also one that could
+  fill at once. The limit acts before the gateway: no sequence is used, nothing reaches the core, and
+  the same `client_id` can go again later. Cancels, amends, `market` orders and `ioc` orders always
+  pass. The orders on their way at the same moment can go over the limit by at most one from each
+  connection.
+- **One client can use up the limits.** The limits on order commands, on open orders and on connections
   (section Server) are for all clients together, because nothing tells the clients apart without a
-  login. So one client can take them from all others. This demo accepts that.
+  login. So one client can take them from all others: the open orders in about 33 minutes, for example.
+  This demo accepts that.
 - **Not in core.** `/ops/*` belongs to the ops service.
 
 ## Server
@@ -141,6 +148,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
 | 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T17 part 2. |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
+| 503 | `too_many_open_orders` | The core holds 100,000 open orders, and this order could rest. Nothing reached the gateway or the core. Cancel an order, or send this one again later with the same `client_id`. |
 | 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. The server did not read the request. |
 | 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice, and `duplicate_client_order_id` means that the core has the first one. |
 | 505 | `version_not_supported` | The request is not HTTP/1.1. |

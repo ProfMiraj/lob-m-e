@@ -259,16 +259,14 @@ std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
 // ---- Api
 
 Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
-         lob::metrics::Metrics& metrics, const engine::Stats& stats, gateway::Start start,
-         std::chrono::milliseconds report_timeout, int orders_per_second)
+         lob::metrics::Metrics& metrics, const engine::Stats& stats, ApiOptions options)
     : instrument_(std::move(instrument)),
       ring_(ring),
       model_(model),
       metrics_(metrics),
       stats_(stats),
-      timeout_(report_timeout),
-      gateway_(instrument_, ring, std::move(start)),
-      orders_per_second_(orders_per_second) {}
+      options_(std::move(options)),
+      gateway_(instrument_, ring, std::move(options_.start)) {}
 
 Response Api::handle(const Request& r) {
   struct Route {
@@ -331,7 +329,7 @@ Response Api::command(const C& c) {
         std::chrono::steady_clock::now().time_since_epoch());
     if (now != second_) orders_in_second_ = 0;
     second_ = now;
-    if (orders_in_second_ >= orders_per_second_) {
+    if (orders_in_second_ >= options_.orders_per_second) {
       metrics_.on_rate_limited();
       throw Error(429, "rate_limited",
                   "too many order commands; nothing was sent: try again in a second");
@@ -347,7 +345,7 @@ Response Api::command(const C& c) {
                   "rejected by the gateway; no sequence was used");
     }
   }
-  const auto reports = model_.wait(seq, timeout_);
+  const auto reports = model_.wait(seq, options_.report_timeout);
   if (!reports)
     return reply(504, Object()
                           .str("error", "report_timeout")
@@ -389,6 +387,12 @@ Response Api::new_order(const Request& r, std::string_view) {
                              f.integer("quantity")};
   if (c.type == OrderType::Limit) c.price = f.text("price");
   else if (f.has("price")) throw Error(400, "invalid_value", "a market order takes no price");
+  // Only an order that can rest. The count is of the last batch, so the orders on their way at this
+  // moment, at most one from each connection, can still go over the limit.
+  if (c.type == OrderType::Limit && c.tif == TimeInForce::GoodTillCancelled &&
+      stats_.resting_orders.load(std::memory_order_relaxed) >= options_.open_orders)
+    throw Error(503, "too_many_open_orders",
+                "the book holds its limit of open orders; nothing was sent: cancel one or try later");
   return command(c);
 }
 

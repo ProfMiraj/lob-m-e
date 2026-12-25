@@ -23,6 +23,7 @@
 #include "seeded_workload.hpp"
 #include "venue.hpp"
 using namespace lob;
+using namespace std::chrono_literals;
 using test::demo;
 using test::order_body;
 using test::rest;
@@ -310,7 +311,7 @@ void overload_and_timeout() {
   api::ReadModel model;
   metrics::Metrics counters;
   const engine::Stats stats;
-  api::Api a(demo(), *ring, model, counters, stats, {}, std::chrono::milliseconds(20));
+  api::Api a(demo(), *ring, model, counters, stats, {.report_timeout = 20ms});
   const api::Response late = a.handle({"POST", "/orders", {}, order_body(1, 1)});
   CHECK(late.status == 504);
   CHECK(late.body == R"({"error":"report_timeout","message":"no report in time: the result is not)"
@@ -342,7 +343,8 @@ void order_rate_limit() {
   const auto post = [](api::Api& a, ClientOrderId c) {
     return a.handle({"POST", "/orders", {}, order_body(1, c)});
   };
-  api::Api closed(demo(), *ring, model, counters, stats, {}, std::chrono::milliseconds(1), 0);
+  api::Api closed(demo(), *ring, model, counters, stats,
+                  {.report_timeout = 1ms, .orders_per_second = 0});
   CHECK(is_error(post(closed, 1), 429, "rate_limited"));
   CHECK(is_error(closed.handle({"DELETE", "/orders/1", "symbol=DEMO&account=1", {}}), 429,
                  "rate_limited"));
@@ -356,7 +358,8 @@ void order_rate_limit() {
   for (const auto& s : t.at("lob_rejects_total").samples) CHECK(s.value == 0);
 
   // One command a second. No engine runs, so a command that got through answers 504.
-  api::Api one(demo(), *ring, model, counters, stats, {}, std::chrono::milliseconds(1), 1);
+  api::Api one(demo(), *ring, model, counters, stats,
+               {.report_timeout = 1ms, .orders_per_second = 1});
   const auto begin = std::chrono::steady_clock::now();
   for (ClientOrderId next = 1; next <= 3;) {
     const int status = post(one, next).status;
@@ -367,6 +370,50 @@ void order_rate_limit() {
   CHECK(std::chrono::steady_clock::now() - begin > std::chrono::seconds(1));
   for (Sequence s = 1; s <= 3; ++s) CHECK(std::get<NewOrder>(*ring->try_pop()).sequence == s);
   CHECK(!ring->try_pop());
+}
+
+// The limit on open orders stops only an order that can rest, before the gateway: it uses no
+// sequence and no client_id. Orders that take or cancel others always pass, or nobody could make
+// room. A core that recovers more orders than the limit starts, and holds the limit from then on.
+void open_order_limit() {
+  const auto order = [](Venue& v, AccountId a, ClientOrderId c, std::string_view side,
+                        std::string_view type, std::string_view tif) {
+    std::string body = order_body(a, c, side);
+    replace_all(body, R"("type":"limit","tif":"gtc")",
+                R"("type":")" + std::string(type) + R"(","tif":")" + std::string(tif) + "\"");
+    if (type == "market") replace_all(body, R"("price":"100.00",)", "");
+    return v.send("POST", "/orders", body);
+  };
+  const auto cancel = [](Venue& v, OrderId id) {
+    return v.send("DELETE", "/orders/" + std::to_string(id), {}, "symbol=DEMO&account=1").status;
+  };
+  const auto resting = [](Venue& v) { return prom::value(v.scrape(), "lob_resting_orders"); };
+  {
+    Venue v("open-orders", 3);
+    for (ClientOrderId c = 1; c <= 3; ++c)
+      CHECK(order(v, 1, c, "buy", "limit", "gtc").status == 200);  // orders 1 to 3
+    const api::Response full = order(v, 1, 4, "buy", "limit", "gtc");
+    CHECK(is_error(full, 503, "too_many_open_orders") && resting(v) == 3);
+    // One that would trade at once can rest too: its remainder.
+    CHECK(is_error(order(v, 2, 1, "sell", "limit", "gtc"), 503, "too_many_open_orders"));
+    CHECK(prom::value(v.scrape(), "lob_last_sequence") == 3);
+    CHECK(v.send("PATCH", "/orders/1", R"({"symbol":"DEMO","account":1,"price":"99.00",)"
+                                       R"("quantity":2})").status == 200);
+    CHECK(order(v, 2, 1, "sell", "limit", "ioc").status == 200 && resting(v) == 2);  // fills 2
+    CHECK(order(v, 1, 4, "buy", "limit", "gtc").status == 200);  // the client_id was not used
+    CHECK(order(v, 2, 2, "sell", "market", "ioc").status == 200 && resting(v) == 2);
+    CHECK(order(v, 1, 5, "buy", "limit", "gtc").status == 200);
+    CHECK(is_error(order(v, 1, 6, "buy", "limit", "gtc"), 503, "too_many_open_orders"));
+    CHECK(cancel(v, 1) == 200 && resting(v) == 2);
+    CHECK(order(v, 1, 6, "buy", "limit", "gtc").status == 200 && resting(v) == 3);
+  }
+  Venue v("open-orders", 2);
+  CHECK(resting(v) == 3 && is_error(order(v, 1, 7, "buy", "limit", "gtc"), 503,
+                                    "too_many_open_orders"));
+  CHECK(order(v, 2, 3, "sell", "market", "ioc").status == 200 && resting(v) == 2);
+  CHECK(is_error(order(v, 1, 7, "buy", "limit", "gtc"), 503, "too_many_open_orders"));
+  CHECK(order(v, 2, 4, "sell", "limit", "ioc").status == 200 && resting(v) == 1);
+  CHECK(order(v, 1, 7, "buy", "limit", "gtc").status == 200);
 }
 
 // Accounts are 0 to 9999: each one that trades costs memory in the core and in each snapshot.
@@ -671,6 +718,7 @@ int main() {
   body_limit();
   overload_and_timeout();
   order_rate_limit();
+  open_order_limit();
   account_range();
   concurrent_clients();
   matching_does_not_wait();

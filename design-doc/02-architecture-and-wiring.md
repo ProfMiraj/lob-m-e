@@ -202,15 +202,21 @@ As built, in `core/src/server/`. The limits, with their numbers, are in `docs/ap
 
 ### 7.2 What a client without a login can make the core keep (T17)
 
-Order entry needs no login. So one loop on the internet can send orders without end, and some of what they leave behind stays. Two limits at the API edge (`core/src/api/api.hpp`) hold this down.
+Order entry needs no login. So one loop on the internet can send orders without end, and some of what they leave behind stays. Three limits at the API edge (`core/src/api/api.hpp`) hold this down.
 
 - **At most 50 order commands a second,** all clients together (429 `rate_limited`, before the gateway). The window is a fixed second, so up to 100 can pass around a boundary.
   - Disk: over time, a new order adds at most an accept (147 bytes) and one trade or cancel (115 or 83 bytes), because each trade ends at least one order. That is at most about 1.1 GB of log a day.
-  - Memory: the gateway keeps the client order id of every new order in the log (6.4). That is at most 4.3 million entries a day, about 200 MB at 48 bytes for each entry of the set, not measured.
+  - Memory: the gateway keeps the client order id of every new order in the log (6.4), about 50 bytes each. That is at most 4.3 million ids and about 220 MB a day.
+- **At most 100,000 open orders** in the whole core. Over it, a new order that can rest (a `gtc` limit order) gets 503 `too_many_open_orders`, before the gateway: no sequence is used and nothing happens. Cancels, amends, market orders and `ioc` orders always pass, because they make room or take none. The check reads the count of the last batch, so the orders on their way at that moment, at most one from each connection, can go over the limit. A core that recovers more open orders than the limit starts, and refuses new resting orders until there is room (`open_order_limit` in `test_api.cpp`).
+  - Without this limit, the resting orders would be the first to fill the 2 GB of the `core` container: about 1,300 bytes each when each one has its own price, 800 at one price. That is 9 to 15 hours at 50 a second.
+  - One client can fill the limit in about 33 minutes, and nobody else can then rest an order until some of them fill or are cancelled. This demo accepts that.
 - **Accounts 0 to 9999.** Any client can choose an account number. The risk state, the positions of the read model and each snapshot hold one entry for each account that traded, so these stop at 10,000 entries. The rate alone would allow millions a day, and the matching thread writes them all into each snapshot.
-- **What stays open.** The limits slow the growth of the log and of the ids, but do not end it. At the full rate, day and night, the 2 GB of the `core` container last about ten days, and a restart reads all ids again. An operator must watch the disk and the memory, and move the log and the snapshot away in time.
+- **What stays open.** The limits slow the growth of the log and of the ids, but do not end it. An operator must watch the disk and the memory, and move the log and the snapshot away in time.
+  - Running: 100,000 open orders at their own prices take about 130 MB. 64 WebSockets that do not read a book of this size take 270 MB more. The ids add 220 MB a day. So at the full rate, day and night, 2 GB last about 8 days.
+  - A restart needs more, because recovery reads every trade of the log into memory (6.4): 130 MB for each million orders of which half take the other half. At the full rate, a restart after about 3 days can need more than 2 GB. Then the core cannot start until the log is moved away.
+  - These numbers are the memory in use (RSS) of a Release build on the development Mac, one run each, on logs of 100,000 resting orders and of 1,000,000 cancelled or traded ones. The days are computed from them.
 - **The log has no size limit (a stated limit of this version).** Matching must not lose a command, so a full disk is a stop: the write fails and the process ends (6.2). Nothing that was acknowledged is lost. The health check raises `disk` when the disk is 90% full (section 10), which is the warning before the stop.
-- **The limits are for all clients together (a stated limit of this demo).** Nothing tells the clients apart without a login. So one client can use up the order commands of each second, or the connections (7.1), for all others.
+- **The limits are for all clients together (a stated limit of this demo).** Nothing tells the clients apart without a login. So one client can use up the order commands of each second, the open orders, or the connections (7.1), for all others.
 
 ## 8. LLM ops wiring
 

@@ -38,6 +38,7 @@ inline Instrument demo() {
 // Destroyed in reverse: the engine drains into the feed and the feed into the model before it goes.
 struct Venue {
   std::filesystem::path log, snap;
+  std::uint64_t open_orders;  // the limit
   recovery::Recovered recovered = recovery::recover(log, snap);
   std::unique_ptr<gateway::CommandRing> ring = std::make_unique<gateway::CommandRing>();
   metrics::Metrics counters;
@@ -51,10 +52,13 @@ struct Venue {
                         [this](const std::vector<Event>& e) { feed.on_batch(e); },
                         std::move(recovered.state)};
   api::Api api{demo(), *ring, model, counters, engine.stats(),
-               {recovered.last_sequence + 1, std::move(recovered.client_ids)},
-               api::kReportTimeout, 1'000'000};  // no limit on order commands that a test can meet
-  explicit Venue(const std::string& name)
-      : log(tmp.path / name / "DEMO.log"), snap(tmp.path / name / "DEMO.snap") {}
+               {.start = {recovered.last_sequence + 1, std::move(recovered.client_ids)},
+                .orders_per_second = 1'000'000,  // no limit that a test can meet
+                .open_orders = open_orders}};
+  explicit Venue(const std::string& name, std::uint64_t most_open = api::kMaxOpenOrders)
+      : log(tmp.path / name / "DEMO.log"),
+        snap(tmp.path / name / "DEMO.snap"),
+        open_orders(most_open) {}
   api::Response send(std::string_view method, std::string_view path, std::string_view body = {},
                      std::string_view query = {}) {
     return api.handle({method, path, query, body});
