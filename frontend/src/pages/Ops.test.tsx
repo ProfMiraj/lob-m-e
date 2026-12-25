@@ -30,6 +30,7 @@ const press = async (name: string) => {
   await wait();
 };
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const status = (name: string) => screen.getByRole('status', { name });
 const alert = () => screen.queryByRole('alert')?.textContent;
 const detail = () => Object.fromEntries(rows('Proposal P2'));
 const signIn = async (token = TOKEN) => {
@@ -69,6 +70,23 @@ describe('/ops: the token', () => {
     expect(rows('Approval queue')).toEqual([
       ['P2', 'drafted', '', 'Order 4 is far from the market', 'bob'], ['P1', 'drafted', '', 'Feed was slow', 'bob'],
     ]);
+  });
+
+  it('says who signed in, for a screen reader too', async () => {
+    expect(status('Signed in').textContent).toBe(''); // the line is there before its text, so the change is announced
+    await signIn();
+    expect(status('Signed in').textContent).toBe('SIGNED IN AS alice');
+  });
+
+  it('is not sent, and not lost without a word, when it has a character that no header can carry', async () => {
+    const calls = backend.calls.length;
+    await signIn(`${TOKEN}…`);
+    const field = screen.getByLabelText('Token') as HTMLInputElement;
+    expect(field.validity.patternMismatch).toBe(true); // the browser shows the title of the field
+    expect(field.title).toBe('Only letters, digits and . _ ~ + / = -');
+    expect(backend.calls).toHaveLength(calls);
+    await signIn(` ${TOKEN} `); // spaces from a copy do no harm
+    expect(status('Signed in').textContent).toBe('SIGNED IN AS alice');
   });
 
   it('goes out in the Authorization header only: not in storage, a URL, a cookie, the page or a log line', async () => {
@@ -162,6 +180,7 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     await press('Approve');
     expect(backend.sent(DECIDE).map((c) => c.body)).toEqual(['{"approve":true,"digest":"aa11"}']);
     expect(detail()).toMatchObject({ State: 'approved', 'Decided by': 'alice' });
+    expect(status('Last step').textContent).toBe('P2 · approved');
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
@@ -255,17 +274,45 @@ describe('/ops: execution', () => {
     expect(backend.sent(EXECUTE)[0].body).toBeUndefined();
     expect(rows('Approval queue')[0].slice(0, 3)).toEqual(['P2', 'executed', 'accepted']);
     expect(resultRow().className).toBe('');
+    expect(status('Last step').textContent).toBe('P2 · executed · accepted');
+    expect(status('Last step').className).toBe('');
     expect(screen.queryByRole('button', { name: 'Execute action' })).toBeNull();
   });
 
   it.each([
     ['rejected', { status: 'rejected', reason: 'already_terminal', message: 'rejected by the core; see reports' }],
     ['unknown', { status: 'unknown', reason: 'TimeoutError', message: 'The core gave no clear answer.' }],
-  ])('never shows a result that is %s as a success', async (status, result) => {
+  ])('never shows a result that is %s as a success', async (state, result) => {
     await execute(result);
-    expect(rows('Approval queue')[0].slice(0, 3)).toEqual(['P2', 'executed', status]);
+    expect(rows('Approval queue')[0].slice(0, 3)).toEqual(['P2', 'executed', state]);
     expect(resultRow().className).toBe('warn');
-    expect(resultRow().textContent).toContain(`${status} · ${result.reason} · ${result.message}`);
+    expect(resultRow().textContent).toContain(`${state} · ${result.reason} · ${result.message}`);
+    expect(status('Last step').textContent).toBe(`P2 · executed · ${state} · ${result.reason} · ${result.message}`);
+    expect(status('Last step').className).toBe('warn');
+  });
+
+  it('keeps the result on the screen when the next read fails, until the next step', async () => {
+    proposals = [{ ...PROPOSAL, state: 'approved' }];
+    await signIn();
+    await press('P2');
+    const list = backend.routes[LIST];
+    const result = { status: 'unknown', reason: 'TimeoutError', message: 'The core gave no clear answer.' };
+    backend.routes[EXECUTE] = () => {
+      delete backend.routes[LIST];
+      return [200, { proposal: { ...PROPOSAL, state: 'executed', result }, result }];
+    };
+    await press('Execute action');
+    expect(rows('Approval queue')).toEqual([['NO DATA · NO ANSWER']]);
+    const text = 'P2 · executed · unknown · TimeoutError · The core gave no clear answer.';
+    expect(status('Last step').textContent).toBe(text);
+    backend.routes[LIST] = list;
+    await press('Reload');
+    expect(status('Last step').textContent).toBe(text);
+    backend.routes['POST /ops-api/proposals'] = NEVER;
+    type('Title', 'T');
+    type('Summary', 'S');
+    await press('Propose');
+    expect(status('Last step').textContent).toBe('');
   });
 
   it('says that the result is not known when no answer comes, and reads the proposal again', async () => {
@@ -273,7 +320,7 @@ describe('/ops: execution', () => {
     expect(button('Execute action').getAttribute('aria-disabled')).toBe('true');
     await press('Execute action');
     expect(backend.sent(EXECUTE)).toHaveLength(1);
-    await wait(30000);
+    await wait(60000);
     expect(alert()).toBe('NO ANSWER · RESULT NOT KNOWN. THE STEP MAY HAVE RUN: READ THE PROPOSAL AND THE AUDIT LOG BEFORE YOU REPEAT IT.');
     expect(detail().State).toBe('approved');
   });
@@ -297,6 +344,21 @@ describe('/ops: new proposals', () => {
     expect(await draft()).toEqual({ title: 'T', summary: 'S' });
     expect(panel('Proposal P3')).toBeTruthy();
     expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('');
+  });
+
+  it('waits for a slow model: an answer after 31 seconds is not an unknown result', async () => {
+    await signIn();
+    backend.routes['POST /ops-api/proposals'] = () => new Promise((resolve) => {
+      setTimeout(() => {
+        proposals = [{ ...NOTE, id: 'P3' }, ...proposals];
+        resolve([201, proposals[0]]);
+      }, 31000);
+    });
+    await draft();
+    await wait(31000);
+    expect(alert()).toBeUndefined();
+    expect(status('Last step').textContent).toBe('P3 · drafted');
+    expect(panel('Proposal P3')).toBeTruthy();
   });
 
   it('sends the query, the order and the action', async () => {

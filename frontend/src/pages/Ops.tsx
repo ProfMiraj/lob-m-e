@@ -21,7 +21,7 @@ type AuditRecord = {
 };
 type Send = (path: string, json?: unknown) => Promise<Answer>;
 
-const POST_TIMEOUT_MS = 30000;
+const POST_TIMEOUT_MS = 60000; // a new proposal can take 30 s when a model writes its text (docs/ops-api.md)
 const QUEUE = ['Proposal', 'State', 'Result', 'Title', 'Proposed by'];
 const LOG = ['Time', 'Actor', 'Step', 'Proposal', 'Outcome', 'Detail'];
 
@@ -30,6 +30,8 @@ const values = (e: FormEvent<HTMLFormElement>) => {
   return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
 };
 const words = (r?: Outcome | null) => [r?.status, r?.reason, r?.message].filter(Boolean).map(cell).join(' · ');
+// Did the step do what it should? A note has nothing to do.
+const ran = (r: Outcome) => r.status === 'accepted' || r.status === 'noted';
 const time = (ts: unknown) => {
   const date = new Date(typeof ts === 'number' ? ts * 1000 : NaN); // seconds
   return Number.isNaN(date.getTime()) ? cell(ts) : date.toISOString();
@@ -60,7 +62,6 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
   const path = `/proposals/${encodeURIComponent(p.id)}`;
   const { citations, low_confidence, events } = p.evidence;
   const decide = (approve: boolean) => act(`${path}/decision`, { approve, digest: p.digest });
-  const ran = p.result?.status === 'accepted' || p.result?.status === 'noted';
   return (
     <>
       <Panel title={`Proposal ${p.id}`} wide cols={['Item', 'Value']}>
@@ -81,7 +82,7 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
         <tr><td>Action</td><td>{p.action ? <pre>{JSON.stringify(p.action, null, 2)}</pre> : 'NONE: A NOTE, NOTHING TO RUN'}</td></tr>
         <tr><td>Digest</td><td className="text">{p.digest}</td></tr>
         {p.result && (
-          <tr className={ran ? undefined : 'warn'}><td>Result</td><td className="text">{words(p.result)}<pre>{JSON.stringify(p.result, null, 2)}</pre></td></tr>
+          <tr className={ran(p.result) ? undefined : 'warn'}><td>Result</td><td className="text">{words(p.result)}<pre>{JSON.stringify(p.result, null, 2)}</pre></td></tr>
         )}
         {p.state === 'drafted' && (
           <tr>
@@ -121,6 +122,7 @@ export default function Ops() {
   const [answers, setAnswers] = useState<{ list?: Answer; audit?: Answer }>({});
   const [shown, setShown] = useState<unknown>();
   const [note, setNote] = useState('');
+  const [step, setStep] = useState({ text: '', ok: true }); // from the answer itself, so it stays if the next read fails
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState(0);
   const field = useRef<HTMLInputElement>(null);
@@ -150,6 +152,7 @@ export default function Ops() {
   const forget = () => {
     setShown(undefined);
     setNote('');
+    setStep({ text: '', ok: true });
     setAnswers({});
     setToken('');
     load('');
@@ -158,11 +161,16 @@ export default function Ops() {
   const act: Send = async (path, json) => {
     setBusy(true);
     setNote('');
+    setStep({ text: '', ok: true });
     const answer = await request('POST', `/ops-api${path}`, { token, json, timeout: POST_TIMEOUT_MS });
     const done = (answer.status === 200 || answer.status === 201) && answer.body !== null;
     // The service gives a 503 with an error code only before it does anything.
     const notDone = refused(answer) || (answer.status === 503 && typeof answer.body?.error === 'string');
-    if (!done) {
+    if (done) {
+      const { proposal, result } = answer.body as { proposal?: Proposal; result?: Outcome | null }; // proposal: of execute
+      const { id, state } = proposal ?? (answer.body as Proposal);
+      setStep({ text: [id, state, words(result)].filter(Boolean).map(cell).join(' · '), ok: !result || ran(result) });
+    } else {
       setNote(problem(answer) + (notDone ? ''
         : ' · RESULT NOT KNOWN. THE STEP MAY HAVE RUN: READ THE PROPOSAL AND THE AUDIT LOG BEFORE YOU REPEAT IT.'));
     }
@@ -196,9 +204,10 @@ export default function Ops() {
     <section>
       <h1>Ops</h1>
       <div className="bar">
-        {proposals && <span>SIGNED IN AS {String(list?.body?.actor)}</span>}
+        <span role="status" aria-label="Signed in">{proposals && `SIGNED IN AS ${list?.body?.actor}`}</span>
         <Act busy={busy} onClick={() => { setNote(''); load(); }}>Reload</Act>
         {token && <Act busy={busy} onClick={forget}>Forget token</Act>}
+        <span role="status" aria-label="Last step" className={step.ok ? '' : 'warn'}>{step.text}</span>
         {note && <span role="alert" className="warn">{note}</span>}
       </div>
       <div className="grid">
@@ -209,7 +218,8 @@ export default function Ops() {
               <tr>
                 <td><label htmlFor="ops-token">Token</label></td>
                 <td className="acts">
-                  <input id="ops-token" ref={field} type="password" autoComplete="off" required />
+                  <input id="ops-token" ref={field} type="password" autoComplete="off" required
+                    pattern="\s*[A-Za-z0-9._~+\/=\-]+\s*" title="Only letters, digits and . _ ~ + / = -" />
                   <Act type="submit">Use token</Act>
                 </td>
               </tr>
