@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import Counter
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
@@ -38,6 +39,7 @@ MAX_REQUEST = 64 * 1024  # request line, headers and body
 READ_SECONDS = 10.0  # for the whole request, not for each read
 WRITE_SECONDS = 10.0
 MAX_CONNECTIONS = 32
+LOG_SECONDS = 60  # between two lines about what a stranger can cause
 TEXT_LIMITS = {"title": 200, "summary": 4000, "query": 500}  # characters
 AUDIT_LIMIT = 200
 
@@ -215,6 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             if hmac.compare_digest(given, digest):
                 actor = name
         if actor is None:
+            if sent:
+                self.server.count("wrong token(s)")
             raise ApiError(401, "unauthorized", "a valid bearer token is required", WWW_Authenticate="Bearer")
         return actor
 
@@ -271,6 +275,8 @@ class Server(socketserver.ThreadingTCPServer):
         super().__init__(address, Handler)
         self.queue, self.people = queue, people
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._counts: Counter[str] = Counter()
+        self._counts_lock, self._logged_at = threading.Lock(), time.monotonic()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._slots.acquire(blocking=False):  # refuse at once: a queue of strangers would only grow
@@ -293,7 +299,28 @@ class Server(socketserver.ThreadingTCPServer):
             self._slots.release()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
-        log.warning("a connection ended with %s", type(sys.exception()).__name__)
+        self.count(f"connection(s) that ended with {type(sys.exc_info()[1]).__name__}")
+
+    def count(self, what: str) -> None:
+        """For what a stranger can cause: a log line for each one would let them fill the disk."""
+        with self._counts_lock:
+            self._counts[what] += 1
+
+    def _log_counts(self) -> None:
+        with self._counts_lock:
+            counts, self._counts = self._counts, Counter()
+        self._logged_at = time.monotonic()
+        if counts:
+            log.warning("since the last such line: %s", ", ".join(f"{n} {what}" for what, n in counts.items()))
+
+    def service_actions(self) -> None:
+        """serve_forever calls this two times a second."""
+        if time.monotonic() - self._logged_at >= LOG_SECONDS:
+            self._log_counts()
+
+    def server_close(self) -> None:
+        super().server_close()
+        self._log_counts()
 
 
 _BUSY_BODY = b'{"error": "busy", "message": "too many open connections; try again"}'

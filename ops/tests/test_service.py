@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import socket
+import struct
 import threading
 import time
 from pathlib import Path
@@ -405,6 +406,40 @@ def test_connections_are_limited(core, audit, monkeypatch):
     assert api("GET", "/ops-api/health", who=None)[0] == 200  # the places are free again
     server.shutdown()
     server.server_close()
+
+
+def test_what_a_stranger_does_gives_one_log_line_a_minute(core, audit, monkeypatch, caplog):
+    server = start(core)
+    api = Client(server)
+
+    def wrong_token():
+        assert api("GET", "/ops-api/proposals", who=None, headers={"Authorization": "Bearer " + "x" * 40})[0] == 401
+
+    def reset():
+        with socket.create_connection(server.server_address) as s:
+            s.sendall(b"GET /")
+            while server._slots._value == service.MAX_CONNECTIONS:
+                time.sleep(0.01)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # so the close is a reset
+        while server._slots._value < service.MAX_CONNECTIONS:
+            time.sleep(0.01)
+
+    for step in (wrong_token, reset, wrong_token, reset, reset):
+        step()
+    assert api("GET", "/ops-api/proposals", who=None)[0] == 401  # no token at all is not a wrong one
+    time.sleep(0.1)  # the server loop runs several times
+    assert caplog.messages == []
+    monkeypatch.setattr(service, "LOG_SECONDS", 0)  # the minute is over
+    end = time.monotonic() + 5
+    while not caplog.messages and time.monotonic() < end:
+        time.sleep(0.01)
+    monkeypatch.undo()
+    line = "since the last such line: 2 wrong token(s), 3 connection(s) that ended with ConnectionResetError"
+    assert caplog.messages == [line]
+    wrong_token()
+    server.shutdown()
+    server.server_close()  # what a stop still holds
+    assert caplog.messages == [line, "since the last such line: 1 wrong token(s)"]
 
 
 def test_a_fault_gives_no_detail_and_the_service_goes_on(api, monkeypatch, caplog):

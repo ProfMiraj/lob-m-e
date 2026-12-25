@@ -386,7 +386,7 @@ the next execute or start. Until the log works again, no other action runs.
 
 | Variable | Meaning |
 |---|---|
-| `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. Make a token with `openssl rand -hex 32`. |
+| `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. A token must be random: make it with `openssl rand -hex 32`. |
 | `LOB_OPS_DB` | The file of the queue. Required. |
 | `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. |
@@ -415,9 +415,11 @@ that it makes, not for files that are already there.
 ## Limits
 
 - The tests use a stand-in core. The same test against the real `lob_core` waits for its server (#17).
-- A token is as strong as the place where it is kept. There is no login page, no expiry and no lock after
-  wrong tokens: a token of 32 random characters cannot be guessed.
-- Wrong tokens are not logged, because an open route must not let a stranger fill the disk.
+- A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The
+  service can check only its length and its characters. There is no login page, no expiry and no lock after
+  wrong tokens, so a token that a person can guess is a token that a program can try.
+- Wrong tokens and broken connections give one log line a minute with their counts, without an address. An
+  open route must not let a stranger fill the disk. A wrong token is not in the audit log.
 - A restored backup brings back an older queue. An approval in it is still good until 15 minutes after it
   was given, also if its action was sent after the backup.
 - After a restart, only the clock of the machine tells the age of an approval. If it was set back in the
