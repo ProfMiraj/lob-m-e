@@ -332,10 +332,6 @@ _BUSY = (b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\
          % (len(_BUSY_BODY), _BUSY_BODY))
 
 
-def _stop(*args: Any) -> None:
-    raise KeyboardInterrupt
-
-
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     env = os.environ
@@ -352,16 +348,19 @@ def main() -> None:
         server = Server((host, int(port)), queue, people)
     except (ValueError, OSError, sqlite3.Error) as e:
         sys.exit(f"lob-ops cannot start: {e}")
-    signal.signal(signal.SIGTERM, _stop)
+
+    def stop(*args: Any) -> None:
+        # In a thread: shutdown() waits for the loop that this handler interrupts. No exception here: one that
+        # arrives in the middle of a new connection can get lost, and then the service runs on.
+        threading.Thread(target=server.shutdown).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     log.info("listening on %s:%s, %d token(s), text by %s", *server.server_address, len(people),
              type(queue.drafter).__name__)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()  # waits for the open requests, so a send in progress gets its result
-        store.close()
+    server.serve_forever()
+    server.server_close()  # waits for the open requests, so a send in progress gets its result
+    store.close()
     log.info("stopped")
 
 

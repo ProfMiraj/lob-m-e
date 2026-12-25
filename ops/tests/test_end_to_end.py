@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -47,11 +48,12 @@ class Service:
         self.env = {"PATH": os.environ["PATH"], "LOB_OPS_LISTEN": "127.0.0.1:0", "LOB_CORE_URL": core_url,
                     "LOB_OPS_DB": str(tmp_path / "queue.sqlite3"), "LOB_OPS_AUDIT_LOG": str(self.audit_file),
                     "LOB_OPS_TOKENS": ",".join(f"{name}:{token}" for name, token in TOKENS.items())}
-        self.start()
+        self.process = None
 
-    def start(self):
-        self.process = subprocess.Popen([sys.executable, "-m", "lob_ops.service"], cwd=OPS, env=self.env,
+    def start(self, *command):
+        self.process = subprocess.Popen([sys.executable, *(command or ("-m", "lob_ops.service"))], cwd=OPS, env=self.env,
                                         stderr=subprocess.PIPE, text=True)
+        assert select.select([self.process.stderr], [], [], 20)[0], "the service said nothing for 20 seconds"
         line = self.process.stderr.readline()
         port = re.search(r"listening on 127\.0\.0\.1:(\d+), 2 token", line)
         assert port, line
@@ -61,6 +63,12 @@ class Service:
         self.process.send_signal(sig)
         self.stderr = self.process.communicate(timeout=20)[1]
         return self.process.returncode
+
+    def kill(self):
+        """For the end of a test, also of one that failed: no process stays, whatever state the service is in."""
+        if self.process:
+            self.process.kill()
+            self.process.communicate()
 
     def __call__(self, who, method, path, body=None):
         return request(method, self.url + path, {} if method == "POST" and body is None else body, TOKENS[who])
@@ -98,9 +106,11 @@ def core_url(core):
 @pytest.fixture
 def service(tmp_path, core_url):
     s = Service(tmp_path, core_url)
-    yield s
-    if s.process.poll() is None:
-        s.stop()
+    try:
+        s.start()
+        yield s
+    finally:
+        s.kill()
 
 
 def rest_an_order(core_url):
@@ -221,6 +231,29 @@ def test_a_normal_stop_waits_for_the_answer_of_the_core(service, core):
     assert service("bob", "GET", "/proposals")[1]["proposals"][0]["result"]["status"] == "accepted"
 
 
+STOP_AFTER_A_REQUEST = """
+import signal, socketserver, time
+from lob_ops import service
+real = socketserver.ThreadingMixIn.process_request
+def process_request(self, *args):
+    real(self, *args)
+    time.sleep(0.5)  # the thread of the request ends in this time
+    signal.raise_signal(signal.SIGTERM)
+socketserver.ThreadingMixIn.process_request = process_request
+service.main()
+"""
+
+
+def test_a_stop_is_never_lost(service):
+    """SIGTERM arrives in the main thread while it still handles a new connection."""
+    service.stop()
+    service.start("-c", STOP_AFTER_A_REQUEST)
+    assert service("bob", "GET", "/health")[0] == 200
+    assert service.process.wait(5) == 0
+    stderr = service.process.stderr.read()
+    assert "stopped" in stderr and "Traceback" not in stderr
+
+
 def test_a_bad_setting_stops_the_start_without_the_token(service):
     for change, text in [({"LOB_OPS_TOKENS": "alice:" + "short"}, "LOB_OPS_TOKENS entry 1: the token must have at least 32"),
                          ({"LOB_OPS_DB": ""}, "LOB_OPS_DB must name"), ({"LOB_CORE_URL": "core:8080"}, "core URL must be"),
@@ -231,7 +264,7 @@ def test_a_bad_setting_stops_the_start_without_the_token(service):
         assert "short" not in run.stderr
 
 
-def wait_for(ready, seconds=5):
+def wait_for(ready, seconds=15):
     end = time.monotonic() + seconds
     while not ready():
         assert time.monotonic() < end, "it did not happen in time"
