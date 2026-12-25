@@ -167,6 +167,26 @@ void sigterm_loses_no_order() {
   CHECK(eventlog::scan(tmp.path / "DEMO.log").last_sequence == 2 + answered);
 }
 
+// GET /benchmarks: the bytes of LOB_BENCHMARKS_FILE, read at the start. Without a usable file the
+// core starts all the same, says why in its log, and answers 404.
+void a_benchmarks_file_is_served_unchanged() {
+  const std::filesystem::path file = tmp.path / "summary.json";
+  ::setenv("LOB_BENCHMARKS_FILE", file.c_str(), 1);
+  {
+    Process core;
+    CHECK(ask(core.port(), request("GET", "/benchmarks")).status == 404);
+    CHECK(core.logged("no_benchmarks").find("summary.json is not a file") != std::string::npos);
+  }
+  std::string bytes = "{\n  \"runs\": [\n";
+  while (bytes.size() < 60'000) bytes += "    {\"p99_ns\": " + std::to_string(bytes.size()) + "},\r\n";
+  bytes += "    null ]\n}\n";
+  std::ofstream(file, std::ios::binary) << bytes;
+  Process core;
+  const test::Answer a = ask(core.port(), request("GET", "/benchmarks"));
+  CHECK(a.status == 200 && a.body == bytes);
+  CHECK(a.head.find("Content-Type: application/json\r\n") != std::string::npos);
+}
+
 void arguments_and_addresses() {
   Process core;
   const std::string at = "127.0.0.1:" + std::to_string(core.port()), url = "http://" + at;
@@ -203,6 +223,7 @@ int main() {
   ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
   sigterm_loses_no_order();
+  a_benchmarks_file_is_served_unchanged();
   arguments_and_addresses();
   return 0;
 }

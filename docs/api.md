@@ -5,7 +5,7 @@ the hot path: every order command goes through the gateway (validation, tick con
 sequencing, overload reject) and the ring, like any other client's.
 
 **Status.** `lob_core` serves this contract over HTTP and WebSocket: the handlers are in
-`core/src/api/`, the server is in `core/src/server/`. `POST /replay` and `GET /benchmarks` are not
+`core/src/api/`, the server is in `core/src/server/`. `POST /replay` is not
 built yet.
 
 **The examples are tests.** Every `request`, `response*` and `ws-*` block in this file runs in
@@ -141,6 +141,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 403 | `forbidden_origin` | The request comes from a web page of another site (section Server). Nothing happened. |
 | 404 | `not_found` | No such route. |
 | 404 | `unknown_symbol` | No such instrument. |
+| 404 | `no_benchmarks` | The core has no benchmark summary (section Benchmarks). |
 | 404 | `unknown_order` | The core rejected a cancel or amend: the order id was never issued. The command was sequenced and logged. |
 | 405 | `method_not_allowed` | The route exists but not with this method. The `Allow` header lists the methods. |
 | 408 | `request_timeout` | The request did not arrive whole within 10 seconds. |
@@ -151,7 +152,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. |
 | 431 | `headers_too_large` | The request line and the headers are over 8192 bytes, or there are more than 64 headers. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
-| 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T17 part 2. |
+| 501 | `not_implemented` | `POST /replay`, until T17 part 2. |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
 | 503 | `too_many_open_orders` | The core holds 100,000 open orders, and this order could rest. Nothing reached the gateway or the core. Cancel an order, or send this one again later with the same `client_id`. |
 | 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. The server did not read the request. |
@@ -687,6 +688,29 @@ lob_last_sequence 8
 lob_resting_orders 1
 ```
 
+## Benchmarks
+
+`GET /benchmarks` gives the summary of the benchmark runs: the bytes of one JSON file, unchanged. No
+query parameters. The core reads the file once, at its start, from the path in
+`LOB_BENCHMARKS_FILE`, or from `docs/benchmarks/summary.json` without it. It does not look at the
+content, and a new file needs a restart.
+
+The file must have 1 byte to 1,000,000 bytes. If it is missing or not usable, the core starts all the
+same, writes the reason into its log (`no_benchmarks`), and the route answers 404 `no_benchmarks`.
+
+The core of these examples has a small file in place of the real one:
+
+```request
+GET /benchmarks
+```
+
+```response
+200 OK
+{"schema": "lob-bench-summary/1"}
+```
+
+`GET /benchmarks` gives no numbers of the running core. For those, see `GET /metrics`.
+
 ## After a restart
 
 `lob_core` recovers from its event log before it answers a request (design-doc/02 section 6.4). The
@@ -722,15 +746,6 @@ POST /replay
 ```response
 501 Not Implemented
 {"error": "not_implemented", "message": "replay arrives with T17 part 2"}
-```
-
-```request
-GET /benchmarks
-```
-
-```response
-501 Not Implemented
-{"error": "not_implemented", "message": "benchmarks arrive with T17 part 2"}
 ```
 
 ## Routing errors
@@ -828,6 +843,6 @@ The ops service (`ops/lob_ops/tools.py`, T30) has provisional paths. These are t
 | ops `HttpBackend` today | This contract |
 |---|---|
 | `GET /api/book?symbol=S&depth=N` | `GET /api/book/S?depth=N` |
-| `GET /api/benchmarks` | `GET /api/benchmarks` (501 until T17 part 2) |
+| `GET /api/benchmarks` | `GET /api/benchmarks` |
 | `GET /api/events` | `GET /events`, straight from the core: Caddy answers 404 |
 | `GET /api/replay` (replay status) | not served; `POST /replay` is 501 until T17 part 2 |

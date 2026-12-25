@@ -11,6 +11,7 @@ dir=$(mktemp -d)
 pid=
 trap '[ -z "$pid" ] || kill -9 "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 export LOB_LOG_DIR="$dir/log" LOB_SNAPSHOT_DIR="$dir/snap"
+export LOB_BENCHMARKS_FILE="$dir/none"  # one warning, with the key "what"
 export LOB_LISTEN=127.0.0.1:0  # a free port, whatever else runs on this machine
 m="$dir/core.prom"
 secret=canary-7f3a9e1d
@@ -105,7 +106,7 @@ grep -q '"event":"stopped","signal":15' "$dir/out"
 json='^\{"ts":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z","level":"(info|warn|error)","event":"[a-z_]+"(,"[a-z_]+":("[^"\\]*"|-?[0-9]+))*\}$'
 if grep -vE "$json" "$dir/out"; then fail "not a JSON log line (above)"; fi
 keys='ts|level|event|version|symbol|event_log|address|port|signal|last_order_id|last_sequence'
-keys="$keys|records|snapshot_record|cut_bytes|recovery_us|state_hash"
+keys="$keys|records|snapshot_record|cut_bytes|recovery_us|state_hash|what"
 if grep -oE '"[a-z_]+":' "$dir/out" | tr -d '":' | sort -u | grep -vxE "$keys"; then
   fail "unexpected log key (above)"
 fi

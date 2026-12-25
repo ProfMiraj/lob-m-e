@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <exception>
+#include <fstream>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <variant>
 #include "gateway/price_convert.hpp"
@@ -370,6 +372,20 @@ std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
 
 // ---- Api
 
+std::string read_benchmarks(const std::filesystem::path& file) {
+  // First: to open a FIFO would wait for its writer.
+  if (!std::filesystem::is_regular_file(file))
+    throw std::runtime_error(file.string() + " is not a file");
+  const std::uintmax_t size = std::filesystem::file_size(file);
+  if (size == 0 || size > kMaxBenchmarks)
+    throw std::runtime_error(file.string() + " has " + std::to_string(size) +
+                             " bytes, allowed are 1 to " + std::to_string(kMaxBenchmarks));
+  std::string bytes(size, '\0');
+  if (!std::ifstream(file, std::ios::binary).read(bytes.data(), static_cast<std::streamsize>(size)))
+    throw std::runtime_error(file.string() + " cannot be read");
+  return bytes;
+}
+
 Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
          lob::metrics::Metrics& metrics, const engine::Stats& stats, ApiOptions options)
     : instrument_(std::move(instrument)),
@@ -610,8 +626,11 @@ Response Api::replay(const Request&, std::string_view) {
   throw Error(501, "not_implemented", "replay arrives with T17 part 2");
 }
 
-Response Api::benchmarks(const Request&, std::string_view) {
-  throw Error(501, "not_implemented", "benchmarks arrive with T17 part 2");
+Response Api::benchmarks(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  if (options_.benchmarks.empty())
+    throw Error(404, "no_benchmarks", "this server has no benchmark summary");
+  return reply(200, options_.benchmarks);
 }
 
 // ---- WebSocket messages

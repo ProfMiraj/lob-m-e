@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -25,6 +26,7 @@ namespace lob::api {
 inline constexpr std::size_t kMaxBody = 4096;    // bytes; a larger body is 413, never parsed
 inline constexpr std::size_t kDiffBuffer = 256;  // diffs kept for WebSocket catch-up
 inline constexpr std::size_t kMaxList = 1000;    // orders in one answer: the newest
+inline constexpr std::size_t kMaxBenchmarks = 1'000'000;  // bytes of GET /benchmarks
 inline constexpr std::chrono::milliseconds kReportTimeout{2000};
 // Orders need no login, so these two bound what one client can make the core keep. Each order
 // command adds records to the log and, for a new order, a client id to the gateway; an account that
@@ -126,12 +128,18 @@ class ReadModel {
   EventTail tail_;
 };
 
+// The body of GET /benchmarks: the bytes of a file, whose content nobody here looks at. Throws
+// std::runtime_error if it is not a regular file, cannot be read, is empty or is over
+// kMaxBenchmarks.
+std::string read_benchmarks(const std::filesystem::path& file);
+
 struct ApiOptions {
   gateway::Start start{};  // where the gateway goes on: recovery gives it
   // Tests use other limits.
   std::chrono::milliseconds report_timeout = kReportTimeout;
   int orders_per_second = kOrdersPerSecond;
   std::uint64_t open_orders = kMaxOpenOrders;
+  std::string benchmarks{};  // read_benchmarks' bytes; empty: the route answers 404
 };
 
 class Api {

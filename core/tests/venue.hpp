@@ -56,7 +56,8 @@ struct Venue {
   api::Api api{demo(), *ring, model, counters, engine.stats(),
                {.start = {recovered.last_sequence + 1, std::move(recovered.client_ids)},
                 .orders_per_second = 1'000'000,  // no limit that a test can meet
-                .open_orders = open_orders}};
+                .open_orders = open_orders,
+                .benchmarks = R"({"schema":"lob-bench-summary/1"})"}};
   explicit Venue(const std::string& name, std::uint64_t most_open = api::kMaxOpenOrders)
       : log(tmp.path / name / "DEMO.log"),
         snap(tmp.path / name / "DEMO.snap"),

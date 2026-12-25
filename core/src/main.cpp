@@ -3,6 +3,7 @@
 // its ring through the server and the API edge (T17, core/src/server and core/src/api).
 //   lob_core                run. LOB_LISTEN: the address to listen on, 127.0.0.1:8080 without it.
 //                           LOB_DOMAIN: the site whose pages may use it, beside localhost's.
+//                           LOB_BENCHMARKS_FILE: what GET /benchmarks answers, read at the start.
 //                           Logs are JSON lines on stdout (T28).
 //   lob_core --probe <url>  ask a running one: exit 0 if GET <url> answers 200, else 1.
 // Exit codes of a run: 0 stopped by a signal, 1 failed or refused to start, 2 wrong arguments, 3
@@ -29,6 +30,12 @@
 #include "metrics/metrics.hpp"
 #include "server/server.hpp"
 namespace {
+// An environment variable; an empty one counts as not set.
+std::string env(const char* name, const char* otherwise) {
+  const char* value = std::getenv(name);
+  return value && *value ? value : otherwise;
+}
+
 // Looks once a second, and a last time when it is destroyed, and logs overload as it starts and
 // clears. Overload starts with an Overload reject. It clears after a second without one in which
 // the ring is not full: clients that wait for room send nothing new, but the core has not caught up.
@@ -126,10 +133,17 @@ int main(int argc, char** argv) {
         [&feed](const std::vector<lob::Event>& e) { feed.on_batch(e); },
         std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
+    std::string benchmarks;
+    try {
+      benchmarks =
+          lob::api::read_benchmarks(env("LOB_BENCHMARKS_FILE", "docs/benchmarks/summary.json"));
+    } catch (const std::exception& e) {  // no reason to stop trading
+      lob::logjson::write("warn", "no_benchmarks", {{"what", e.what()}});
+    }
     // The only producer. It goes on where the log ends.
-    lob::api::Api api(
-        ins, *ring, model, metrics, engine.stats(),
-        {.start = {recovered.last_sequence + 1, std::move(recovered.client_ids)}});
+    lob::api::Api api(ins, *ring, model, metrics, engine.stats(),
+                      {.start = {recovered.last_sequence + 1, std::move(recovered.client_ids)},
+                       .benchmarks = std::move(benchmarks)});
     lob::logjson::write(
         "info", "recovered",
         {{"records", static_cast<std::int64_t>(recovered.records)},
@@ -144,10 +158,8 @@ int main(int argc, char** argv) {
         "info", "started",
         {{"version", lob::kVersion}, {"symbol", ins.symbol}, {"event_log", log.string()}});
     const OverloadLog overload(metrics, *ring, engine.stats());
-    const char* env = std::getenv("LOB_LISTEN");
-    const std::string address = env && *env ? env : "127.0.0.1:8080";
-    const char* domain = std::getenv("LOB_DOMAIN");
-    lob::server::Server server(address, api, model, ins, {}, domain ? domain : "");
+    const std::string address = env("LOB_LISTEN", "127.0.0.1:8080");
+    lob::server::Server server(address, api, model, ins, {}, env("LOB_DOMAIN", ""));
     // With port 0 in the address, the kernel chose this one.
     lob::logjson::write("info", "listening", {{"address", address}, {"port", server.port()}});
     int sig = 0;

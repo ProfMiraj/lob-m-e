@@ -891,6 +891,45 @@ void events_route() {
   CHECK(get(v, "") == before);
 }
 
+// GET /benchmarks gives a file's bytes as they are, or 404 without one. Each file that the core
+// cannot use is refused at the start. test_process.cpp has the real binary with a file and without.
+void benchmarks_route() {
+  const fs::path file = tmp.path / "summary.json";
+  const auto refused = [&](std::string_view why) {
+    try {
+      (void)api::read_benchmarks(file);
+      return false;
+    } catch (const std::exception& e) {
+      return std::string_view(e.what()).find(why) != std::string_view::npos;
+    }
+  };
+  const auto write = [&](const std::string& bytes) { std::ofstream(file, std::ios::binary) << bytes; };
+  CHECK(refused("summary.json is not a file"));
+  fs::create_directory(file);
+  CHECK(refused("summary.json is not a file"));
+  fs::remove(file);
+  write("");
+  CHECK(refused("has 0 bytes"));
+  std::string bytes(api::kMaxBenchmarks, ' ');
+  bytes[1] = '\n';
+  bytes[2] = '\0';
+  write(bytes);
+  CHECK(api::read_benchmarks(file) == bytes);
+  write(bytes + " ");
+  CHECK(refused("has 1000001 bytes"));
+
+  auto ring = std::make_unique<gateway::CommandRing>();
+  api::ReadModel model;
+  metrics::Metrics counters;
+  const engine::Stats stats;
+  const auto get = [&](std::string body) {
+    api::Api a(demo(), *ring, model, counters, stats, {.benchmarks = std::move(body)});
+    return a.handle({"GET", "/benchmarks", {}, {}});
+  };
+  CHECK(is_error(get(""), 404, "no_benchmarks"));
+  CHECK(get(bytes).status == 200 && get(bytes).body == bytes);
+}
+
 // The only client message is a resnapshot request.
 void ws_requests() {
   for (const std::string_view bad :
@@ -926,6 +965,7 @@ int main() {
   restart_after_any_command();
   events_match_the_log();
   events_route();
+  benchmarks_route();
   ws_requests();
   return 0;
 }
