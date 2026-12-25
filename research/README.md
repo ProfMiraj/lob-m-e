@@ -18,3 +18,11 @@ python3 research/analysis_report.py
 ```
 
 Results from the Oracle VM are operability evidence only, and the tool cannot detect them. Do not narrate them as benchmarks.
+
+## Data of the /benchmarks page (T24)
+
+`benchmark_summary.py` writes `docs/benchmarks/summary.json` from the 24 Book A and Book B results (T21) and their report. It copies fields and text, and it computes nothing. Do not edit the JSON by hand: a test compares it with the output of the script.
+
+```bash
+python3 research/benchmark_summary.py
+```

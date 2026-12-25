@@ -39,6 +39,10 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The health check raises a state for old data, overload, a disk that is 90% full and an old backup | `ops/tests/test_health.py` |
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
+| The page `/trade` shows the reason of a reject word for word, takes its working orders from the backend after each command, sends at most one command for a double click or a held key, and offers no retry when a result is not known (tested with a stand-in server) | `frontend/src/pages/Trade.test.tsx` |
+| The page `/replay` shows the live hash next to the replay hash, with `MATCH` or `MISMATCH` (tested with a stand-in server) | `frontend/src/pages/Replay.test.tsx` |
+| The page `/benchmarks` puts the hardware, the compiler, the method and the commit next to the numbers (tested with a stand-in server). Its data file is a copy of the committed results | `frontend/src/pages/Benchmarks.test.tsx`, `research/test_benchmark_summary.py` |
+| The page `/ops` shows the action and its digest before an approval, sends that digest with the decision, and keeps the token in memory only (tested with a stand-in service) | `frontend/src/pages/Ops.test.tsx` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
 | Over HTTP, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core) | `ops/tests/test_end_to_end.py` |
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
@@ -86,7 +90,7 @@ values above. The decision rule and the limits are in the
 | A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
 | A web address for the metrics. `GET /metrics` has its handler, but it needs the server. Until then the counters of a running `lob_core` stay at zero | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
 | The engine in its container: the image is a placeholder | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) |
-| The approval page, and a test of the approval service against a running `lob_core` | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
+| A test of the approval page and service against a running `lob_core` | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
@@ -199,18 +203,19 @@ docker compose -f deploy/docker-compose.yml config --quiet   # checks the config
 
 ## Frontend routes
 
-This table is the plan. Today `/design` has content. `/` and `/book` are built, but they
-show `FEED NOT CONNECTED` until the server exists. The other pages show `NO DATA`.
+All the pages are built, and their tests use a stand-in server. Today only `/design` has
+content, and `/ops` when the [ops service](ops/README.md) runs. The other pages have no live
+data until the HTTP server (#17) exists: they say so, and they never show sample numbers.
 
 | Route | Purpose |
 |---|---|
 | `/` | Overview: core and feed status, best bid/ask, recent trades (latency pending: T28) |
 | `/book` | Depth ladder, best 20 levels per side; recent trades (no queue view: the planned API does not serve it) |
-| `/trade` | Order-entry simulator, fills and reject reasons |
-| `/replay` | Replay/backtest runs, hash comparison |
-| `/benchmarks` | Measured benchmark report with hardware/method |
-| `/ops` | LLM ops: incidents, retrieval, MCP results, HITL approvals |
-| `/design` | Architecture, decision log, failure modes |
+| `/trade` | Order entry, amend and cancel; working orders, fills and reject reasons |
+| `/replay` | Run a replay; the live hash next to the replay hash of each run |
+| `/benchmarks` | Each run of Book A and Book B with its hardware and method, and the conclusion of the report |
+| `/ops` | Approval queue: evidence, action, decision, execution and audit log |
+| `/design` | Design documents (rendered from design-doc/), decision log, failure modes |
 
 Frontend displays backend truth only: prices as the backend sends them, stale
 indicators, sequence-gap resnapshot. No matching or P&L truth maths.
