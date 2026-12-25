@@ -95,7 +95,7 @@ values above. The decision rule and the limits are in the
 |---|---|
 | A login for orders, and a limit for each client. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
-| A test of the way through Caddy to the core in its container. The rules are written, and nobody ran them yet | - |
+| A test that sends an order through the containers, and a restore of a log with orders. CI starts the containers and restores a backup set, but it sends no order | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |

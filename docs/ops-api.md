@@ -48,7 +48,7 @@ So an approval needs two people, and the service needs at least two tokens to be
 | 401 | `unauthorized` | No token, or a wrong one. |
 | 404 | `unknown_proposal` | No proposal has this id. |
 | 404 | `not_found` | No such route. |
-| 405 | `method_not_allowed` | The `Allow` header lists the methods. |
+| 405 | `method_not_allowed` | The route does not take this method. For `GET` and `POST`, the `Allow` header lists the methods of the route. For each other method it is always `GET, POST`, the methods of the service. |
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
 | 413 | `body_too_large` | The body is over 65536 bytes. It was not read. |
 | 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal again before you repeat the step. |

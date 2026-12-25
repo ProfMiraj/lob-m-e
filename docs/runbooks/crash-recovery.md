@@ -48,7 +48,7 @@ If it ends with an uncaught exception on stderr that names the log or `DEMO.snap
 
 ## In the compose project
 
-Work in `deploy/`. `docker compose logs core` shows the lines above. Docker starts the core again after each end with an error, so one that refuses to start writes the same `fatal` line again and again: `docker compose stop core` ends that. The files are in the volumes `event-log` and `snapshots`, and `docker compose exec core lob_replay /data/event-log/DEMO.log --live-hash HASH` is the check of step 4. Nobody ran these commands yet (design-doc/02, section 9).
+Work in `deploy/`. `docker compose logs core` shows the lines above. Docker starts the core again after each end with an error, so one that refuses to start writes the same `fatal` line again and again: `docker compose stop core` ends that. The files are in the volumes `event-log` and `snapshots`, and `docker compose exec core lob_replay /data/event-log/DEMO.log --live-hash HASH` is the check of step 4. CI starts this project and restores a backup set into empty volumes, but it sends no order and restores no log with orders (design-doc/02, section 9). Nobody ran this `lob_replay` command in the container yet.
 
 If the volumes belong to another user, for example because an older image wrote them as root, stop the core and give them to its user, 10001:
 

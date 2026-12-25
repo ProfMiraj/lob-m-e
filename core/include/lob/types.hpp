@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 namespace lob {
-inline constexpr std::string_view kVersion = "0.1.0-scaffold";
+inline constexpr std::string_view kVersion = "0.1.0";
 using PriceTicks = std::int64_t;  // count of minimum price steps
 using Quantity = std::int64_t;    // integer lots
 using OrderId = std::uint64_t;    // engine-assigned

@@ -281,7 +281,7 @@ Do not write one of these queries in a file under `docs/`. The search indexes th
 
 ### 13. Optional: start the deployment (terminal A)
 
-Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). **Nobody ran this step with the real core yet.** So do it before the audience arrives, also because the first build takes minutes.
+Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. **No test sends an order through them yet.** So do this step before the audience arrives, also because the first build takes minutes.
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d --build --wait
