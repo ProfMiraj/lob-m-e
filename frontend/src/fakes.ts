@@ -5,13 +5,15 @@ import { vi } from 'vitest';
 // A route is 'METHOD /path'. Its reply is [status, body], a promise of one, or a function that gives one.
 // A body that is a string is sent as it is. A route without a reply fails, like a server that is down.
 type Reply = [status: number, body: unknown];
-export type Call = { route: string; body?: string; headers: Record<string, string> };
+export type Call = { route: string; body?: string; headers: Record<string, string>; cache?: RequestCache };
 
 export function fakeBackend(routes: Record<string, Reply | Promise<Reply> | ((call: Call) => Reply | Promise<Reply>)>) {
   const calls: Call[] = [];
   vi.stubGlobal('WebSocket', class { send() {} close() {} });
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
-    const call = { route: `${init.method ?? 'GET'} ${url}`, body: init.body as string, headers: init.headers as Call['headers'] };
+    const call: Call = {
+      route: `${init.method ?? 'GET'} ${url}`, body: init.body as string, headers: init.headers as Call['headers'], cache: init.cache,
+    };
     calls.push(call);
     const route = routes[call.route];
     if (!route) throw new TypeError('Failed to fetch');

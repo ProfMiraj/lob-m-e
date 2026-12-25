@@ -64,6 +64,7 @@ describe('/ops: the token', () => {
     expect(rows('Approval queue')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
     expect(alert()).toBeUndefined(); // no token was refused yet
     expect((screen.getByLabelText('Token') as HTMLInputElement).type).toBe('password');
+    expect((screen.getByLabelText('Token') as HTMLInputElement).name).toBe(''); // a field with a name can go into a URL
     await signIn();
     expect(screen.getByText('SIGNED IN AS alice')).toBeTruthy();
     expect(screen.queryByLabelText('Token')).toBeNull();
@@ -117,6 +118,21 @@ describe('/ops: the token', () => {
     await wait();
     expect(screen.getByLabelText('Token')).toBeTruthy();
     expect(backend.calls.at(-1)!.headers.Authorization).toBeUndefined();
+  });
+
+  it('does not come back with an answer that arrives after Forget token', async () => {
+    await signIn();
+    const held: (() => void)[] = [];
+    const list = backend.routes[LIST] as (call: Call) => [number, unknown];
+    backend.routes[LIST] = (call) => (call.headers.Authorization
+      ? new Promise((resolve) => { held.push(() => resolve(list(call))); }) : list(call));
+    await press('Reload');
+    await press('Forget token');
+    held.forEach((answer) => answer());
+    await wait();
+    expect(held).toHaveLength(1);
+    expect(rows('Approval queue')).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
+    expect(status('Signed in').textContent).toBe('');
   });
 
   it('shows a refused token in the words of the service, and does not keep it', async () => {
@@ -244,6 +260,17 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
     await press('Approve');
     expect(backend.sent(DECIDE).map((c) => JSON.parse(c.body!).digest)).toEqual(['aa11', 'bb22']);
+  });
+
+  it.each([
+    ['500 internal_error', [500, { error: 'internal_error', message: 'the audit log cannot be written' }], true],
+    ['503 from the proxy', [503, ''], true],
+    ['503 busy', [503, { error: 'busy', message: 'try again' }], false],
+    ['409 refused', [409, { error: 'refused', message: 'no' }], false],
+  ] as [string, [number, unknown], boolean][])('%s: says if the step may have run', async (_, reply, unknown) => {
+    backend.routes[DECIDE] = reply;
+    await press('Reject');
+    expect(alert()!.includes('RESULT NOT KNOWN')).toBe(unknown);
   });
 
   it('sends the digest on the screen when the proposal changed behind it', async () => {

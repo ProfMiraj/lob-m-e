@@ -81,9 +81,23 @@ describe('/replay: running', () => {
     backend.routes['GET /api/replay'] = [200, { runs: [RUN] }];
     finish([200, RUN]);
     await wait();
-    expect(backend.sent('POST')).toEqual([{ route: 'POST /api/replay', body: undefined, headers: {} }]);
+    expect(backend.sent('POST')).toEqual([{ route: 'POST /api/replay', body: undefined, headers: {}, cache: 'no-store' }]);
+    expect(backend.calls.filter((c) => c.route === 'GET /api/replay').map((c) => c.cache)).toEqual(['no-store', 'no-store']);
     expect(verdict().textContent).toBe('RUN 1 · MATCH');
     expect(button('Run replay').getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('an old answer never replaces a newer one', async () => {
+    await open([RUN]);
+    let late = (_: [number, unknown]) => {};
+    backend.routes['GET /api/replay'] = new Promise((resolve) => { late = resolve; });
+    fireEvent.click(button('Reload runs'));
+    backend.routes['GET /api/replay'] = [200, { runs: [DIVERGED, RUN] }];
+    fireEvent.click(button('Reload runs'));
+    await wait();
+    late([200, { runs: [RUN] }]);
+    await wait();
+    expect(verdict().textContent).toBe('RUN 2 · MISMATCH');
   });
 
   it('keeps the result of a replay on the screen when the next read of the runs fails', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { NEVER, fakeBackend, panel, rows, wait } from '../fakes';
+import css from '../styles.css?raw';
 
 // The examples of docs/api.md.
 const ORDER = { order_id: 4, client_id: 3, side: 'buy', price: '100.00', quantity: 3, remaining: 3 };
@@ -68,8 +69,21 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
     expect(rows(REJECTS)).toHaveLength(1);
     expect(rows(REJECTS)[0].slice(1)).toEqual(['REJECTED', reason, message, sequence]);
     expect(last().textContent).toContain(`REJECTED · ${reason} · ${message}`);
-    // No style may change the case of the backend's words.
-    expect(getComputedStyle([...panel(REJECTS).querySelectorAll('tbody td')][2]).textTransform).not.toBe('uppercase');
+    expect(field('Client id').value).not.toBe(String(JSON.parse(backend.sent('POST')[0].body!).client_id));
+  });
+
+  it('no style changes the case of these words, or hides the warning colour', async () => {
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = css;
+    await useAccount();
+    backend.routes[NEW] = COLLAR;
+    await sendOrder();
+    const transform = (e: Element) => getComputedStyle(e).textTransform;
+    expect(transform(panel(REJECTS).querySelector('h2')!)).toBe('uppercase'); // the stylesheet works in this test
+    const words = [last(), ...panel(REJECTS).querySelectorAll('tbody, tbody tr, tbody td')];
+    for (const e of words) expect(transform(e)).not.toBe('uppercase');
+    expect(getComputedStyle(last()).color).toBe('var(--warn)'); // jsdom does not resolve a variable
+    style.remove();
   });
 
   it('shows the reason of a cancel by self-trade prevention, which is not a reject', async () => {
@@ -148,6 +162,7 @@ describe('/trade: order entry', () => {
       { ...accepted, order_id: 2 }, { kind: 'fill', account: 7, client_id: 1, order_id: 2, price: '100.05', quantity: 2, remaining: 1 }] }];
     await sendOrder('100.10', '3');
     expect(rows(FILLS)[0]).toEqual(['2', '2', '100.05', '2', '1']);
+    expect(rows(FILLS).at(-1)![0]).toContain('A later order can fill a resting order. The core does not report that fill here yet');
   });
 });
 
@@ -205,6 +220,35 @@ describe('/trade: working orders are what GET /orders says', () => {
     late([200, { account: 7, orders: [ORDER] }]);
     await wait();
     expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+  });
+
+  it('does not show orders as current while a command is on its way, also when an older read answers then', async () => {
+    await useAccount();
+    let late = (_: [number, unknown]) => {};
+    backend.routes[ORDERS] = new Promise((resolve) => { late = resolve; });
+    await wait(2000); // this read hangs
+    backend.routes[NEW] = NEVER;
+    await sendOrder();
+    late([200, { account: 7, orders: [ORDER] }]);
+    await wait();
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+    expect(screen.getByText(/NOT CURRENT · LOADING/)).toBeTruthy();
+  });
+
+  it('does not show orders as current when a read takes more than 3 seconds, or when the page opens again', async () => {
+    setOrders(ORDER);
+    await useAccount();
+    fireEvent.keyDown(window, { key: '2' });
+    backend.routes[ORDERS] = NEVER;
+    fireEvent.keyDown(window, { key: '3' });
+    await wait();
+    expect(screen.getByText(/ACCOUNT 7 · LAST KNOWN ORDERS, NOT CURRENT/)).toBeTruthy();
+    setOrders(ORDER);
+    await press('Use account');
+    expect(screen.getByText(/ORDERS CURRENT/)).toBeTruthy();
+    backend.routes[ORDERS] = NEVER;
+    await wait(2000 + 3000);
+    expect(screen.getByText(/NOT CURRENT · NO ANSWER/)).toBeTruthy();
   });
 
   it('forgets the orders of the account before', async () => {
@@ -321,6 +365,15 @@ describe('/trade: a command that the core did not take can be sent again', () =>
     expect(second).toBe(first);
     expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
   });
+});
+
+// Only overload and rate_limited prove that nothing reached the core.
+it.each([[503, 'RESULT NOT KNOWN'], [429, 'REJECTED']])('/trade offers no Send again for another %s', async (status, label) => {
+  await useAccount();
+  backend.routes[NEW] = [status, { error: 'maintenance', message: 'later' }];
+  await sendOrder();
+  expect(rows(REJECTS)[0].slice(1, 3)).toEqual([label, 'maintenance']);
+  expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
 });
 
 describe('/trade: Send again and the account', () => {
