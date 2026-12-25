@@ -113,6 +113,41 @@ describe('/replay: running', () => {
     expect(rows('Runs')).toEqual([['NO DATA · NO ANSWER']]);
   });
 
+  describe('the result of an earlier replay does not stay as the newest one', () => {
+    beforeEach(async () => {
+      await open([]);
+      backend.routes['POST /api/replay'] = [200, RUN];
+      backend.routes['GET /api/replay'] = [200, { runs: [RUN] }];
+      fireEvent.click(button('Run replay'));
+      await wait();
+      expect(verdict().textContent).toBe('RUN 1 · MATCH');
+    });
+
+    it('when the list has a newer run', async () => {
+      backend.routes['GET /api/replay'] = [200, { runs: [DIVERGED, RUN] }];
+      fireEvent.click(button('Reload runs'));
+      await wait();
+      expect(verdict().textContent).toBe('RUN 2 · MISMATCH');
+    });
+
+    it('when the core started again and has no runs', async () => {
+      backend.routes['GET /api/replay'] = [200, { runs: [] }];
+      fireEvent.click(button('Reload runs'));
+      await wait();
+      expect(rows('Runs')).toEqual([['NO RUNS SINCE THE CORE STARTED']]);
+      expect(screen.queryByRole('status', { name: 'Newest replay' })).toBeNull();
+    });
+
+    it('when a later replay gets no answer, and the list neither', async () => {
+      delete backend.routes['POST /api/replay'];
+      delete backend.routes['GET /api/replay'];
+      fireEvent.click(button('Run replay'));
+      await wait();
+      expect(screen.getByRole('alert').textContent).toContain('RESULT NOT KNOWN');
+      expect(screen.queryByRole('status', { name: 'Newest replay' })).toBeNull();
+    });
+  });
+
   it('says that the result is not known when the answer holds no run, next to an older MATCH', async () => {
     await open([RUN]);
     backend.routes['POST /api/replay'] = [200, '<!doctype html>'];

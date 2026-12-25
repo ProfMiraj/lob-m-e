@@ -24,11 +24,12 @@ export default function Replay() {
   const [note, setNote] = useState('');
   const [made, setMade] = useState<Run>(); // the answer to the last Run replay
   const runs = answer?.status === 200 && Array.isArray(answer.body?.runs) ? (answer.body.runs as Run[]) : undefined;
-  const newest = runs?.[0] ?? made; // so a result stays when the next read fails
+  const newest = runs ? runs[0] : made; // so a result stays when the next read fails, and never longer
 
   const run = async () => {
     setRunning(true);
     setNote('');
+    setMade(undefined);
     const reply = await request('POST', '/api/replay', { timeout: RUN_TIMEOUT_MS });
     if (reply.status === 200 && typeof reply.body?.run === 'number') setMade(reply.body as Run);
     else {
