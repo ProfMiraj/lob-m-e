@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 #include "check.hpp"
 #include "engine/engine.hpp"
@@ -123,7 +124,7 @@ void rejects_by_reason_and_ring_depth_visible() {
 }
 
 // Overload end to end through the real gateway and ring: the caller counts the reject, as the
-// API edge (T17) will.
+// API edge does (overload_and_timeout in test_api.cpp).
 void overload_from_a_full_ring_is_visible() {
   auto ring = std::make_unique<lob::gateway::CommandRing>();  // nothing consumes it
   lob::gateway::Gateway gw(vod(), *ring);
@@ -227,6 +228,31 @@ void latency_is_per_command_and_commit_is_per_batch() {
   CHECK(c.count == 2);
   CHECK(c.sum_ns > 0 && c.sum_ns <= static_cast<std::uint64_t>(took));
   CHECK(eng.stats().last_report_ns >= start && eng.stats().last_report_ns <= start + took);
+}
+
+// The EventSink call lets the API answer a client. By then the metrics hold the client's command.
+void metrics_hold_a_command_before_its_answer() {
+  auto ring = std::make_unique<lob::gateway::CommandRing>();
+  lob::metrics::Metrics m;
+  const lob::engine::Stats* stats = nullptr;  // set before the first command
+  int batches = 0;
+  lob::engine::Engine eng(
+      vod(), *ring, tmp.path / "answer.log", [&](const ExecutionReport& r) { m.on_report(r); },
+      [&](const std::vector<lob::Event>& events) {
+        const auto last = static_cast<double>(
+            std::visit([](const auto& e) { return e.header.sequence; }, events.back()));
+        const auto t = prom::parse(m.render(0, 4096, *stats, 1));
+        CHECK(prom::value(t, "lob_last_sequence") == last);
+        CHECK(prom::value(t, "lob_resting_orders") == last);
+        CHECK(prom::value(t, "lob_reports_total", {{"kind", "accepted"}}) == last);
+        CHECK(prom::value(t, kReceiptToReport, {}, "_count") == last);
+        CHECK(prom::value(t, kLogCommit, {}, "_count") == ++batches);
+      });
+  stats = &eng.stats();
+  for (lob::Sequence i = 1; i <= 3; ++i)
+    CHECK(ring->try_push(order(i, lob::gateway::now_ns(), lob::Side::Buy, 100)));
+  eng.stop();
+  CHECK(batches > 0 && eng.stats().last_sequence == 3);
 }
 
 // A restart takes up the sequence and the book from the log. Every counter starts again at zero.
@@ -419,6 +445,7 @@ int main() {
   ring_depth_counts_waiting_commands();
   quantiles_stay_within_the_stated_bound();
   latency_is_per_command_and_commit_is_per_batch();
+  metrics_hold_a_command_before_its_answer();
   metrics_are_right_after_a_recovery();
   scrape_under_load_is_valid();
   the_parser_refuses_bad_text();

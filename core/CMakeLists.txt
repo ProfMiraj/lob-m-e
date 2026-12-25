@@ -54,9 +54,9 @@ target_link_libraries(lob_metrics PUBLIC lob_engine)
 # API edge (T17): routes, JSON and the read model, with no transport (part 2 adds the server).
 # Matching, book and risk never link it (design-doc/02 2).
 add_library(lob_api STATIC src/api/json.cpp src/api/api.cpp)
-target_link_libraries(lob_api PUBLIC lob_engine)
+target_link_libraries(lob_api PUBLIC lob_metrics)
 add_executable(lob_core src/main.cpp)
-target_link_libraries(lob_core PRIVATE lob_api lob_metrics)
+target_link_libraries(lob_core PRIVATE lob_api)
 # Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
 # The method fields come from here.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)

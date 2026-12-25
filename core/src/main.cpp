@@ -28,7 +28,7 @@ namespace fs = std::filesystem;
 
 // Writes the snapshot every second (tmp file, then rename: a reader never sees half of one) and
 // logs overload as it starts and clears, at most once a second.
-// shortcut: metrics reach ops through this file until T17 serves GET /metrics from render().
+// shortcut: metrics reach ops through this file until T17 part 2 serves the API's GET /metrics.
 class MetricsWriter {
  public:
   MetricsWriter(const lob::metrics::Metrics& m, const lob::gateway::CommandRing& ring,
@@ -123,7 +123,7 @@ int main() {
         std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
     // The only producer; part 2 serves api.handle, and starts the gateway at last_sequence + 1.
-    lob::api::Api api(ins, *ring, model);
+    lob::api::Api api(ins, *ring, model, metrics, engine.stats());
     lob::logjson::write(
         "info", "recovered",
         {{"records", static_cast<std::int64_t>(recovered.records)},

@@ -1,5 +1,5 @@
 #pragma once
-// Live metrics of one instrument's core (T28, design-doc/02 section 9), rendered as Prometheus
+// Live metrics of one instrument's core (T28, design-doc/02 section 10), rendered as Prometheus
 // text. Counters are relaxed atomics bumped by the engine's report sink (after the log commit)
 // and by the API edge; the engine publishes the rest itself (engine::Stats). Nothing here runs
 // inside lob::submit or the book.
@@ -24,7 +24,7 @@ class Metrics {
  public:
   // Matching thread, from the engine's report sink.
   void on_report(const engine::ExecutionReport& r) noexcept;
-  // API edge (T17), when the gateway refuses a request: no sequence, never logged. Overload
+  // API edge, when the gateway refuses a request: no sequence, never logged. Overload
   // (ring full) is one of these. now_ns: wall clock.
   void on_gateway_reject(RejectReason reason, std::int64_t now_ns) noexcept;
   std::uint64_t overloads() const noexcept;

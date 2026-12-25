@@ -19,6 +19,7 @@
 #include "engine/engine.hpp"
 #include "lob/market_data.hpp"
 #include "log/snapshot.hpp"
+#include "metrics/metrics.hpp"
 namespace lob::api {
 inline constexpr std::size_t kMaxBody = 4096;    // bytes; a larger body is 413, never parsed
 inline constexpr std::size_t kDiffBuffer = 256;  // diffs kept for WebSocket catch-up
@@ -33,7 +34,7 @@ struct Request {
 struct Response {
   int status;
   std::vector<std::pair<std::string, std::string>> headers;
-  std::string body;  // JSON
+  std::string body;  // JSON; Prometheus text for GET /metrics
 };
 
 // What the API reads, derived from the engine's committed events: never the book itself.
@@ -77,8 +78,10 @@ class ReadModel {
 
 class Api {
  public:
-  // Owns the instrument's gateway: no other producer may push to `ring`.
+  // Owns the instrument's gateway: no other producer may push to `ring`. Counts what the gateway
+  // refuses in `metrics`, which the engine's report sink feeds too. `stats` is the engine's.
   Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
+      lob::metrics::Metrics& metrics, const engine::Stats& stats,
       std::chrono::milliseconds report_timeout = kReportTimeout);
   // Any thread. Every failure is a JSON error response (contract: Errors).
   Response handle(const Request& r);
@@ -98,12 +101,13 @@ class Api {
   Response command(const C& c);
 
   Instrument instrument_;
+  const gateway::CommandRing& ring_;  // its depth, for the metrics
   ReadModel& model_;
+  lob::metrics::Metrics& metrics_;
+  const engine::Stats& stats_;
   std::chrono::milliseconds timeout_;
   std::mutex producer_;  // the gateway's single producer (design-doc/02 5): one submit at a time
   gateway::Gateway gateway_;
-  std::uint64_t gateway_rejects_{0};
-  std::uint64_t overload_rejects_{0};
 };
 
 // WebSocket market data messages (contract: WebSocket market data). Part 2 frames and sends them.
