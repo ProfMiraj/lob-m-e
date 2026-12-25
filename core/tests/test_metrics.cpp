@@ -105,9 +105,10 @@ void rejects_by_reason_and_ring_depth_visible() {
   m.on_report(report(ReportKind::Fill, 3));
   // An STP cancel carries a reason but is not a reject.
   m.on_report(report(ReportKind::Cancelled, 4, RejectReason::SelfTradePrevention));
-  m.on_gateway_reject(RejectReason::Overload, 9 * kSec);
-  m.on_gateway_reject(RejectReason::InvalidTick, 9 * kSec);
   lob::engine::Stats stats;
+  m.on_gateway_reject(RejectReason::InvalidTick, 9 * kSec);  // not an Overload
+  CHECK(has(m.render(0, 4096, stats, 0), "lob_last_overload_timestamp_seconds 0"));
+  m.on_gateway_reject(RejectReason::Overload, 9 * kSec);
   stats.last_sequence = 4;
   stats.resting_orders = 2;
   stats.batch_receipt_ns = 8 * kSec;
@@ -237,34 +238,39 @@ void latency_is_per_command_and_commit_is_per_batch() {
   CHECK(c.sum_ns > 0 && c.sum_ns <= static_cast<std::uint64_t>(took));
 }
 
-// The disk hangs: the command is out of the ring and has no report. The metrics show since when it
-// waits, which is how health.py sees a stuck core. The latency holds the time of the commit.
+// The disk hangs: two commands are out of the ring and have no report. The metrics show since when
+// the oldest one waits, which is how health.py sees a stuck core. The latency holds the time of the
+// commit.
 void a_commit_that_hangs_is_visible_and_in_the_latency() {
   auto ring = std::make_unique<lob::gateway::CommandRing>();
   const lob::metrics::Metrics m;
-  const lob::engine::Stats* stats = nullptr;  // set before the command
-  const std::int64_t received = lob::gateway::now_ns() - 20 * kSec;
+  std::atomic<const lob::engine::Stats*> stats{nullptr};
+  const auto test_thread = std::this_thread::get_id();
+  const std::int64_t received = lob::gateway::now_ns() - 20 * kSec, second = received + 5 * kSec;
+  // In the ring before the engine starts, so they are one batch.
+  CHECK(ring->try_push(order(1, received, lob::Side::Buy, 100)));
+  CHECK(ring->try_push(order(2, second, lob::Side::Buy, 100)));
   std::string during;
   std::int64_t synced = 0;
   during_fsync = [&] {
-    if (!stats) return;  // the start of the log
-    during = m.render(ring->size(), ring->capacity(), *stats, lob::gateway::now_ns());
+    if (std::this_thread::get_id() == test_thread) return;  // the start of the log
+    while (!stats) std::this_thread::yield();
+    during = m.render(ring->size(), ring->capacity(), *stats.load(), lob::gateway::now_ns());
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     synced = lob::gateway::now_ns();
   };
   lob::engine::Engine eng(vod(), *ring, tmp.path / "hang.log", [](const ExecutionReport&) {});
   stats = &eng.stats();
-  CHECK(ring->try_push(order(1, received, lob::Side::Buy, 100)));
   eng.stop();
   during_fsync = {};
   const auto t = prom::parse(during);
   CHECK(prom::value(t, "lob_ring_depth") == 0 && prom::value(t, "lob_last_sequence") == 0);
   CHECK(prom::value(t, "lob_batch_receipt_timestamp_seconds") ==
         static_cast<double>(received / kSec));
-  CHECK(stats->batch_receipt_ns == 0);  // no batch is in work now
-  CHECK(stats->receipt_to_report.summary().sum_ns >=
-        static_cast<std::uint64_t>(synced - received));
-  CHECK(stats->log_commit.summary().sum_ns >= 20 * kMs);
+  CHECK(eng.stats().batch_receipt_ns == 0);  // no batch is in work now
+  CHECK(eng.stats().receipt_to_report.summary().sum_ns >=
+        static_cast<std::uint64_t>(synced - received + synced - second));
+  CHECK(eng.stats().log_commit.summary().sum_ns >= 20 * kMs);
 }
 
 // The EventSink call lets the API answer a client. By then the metrics hold the client's command.
@@ -284,6 +290,7 @@ void metrics_hold_a_command_before_its_answer() {
         CHECK(prom::value(t, "lob_reports_total", {{"kind", "accepted"}}) == last);
         CHECK(prom::value(t, kReceiptToReport, {}, "_count") == last);
         CHECK(prom::value(t, kLogCommit, {}, "_count") == ++batches);
+        CHECK(stats->batch_receipt_ns != 0);  // the batch is in work until its sinks are done
       });
   stats = &eng.stats();
   for (lob::Sequence i = 1; i <= 3; ++i)
@@ -338,14 +345,21 @@ void metrics_are_right_after_a_recovery() {
   CHECK(prom::value(t, kReceiptToReport, {}, "_count") == 1);
 }
 
-// Scrapes while the matching thread runs: every text is valid, and no counter goes down.
+// Scrapes while the matching thread runs: every text is valid, and no counter goes down. Each fsync,
+// of a log commit or of the snapshot write, happens while the batch shows its receipt time.
 void scrape_under_load_is_valid() {
   auto ring = std::make_unique<lob::gateway::CommandRing>();
   lob::gateway::Gateway gw(vod(), *ring);
   lob::metrics::Metrics m;
+  const lob::engine::Stats* stats = nullptr;  // set before the first command
+  during_fsync = [&] {
+    if (stats) CHECK(stats->batch_receipt_ns != 0);
+  };
+  const fs::path snap = tmp.path / "load.snap";
   lob::engine::Engine eng(vod(), *ring, tmp.path / "load.log",
-                          [&](const ExecutionReport& r) { m.on_report(r); });
-  constexpr std::uint64_t kCommands = 5'000;
+                          [&](const ExecutionReport& r) { m.on_report(r); }, {}, {}, snap);
+  stats = &eng.stats();
+  constexpr std::uint64_t kCommands = 7'000;  // 10'500 log records: one snapshot, at 10'000
   std::uint64_t refused = 0;
   std::atomic<bool> done{false};
   std::thread producer([&] {
@@ -377,6 +391,8 @@ void scrape_under_load_is_valid() {
   }
   producer.join();
   eng.stop();
+  during_fsync = {};
+  CHECK(fs::exists(snap));
   const prom::Text t = scrape();
   CHECK(prom::value(t, "lob_last_sequence") == kCommands);
   CHECK(prom::value(t, "lob_resting_orders") == 0);
@@ -466,8 +482,8 @@ void the_parser_refuses_bad_text() {
 
 void log_lines_are_json_with_escaped_values() {
   const std::int64_t t = 1'767'225'600 * kSec + 123'000'000;  // 2026-01-01T00:00:00.123Z
-  CHECK(lob::logjson::line(t, "info", "started", {{"symbol", "DE\"MO\n\x01"}, {"last_sequence", 42}}) ==
-        R"({"ts":"2026-01-01T00:00:00.123Z","level":"info","event":"started","symbol":"DE\"MO\n\u0001","last_sequence":42})");
+  CHECK(lob::logjson::line(t, "info", "started", {{"symbol", "DE\"M\\O\n\x01"}, {"last_sequence", 42}}) ==
+        R"({"ts":"2026-01-01T00:00:00.123Z","level":"info","event":"started","symbol":"DE\"M\\O\n\u0001","last_sequence":42})");
 }
 }  // namespace
 
