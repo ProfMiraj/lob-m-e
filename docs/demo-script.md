@@ -64,7 +64,7 @@ ctest --test-dir core/build --output-on-failure
 
 On the screen: 37 tests, then `100% tests passed`. It takes about 80 seconds.
 
-> "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
+> "The matching, risk, gateway, log and recovery rules each have tests. Three of the 37 also start the Python service of step 9, with the real engine behind it. One sends an order through all parts, one attacks the order routes, and one kills the parts while orders flow. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
 ### 3. Show that prices are integers (terminal A)
 
@@ -269,7 +269,7 @@ On the screen: 13 tests, then `12 passed, 1 skipped`. Point at these four:
 
 > "Each test starts the real ops service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
 
-> "The core in these tests is a stand-in, because some of them need a fault in the core. The skipped test compares the stand-in with the real core, and it runs when I give it the address of one."
+> "The core in these tests is a stand-in, because some of them need a fault in the core. The skipped test compares the stand-in with the real core, and it runs when I give it the address of one. The three tests of step 2 that start this service use the real core."
 
 ### 12. Search the documents (terminal B)
 
@@ -285,7 +285,7 @@ Do not write one of these queries in a file under `docs/`. The search indexes th
 
 ### 13. Optional: start the deployment (terminal A)
 
-Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. A check there sends one order with a token through Caddy. **No test opens a page in a browser, and none uses `/ws/` through Caddy.** So do this step before the audience arrives, also because the first build takes minutes.
+Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. A check there sends one order with a token through Caddy. Then 20 people with an open trade page and one person with 10 orders a second load the containers for 60 seconds. **No test opens a page in a browser, and none uses `/ws/` through Caddy.** So do this step before the audience arrives, also because the first build takes minutes.
 
 Nobody can trade on the pages without a token in the setting `LOB_OPS_TOKENS`. The first two lines make one for alice, for this terminal only.
 
@@ -319,7 +319,7 @@ Then show the verdict table in [the report that compares Book A and Book B](benc
 
 > "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
 
-> "Still to come: a machine in the cloud. The orders of the pages have a login, one account for each person, an owner check and a limit for each person. The engine itself has none of these, so a program that reaches its port can act for each account. The first order of this demo did that. The limits on open orders and on connections are for all people together. So this is a demo and not a venue."
+> "Still to come: a machine in the cloud. The orders of the pages have a login, one account for each person, an owner check and a limit for each person. The engine itself has none of these, so a program that reaches its port can act for each account. The first order of this demo did that. The limits on open orders and on connections are for all people together. The approval queue has no owner check, so each person with a token can read the events of every order there. So this is a demo and not a venue."
 
 At the end, press Ctrl-C in the terminals C, D and E. The engine writes a line with `"event":"stopped"` and its last sequence.
 
