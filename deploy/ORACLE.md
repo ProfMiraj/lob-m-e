@@ -15,12 +15,12 @@ Limits below were read from the providers' pages on 2026-12-24 and 2026-12-25. C
 
 ## 2. The VM
 
-**The network, before the VM.** Console, Networking, Virtual cloud networks. An older console shows the same places in a list with the name Resources. Do not use the wizard of the console: it also makes a NAT gateway and a private subnet.
+**The network, before the VM.** Console, Networking, Virtual cloud networks. An older console shows the same places in a list with the name Resources. The names of the tabs can differ from this page: part 2 of #97 checks them. Do not use the wizard of the console: it also makes a NAT gateway and a private subnet.
 
 1. Create VCN: name `lob-m-e`, IPv4 CIDR block `10.0.0.0/16`.
 2. Tab Gateways: create one internet gateway.
 3. Tab Routing, the default route table, Add Route Rules: target type Internet Gateway, destination `0.0.0.0/0`.
-4. Tab Security, the default security list: the rules of section 3.
+4. Tab Security, Security Lists, the default security list, tab Security rules, Add Ingress Rules: the rules of section 3.
 5. Tab Subnets, Create Subnet: regional, public, `10.0.0.0/24`, with the default route table and the default security list.
 
 **The form of the VM:**
@@ -293,7 +293,7 @@ Daily at 03:15 UTC (`crontab -e` as `ubuntu`; the VM clock is UTC):
 tail -n 5 ~/lob-m-e-backup.log
 rclone lsf offbox:lob-m-e-backups --dirs-only | sort | tail -n 3   # the newest set must be from today
 cd /opt/lob-m-e/deploy && docker compose exec -T ops python -m lob_ops.health --disk /data; echo "exit $?"   # 1: a state is raised, read the line
-sudo apt-get update && sudo apt-get upgrade --with-new-pkgs   # also Docker and the kernel. A new Docker stops the site for up to about 2 minutes
+sudo apt-get update && sudo apt-get upgrade --with-new-pkgs   # also Docker and the kernel. A new Docker stops the site for a short time
 docker compose ps                 # all four services are healthy again
 ls /var/run/reboot-required       # "No such file" is good. If the file exists: sudo reboot
 ```
@@ -366,7 +366,7 @@ Do the steps in order. The data window lost is from the newest off-box set to th
   - Outbound data: 10 TB a month.
   - Object Storage, if used: 20 GB and 50,000 API requests a month.
   - The off-box target's own limit (B2: 10 GB). The lifecycle rule keeps the sets under it.
-- **Idle reclaim.** Oracle may reclaim an Always Free VM that is idle for 7 days: CPU 95th percentile under 20%, network under 20% and, for A1, memory under 20%. A quiet showcase can meet all three. This risk is accepted (design-doc/02, section 9). The defence is the daily off-box backup and section 8. Oracle can also close an account that has no activity for 30 days (this is from reports, not from a page of Oracle). So log in to the console at each weekly check.
+- **Idle reclaim.** Oracle may reclaim an Always Free VM that is idle for 7 days: CPU 95th percentile under 20%, network under 20% and, for A1, memory under 20%. A quiet showcase can meet all three. This risk is accepted (design-doc/02, section 9). The defence is the daily off-box backup and section 8. Oracle can also close an account: its [Free Tier FAQ](https://www.oracle.com/cloud/free/faq/) says that an account that is idle for 30 days or more can be suspended or terminated. So log in to the console at each weekly check.
 - **Allowance shrink.** The A1 allowance has shrunk before. If it shrinks again, cut the caps in `docker-compose.yml` (optional profiles first, core last) until `check_caps.py` passes against the new budget.
 - **GitHub.** The repo is public, so CI on GitHub's standard runners, the Arm runner included, costs nothing. CI pushes no image and uses no secret.
 - **Domain.** A paid domain is not required: any name whose A record points at the VM works with Caddy. The free way without an account is `nip.io`: `203-0-113-7.nip.io` is the address 203.0.113.7. A new address gives a new name. All users of `nip.io` share one limit at Let's Encrypt. If the log of Caddy says `too many certificates`, wait first: Caddy tries again by itself. `sslip.io` works in the same way and has a limit of its own, but this limit was full in February and May 2026. Some company networks and DNS filters block both. So open the site from another network before you give the link to somebody.
