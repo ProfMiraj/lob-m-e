@@ -88,6 +88,18 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
     style.remove();
   });
 
+  it('a button that does nothing now looks closed', async () => {
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = css;
+    await useAccount();
+    const color = () => getComputedStyle(screen.getByRole('button', { name: 'New id' })).color;
+    expect(color()).toBe('var(--info)');
+    backend.routes[NEW] = NEVER;
+    await sendOrder();
+    expect(color()).toBe('var(--stale)');
+    style.remove();
+  });
+
   it('shows the reason of a cancel by self-trade prevention, which is not a reject', async () => {
     await useAccount();
     backend.routes[NEW] = [200, { sequence: 9, reports: [
