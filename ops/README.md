@@ -27,7 +27,7 @@ A person proposes an action, another person approves it, and the service sends i
 | File | Part |
 |---|---|
 | `lob_ops/service.py` | The HTTP routes `/ops-api/*`, the tokens and the limits |
-| `lob_ops/hitl.py` | The queue: evidence, edit, approve or reject, execute, and one audit line for every step, refused ones included |
+| `lob_ops/hitl.py` | The queue: evidence, edit, approve or reject, execute, and an audit line for every step, refused ones included. A step that failed can have two |
 | `lob_ops/store.py` | The queue on disk (SQLite) |
 | `lob_ops/gateway.py` | `DELETE /orders/{id}` on the core, one time, and what its answer means |
 | `lob_ops/core_http.py` | The one way to the core for the read tools and the gateway: no redirect, no proxy, no retry, one deadline |

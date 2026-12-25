@@ -328,7 +328,8 @@ that does not get to the queue has no record: a wrong token, or a body that is n
 An action with thousands of nested lists is a border case: how deep a body the service can read, and so record,
 depends on the Python version. The answer is 400 in both cases.
 
-A step that failed did not happen. Its `failed` line can follow an `ok` line of the same step. If the service
+A step that failed did not happen. Its `failed` line shows the `state`, `action` and `approver` that the step
+tried to set, not the ones that the proposal has. It can follow an `ok` line of the same step. If the service
 stops between the two, or the log takes no more lines, the `ok` line stands alone. So the queue tells the
 state of a proposal, and the log tells who tried what. No action is sent without a line that the disk
 confirmed.
@@ -424,6 +425,9 @@ that it makes, not for files that are already there.
 - An approval gives no right that a client does not have, and there is no override. It also adds no check:
   for a cancel, the core checks only that the order exists and still rests. So the two people are the check
   that the cancel is a good one.
+- A reject by the core uses up the approval, also when the core was only busy: `rate_limited` (over 50 order
+  commands a second from all clients together), `overload` and `too_many_connections`. Nothing happened. To try
+  again, propose the action again and get a new approval.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
 - The tests use a stand-in core. The end-to-end test can run against a real `lob_core` when that core has

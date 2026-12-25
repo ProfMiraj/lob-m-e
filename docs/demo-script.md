@@ -169,7 +169,7 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: 9 tests, then `9 passed`. Point at these four:
+On the screen: 10 tests, then `10 passed`. Point at these four:
 
 - `test_unapproved_proposal_cannot_execute`
 - `test_approval_cannot_bypass_backend_risk_checks`
