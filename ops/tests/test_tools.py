@@ -66,10 +66,20 @@ def test_http_backend_sends_get_only(monkeypatch):
             return False
 
     monkeypatch.setattr(tools.urllib.request, "urlopen",
-                        lambda req, timeout: seen.append((req.get_method(), req.full_url)) or Resp(b"{}"))
+                        lambda req, timeout: seen.append((req.get_method(), req.full_url)) or Resp(b'{"events": [1]}'))
     be = tools.HttpBackend("http://core:8080")
-    be.book("VOD", 5), be.events(order_id=1), be.replay_status(), be.benchmark_summary()
-    assert {m for m, _ in seen} == {"GET"} and len(seen) == 4
+    be.book("A/b?", 5), be.replay_status(), be.benchmark_summary()
+    assert be.events(order_id=1, account=None) == [1]
+    assert seen == [  # the core's paths as docs/api.md gives them, without Caddy's /api
+        ("GET", "http://core:8080/book/A%2Fb%3F?depth=5"), ("GET", "http://core:8080/replay"),
+        ("GET", "http://core:8080/benchmarks"), ("GET", "http://core:8080/events?order_id=1")]
+
+
+def test_http_backend_refuses_a_huge_answer(monkeypatch):
+    monkeypatch.setattr(tools, "MAX_REPLY_BYTES", 10)
+    monkeypatch.setattr(tools.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(b'{"runs": [1, 2, 3]}'))
+    with pytest.raises(ValueError):
+        tools.HttpBackend("http://core:8080").replay_status()
 
 
 def test_every_call_audited(audit):
@@ -108,6 +118,12 @@ def test_mcp_stdio_lists_and_calls_audited(audit):
     assert [t["name"] for t in replies[1]["result"]["tools"]] == list(tools.ALLOWED_TOOLS)
     assert replies[2]["result"]["isError"] is False and replies[3]["result"]["isError"] is True
     assert [r["outcome"] for r in audit()] == ["ok", "denied"]
+
+
+def test_reason_codes_of_the_core_api_are_explained(audit):
+    for reason in ("price_collar", "PriceCollar"):  # the API's form (docs/api.md) and the C++ enum's
+        assert "fat-finger" in tools.call(FakeBackend(), "explain_reject", {"reason": reason})["explanation"]
+    assert "Unknown" in tools.call(FakeBackend(), "explain_reject", {"reason": "no_such_reason"})["explanation"]
 
 
 def test_every_core_reject_reason_explained():

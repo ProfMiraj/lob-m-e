@@ -37,6 +37,8 @@ REJECT_EXPLANATIONS = {
     "InvalidState": "The operation is not allowed from the order's current state.",
     "UnsupportedTimeInForce": "The time-in-force is not supported (FOK is not built); rejected before matching.",
 }
+# The core API writes PriceCollar as price_collar; both forms find the entry.
+_BY_CODE = {name.lower(): text for name, text in REJECT_EXPLANATIONS.items()}
 
 
 class Backend(Protocol):
@@ -48,11 +50,11 @@ class Backend(Protocol):
     def benchmark_summary(self) -> dict: ...
 
 
-class HttpBackend:
-    """Backend over the core API (T17). GET only.
+MAX_REPLY_BYTES = 4 * 1024 * 1024  # of one core answer
 
-    shortcut: route paths are provisional until T17 documents the API contract; align them then.
-    """
+
+class HttpBackend:
+    """Backend over the core API (docs/api.md). GET only. Talks to the core directly, so the paths have no /api."""
 
     def __init__(self, base_url: str, timeout: float = 2.0):
         if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
@@ -64,19 +66,22 @@ class HttpBackend:
         url = f"{self.base_url}{path}" + (f"?{urllib.parse.urlencode(q)}" if q else "")
         req = urllib.request.Request(url, method="GET")
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            body = resp.read(MAX_REPLY_BYTES + 1)
+        if len(body) > MAX_REPLY_BYTES:
+            raise ValueError(f"the core's answer to {path} is over {MAX_REPLY_BYTES} bytes")
+        return json.loads(body.decode("utf-8"))
 
     def book(self, symbol: str, depth: int) -> dict:
-        return self._get("/api/book", {"symbol": symbol, "depth": depth})
+        return self._get(f"/book/{urllib.parse.quote(symbol, safe='')}", {"depth": depth})
 
     def events(self, **filters: Any) -> list[dict]:
-        return self._get("/api/events", filters)
+        return self._get("/events", filters)["events"]
 
     def replay_status(self) -> dict:
-        return self._get("/api/replay")
+        return self._get("/replay")
 
     def benchmark_summary(self) -> dict:
-        return self._get("/api/benchmarks")
+        return self._get("/benchmarks")
 
 
 class ToolError(Exception):
@@ -127,16 +132,17 @@ def explain_reject(be: Backend, args: dict) -> dict:
             return {"order_id": order_id, "rejected": False}
         reason = rejects[-1].get("reason")
     return {"order_id": order_id, "rejected": True, "reason": reason,
-            "explanation": REJECT_EXPLANATIONS.get(reason, "Unknown reason code; check core/include/lob/model.hpp.")}
+            "explanation": _BY_CODE.get(str(reason).replace("_", "").lower(),
+                                        "Unknown reason code; check core/include/lob/model.hpp.")}
 
 
 def replay_status(be: Backend, args: dict) -> dict:
-    """Latest replay run and whether its hash matched the live hash."""
+    """Replay runs since the core started, newest first, and whether each hash matched the live hash."""
     return be.replay_status()
 
 
 def benchmark_summary(be: Backend, args: dict) -> dict:
-    """Latest published benchmark results, with hardware and method."""
+    """Published benchmark results, with hardware and method."""
     return be.benchmark_summary()
 
 
