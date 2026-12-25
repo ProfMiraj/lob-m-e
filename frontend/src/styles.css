@@ -73,7 +73,7 @@ button.act:is(:disabled, [aria-disabled='true']), .panel button.act:is(:disabled
 .grid > form { display: contents; }
 .bar p { margin: 0; }
 .panel input, .panel select {
-  font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); padding: 1px 4px; max-width: 100%;
+  font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--dim); padding: 1px 4px; max-width: 100%;
 }
 .panel input:disabled { color: var(--stale); background: var(--panel); }
 .panel td > pre { margin: 0; font: inherit; }
