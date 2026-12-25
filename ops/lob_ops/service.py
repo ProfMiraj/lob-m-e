@@ -45,28 +45,36 @@ AUDIT_LIMIT = 200
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{32,}")
+_ACCOUNT = re.compile(r"0*([0-9]{1,4})")
 _BEARER = re.compile(r"(?i:bearer) +(\S+)")
 _PROPOSAL = re.compile(r"/ops-api/proposals/([^/]+)/(edit|decision|execute)")
 
 
-def parse_tokens(setting: str) -> dict[str, bytes]:
-    """name:token,name:token to {name: sha256 of the token}: the tokens themselves are not kept.
+def parse_tokens(setting: str) -> dict[str, tuple[bytes, int | None]]:
+    """name:token:account,name:token to {name: (sha256 of the token, account or None)}: the tokens themselves are not kept.
 
     An error gives the number of the bad entry, never its text.
     """
-    people: dict[str, bytes] = {}
+    people: dict[str, tuple[bytes, int | None]] = {}
     for i, entry in enumerate(setting.split(",") if setting.strip() else [], 1):
-        name, _, token = entry.strip().partition(":")
+        name, _, rest = entry.strip().partition(":")
+        token, colon, number = rest.partition(":")
         digest = hashlib.sha256(token.encode()).digest()
+        match = _ACCOUNT.fullmatch(number)
+        account = int(match[1]) if match else None
         if not _NAME.fullmatch(name) or name in hitl.MACHINE_ACTORS:
             why = ("the name must be 1 to 32 of a-z 0-9 . _ - and start with a letter or a digit, and "
-                   f"{', '.join(sorted(hitl.MACHINE_ACTORS))} are reserved (name:token,name:token)")
+                   f"{', '.join(sorted(hitl.MACHINE_ACTORS))} are reserved (name:token or name:token:account)")
         elif not _TOKEN.fullmatch(token):
             why = "the token must have at least 32 characters, only A-Z a-z 0-9 . _ ~ + / = -"
-        elif name in people or digest in people.values():
+        elif colon and account is None:
+            why = "the account must be a whole number from 0 to 9999, and nothing follows it"
+        elif name in people or digest in [d for d, _ in people.values()]:
             why = "the name or the token is used two times"
+        elif colon and account in [a for _, a in people.values()]:
+            why = "another person has this account"
         else:
-            people[name] = digest
+            people[name] = digest, account
             continue
         raise ValueError(f"LOB_OPS_TOKENS entry {i}: {why}")
     return people
@@ -215,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
         match = _BEARER.fullmatch(sent[0].strip()) if len(sent) == 1 else None
         given = hashlib.sha256((match[1] if match else "").encode()).digest()
         actor = None
-        for name, digest in self.server.people.items():
+        for name, (digest, _) in self.server.people.items():
             if hmac.compare_digest(given, digest):
                 actor = name
         if actor is None:
@@ -273,7 +281,7 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     request_queue_size = 32
 
-    def __init__(self, address: tuple[str, int], queue: hitl.Queue, people: dict[str, bytes]):
+    def __init__(self, address: tuple[str, int], queue: hitl.Queue, people: dict[str, tuple[bytes, int | None]]):
         self.queue, self.people = queue, people
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._counts: Counter[str] = Counter()

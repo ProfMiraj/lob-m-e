@@ -151,12 +151,20 @@ def test_every_configured_token_is_compared(api, monkeypatch):
     (f"Alice:{ALICE}", 1), (f"al ice:{ALICE}", 1), (f"llm:{ALICE}", 1), (f"drafter:{ALICE}", 1),
     (f"-alice:{ALICE}", 1), (f".alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
     (f"alice:{ALICE} {BOB}", 1), (f"alice:{ALICE}é", 1), (f"alice:{ALICE};bob:{BOB}", 1),
+    *((f"alice:{ALICE}:{account}", 1) for account in ("", "-1", "10000", "+2", "2.0", " 2", "0x2", "２", "x", ALICE, "2:3", "2:")),
+    (f"alice:{ALICE}:7,bob:{BOB}:7", 2), (f"alice:{ALICE}:7,bob:{BOB}:07", 2), (f"alice:{ALICE}:0,bob:{BOB}:0", 2),
 ])
 def test_a_malformed_token_setting_stops_the_start(setting, entry):
     with pytest.raises(ValueError) as e:
         service.parse_tokens(setting)
     assert str(e.value).startswith(f"LOB_OPS_TOKENS entry {entry}: ")
     assert ALICE not in str(e.value) and "xxx" not in str(e.value)
+
+
+def test_a_token_can_have_an_account():
+    setting = f"alice:{ALICE}:2, bob:{BOB}:0,carol:{CAROL},dave:{'d' * 32}:0009,erin:{'e' * 32}:9999"
+    accounts = {name: account for name, (_, account) in service.parse_tokens(setting).items()}
+    assert accounts == {"alice": 2, "bob": 0, "carol": None, "dave": 9, "erin": 9999}
 
 
 def test_no_token_in_logs_audit_answers_or_reprs(api, core, audit, caplog, capfd, monkeypatch):
