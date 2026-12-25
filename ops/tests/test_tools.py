@@ -1,8 +1,12 @@
 """T30 tool contract: no mutation path, every call audited, works without an LLM."""
 import io
 import json
+import os
 import re
 import resource
+import stat
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -148,6 +152,15 @@ def test_mcp_reads_only_strict_json(audit):
     mcp_server.serve(FakeBackend(), io.StringIO("\n".join(lines)), out)
     replies = [json.loads(l) for l in out.getvalue().splitlines()]
     assert [r["error"]["code"] for r in replies[:2]] == [-32700, -32700] and replies[2]["result"] == {}
+
+
+def test_the_mcp_server_makes_a_private_audit_log(tmp_path):
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "amend_order", "arguments": {}}}
+    log = tmp_path / "audit.log"
+    subprocess.run([sys.executable, "-m", "lob_ops.mcp_server"], cwd=Path(__file__).resolve().parents[1], text=True,
+                   input=json.dumps(call), env={"PATH": os.environ["PATH"], "LOB_OPS_AUDIT_LOG": str(log)},
+                   umask=0o022, check=True, capture_output=True, timeout=20)
+    assert stat.filemode(log.stat().st_mode) == "-rw-------"
 
 
 def test_oversized_args_audit_line_is_capped(audit):

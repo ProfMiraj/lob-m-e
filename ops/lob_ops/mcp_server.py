@@ -67,5 +67,6 @@ def serve(backend: tools.Backend, inp: IO[str], out: IO[str], actor: str = "mcp-
 
 
 if __name__ == "__main__":
+    os.umask(0o077)  # the audit log is for the owner only
     serve(tools.HttpBackend(os.environ.get("LOB_CORE_URL", "http://core:8080")), sys.stdin, sys.stdout,
           os.environ.get("LOB_OPS_ACTOR", "mcp-client"))

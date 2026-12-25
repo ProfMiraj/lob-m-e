@@ -302,6 +302,7 @@ _BUSY = (b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\
 
 
 def main() -> None:
+    os.umask(0o077)  # the queue, its journal and the audit log are for the owner only
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     env = os.environ
     try:

@@ -36,7 +36,8 @@ The core's own checks decide the result: no field or route skips one. The propos
 
 ```bash
 cd ops
-export LOB_OPS_DB=/tmp/ops-queue.sqlite3 LOB_OPS_AUDIT_LOG=/tmp/ops-audit.log LOB_CORE_URL=http://127.0.0.1:8080
+dir=$(mktemp -d)   # yours only; for a queue that you want to keep, name a folder of your own
+export LOB_OPS_DB="$dir/queue.sqlite3" LOB_OPS_AUDIT_LOG="$dir/audit.log" LOB_CORE_URL=http://127.0.0.1:8080
 export LOB_OPS_TOKENS="alice:$(openssl rand -hex 32),bob:$(openssl rand -hex 32)"
 python -m lob_ops.service   # http://127.0.0.1:8000/ops-api/health
 ```

@@ -394,6 +394,9 @@ the next execute or start. Until the log works again, no other action runs.
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
 
+Only the user that runs the service can read the queue and the audit log. The service sets this for the files
+that it makes, not for files that are already there.
+
 ## Decisions
 
 - **SQLite for the queue.** It is in the Python standard library, a commit is atomic and on disk when it

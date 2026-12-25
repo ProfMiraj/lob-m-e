@@ -13,6 +13,7 @@ import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -52,7 +53,7 @@ class Service:
 
     def start(self, *command):
         self.process = subprocess.Popen([sys.executable, *(command or ("-m", "lob_ops.service"))], cwd=OPS, env=self.env,
-                                        stderr=subprocess.PIPE, text=True)
+                                        stderr=subprocess.PIPE, text=True, umask=0o022)  # the usual one of a login
         assert select.select([self.process.stderr], [], [], 20)[0], "the service said nothing for 20 seconds"
         line = self.process.stderr.readline()
         port = re.search(r"listening on 127\.0\.0\.1:(\d+), 2 token", line)
@@ -252,6 +253,12 @@ def test_a_stop_is_never_lost(service):
     assert service.process.wait(5) == 0
     stderr = service.process.stderr.read()
     assert "stopped" in stderr and "Traceback" not in stderr
+
+
+def test_only_the_owner_can_read_the_files(service, tmp_path):
+    service.propose_cancel(1)
+    names = {f.name: stat.filemode(f.stat().st_mode) for f in tmp_path.iterdir()}
+    assert names == dict.fromkeys(["audit.log", "queue.sqlite3", "queue.sqlite3-journal"], "-rw-------")
 
 
 def test_a_bad_setting_stops_the_start_without_the_token(service):
