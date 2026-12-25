@@ -351,7 +351,8 @@ def main() -> None:
     def stop(*args: Any) -> None:
         # In a thread: shutdown() waits for the loop that this handler interrupts. No exception here: one that
         # arrives in the middle of a new connection can get lost, and then the service runs on.
-        threading.Thread(target=server.shutdown).start()
+        # A daemon: a normal thread needs a lock at its start that the interrupted main thread can hold.
+        threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)

@@ -7,6 +7,7 @@ One test for each clause of the issue, then restarts. The core is the stand-in, 
 The address is the only difference: the tests use only routes of docs/api.md. Those that need a fault in the
 core run with the stand-in only.
 """
+import contextlib
 import itertools
 import json
 import os
@@ -261,6 +262,35 @@ def test_a_stop_is_never_lost(service):
     assert service.process.wait(5) == 0
     stderr = service.process.stderr.read()
     assert "stopped" in stderr and "Traceback" not in stderr
+
+
+STOP_WHILE_AN_OLD_THREAD_IS_REMOVED = """
+import signal, threading
+from lob_ops import service
+real = threading._maintain_shutdown_locks  # runs while Python holds the lock that each new thread needs
+def maintain():
+    real()
+    if threading.current_thread() is threading.main_thread():
+        threading._maintain_shutdown_locks = real
+        signal.raise_signal(signal.SIGTERM)
+threading._maintain_shutdown_locks = maintain
+service.main()
+"""
+
+
+@pytest.mark.skipif(not hasattr(threading, "_maintain_shutdown_locks"), reason="a private name of Python 3.11 and 3.12")
+def test_a_stop_never_waits_for_a_lock_that_it_holds(service):
+    """SIGTERM arrives while the main thread removes the thread of an old request. The image has Python 3.12.
+
+    No public name reaches this moment.
+    """
+    service.stop()
+    service.start("-c", STOP_WHILE_AN_OLD_THREAD_IS_REMOVED)
+    assert service("bob", "GET", "/health")[0] == 200
+    time.sleep(0.3)  # its thread ends, and the next connection removes it
+    with contextlib.suppress(OSError):
+        urllib.request.urlopen(service.url + "/health", timeout=3).close()
+    assert service.process.wait(5) == 0
 
 
 def test_only_the_owner_can_read_the_files(service, tmp_path):
