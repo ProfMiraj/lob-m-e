@@ -39,6 +39,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The health check raises a state for a core that is down, too slow or gives a bad answer, for old data, overload, a disk that is 90% full and an old backup | `ops/tests/test_health.py` |
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
+| The page `/` shows the live latency of the core with its count and since when. Without data or samples, with old numbers and after a restart of the core it says so (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx` |
 | The page `/trade` shows the reason of a reject word for word, takes its working orders from the backend after each command, sends at most one command for a double click or a held key, and offers no retry when a result is not known (tested with a stand-in server) | `frontend/src/pages/Trade.test.tsx` |
 | The page `/replay` shows the live hash next to the replay hash, with `MATCH` or `MISMATCH` (tested with a stand-in server) | `frontend/src/pages/Replay.test.tsx` |
 | The page `/benchmarks` puts the hardware, the compiler, the method and the commit next to the numbers (tested with a stand-in server). Its data file is a copy of the committed results | `frontend/src/pages/Benchmarks.test.tsx`, `research/test_benchmark_summary.py` |
@@ -88,7 +89,6 @@ values above. The decision rule and the limits are in the
 |---|---|
 | The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
 | A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
-| The live latency on the Overview page. A running `lob_core` gives it on `GET /metrics` | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
 | The engine in its container: the image is a placeholder | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
@@ -208,7 +208,7 @@ service (#32) exist: they say so, and they never show sample numbers.
 
 | Route | Purpose |
 |---|---|
-| `/` | Overview: core and feed status, best bid/ask, recent trades (latency pending: T28) |
+| `/` | Overview: core and feed status, best bid/ask, recent trades, live latency |
 | `/book` | Depth ladder, best 20 levels per side; recent trades (no queue view: the planned API does not serve it) |
 | `/trade` | Order entry, amend and cancel; working orders, fills and reject reasons |
 | `/replay` | Run a replay; the live hash next to the replay hash of each run |

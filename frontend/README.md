@@ -13,6 +13,13 @@ Rules for all pages:
 
 `/` (T23) shows the best bid and ask and the ten newest trades from the same feed, with the same stale marking, and the core's state and version from `GET /api/health`. It polls every 10 seconds while the page is open, with a 3 second timeout, so an `OK` is at most about 13 seconds old.
 
+Its Latency panel (T28, `src/latency.tsx`) shows p50, p99, p99.9, the maximum and the count of the two latencies in `GET /api/metrics`, with the same poll. The numbers are in µs, rounded up to 0.1, and cover all samples since the core started. The panel names that time and the limits of the numbers (design-doc/02 section 10). These cases never look like a live number:
+
+- No usable answer yet: `NO DATA` and the reason.
+- No samples: `NO SAMPLES YET`.
+- The last request failed, or the answer is the one that the page already had: the last known numbers stay in the stale colour, marked `LAST KNOWN DATA, NOT LIVE`.
+- The start time changed: `THE CORE RESTARTED · THE NUMBERS BEGIN AGAIN`, for as long as the page is open.
+
 `/trade` (T24) sends new orders, amends and cancels (`src/trade.ts`, contract in `docs/api.md`).
 
 - The working orders come from `GET /api/orders`, after each command and every 2 seconds, never from a guess. If a read fails, the last known orders stay, marked `NOT CURRENT`. The core gives at most the newest 1000 orders of an account. If there are `more`, the list says that it is not complete.

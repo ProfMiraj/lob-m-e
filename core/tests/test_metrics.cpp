@@ -219,6 +219,20 @@ void overload_is_logged_until_the_ring_has_room() {
   CHECK(::dup2(saved, STDOUT_FILENO) == STDOUT_FILENO && ::close(saved) == 0 && ::close(to) == 0);
 }
 
+// The counters and the latencies are from this time on. After a restart it is another one, which is how
+// a page knows that the numbers begin again.
+void the_start_of_the_counts_is_visible() {
+  const auto seconds = [] { return static_cast<double>(lob::gateway::now_ns() / kSec); };
+  const double before = seconds();
+  const lob::metrics::Metrics m;
+  const double after = seconds();
+  for (const std::int64_t now : {lob::gateway::now_ns(), lob::gateway::now_ns() + 100 * kSec}) {
+    const double start =
+        prom::value(prom::parse(m.render(0, 4096, {}, now)), "lob_start_timestamp_seconds");
+    CHECK(start >= before && start <= after);
+  }
+}
+
 void ring_depth_counts_waiting_commands() {
   lob::SpscRing<int, 4> ring;
   CHECK(ring.size() == 0);
@@ -288,7 +302,8 @@ void latency_is_per_command_and_commit_is_per_batch() {
 
   const auto s = eng.stats().receipt_to_report.summary();
   CHECK(s.count == kCommands);
-  const std::int64_t rank_ms[] = {500, 990, 1000};  // of the 50th, 99th and 100th command in age
+  // Of the 50th, the 99th and, two times, the 100th command in age.
+  const std::int64_t rank_ms[] = {500, 990, 1000, 1000};
   for (std::size_t i = 0; i < s.quantile_ns.size(); ++i) {
     const auto q = static_cast<std::int64_t>(s.quantile_ns[i]);
     const std::int64_t most = rank_ms[i] * kMs + took;
@@ -470,7 +485,7 @@ void text_is_valid_prometheus() {
   const lob::metrics::Metrics m;
   lob::engine::Stats stats;
   auto t = prom::parse(m.render(0, 4096, stats, 0));
-  CHECK(t.size() == 13);
+  CHECK(t.size() == 14);
   CHECK(t.at(kReceiptToReport).type == "summary" && t.at(kLogCommit).type == "summary");
   CHECK(std::isnan(prom::value(t, kLogCommit, {{"quantile", "0.999"}})));  // no value yet
   // The HELP text says what the numbers are and how far off they can be.
@@ -490,6 +505,8 @@ void text_is_valid_prometheus() {
   CHECK(has(text, kReceiptToReport + "_count 1001"));
   CHECK(has(text, kLogCommit + "_sum 1234.567890123"));
   t = prom::parse(text);
+  const double most = prom::value(t, kReceiptToReport, {{"quantile", "1"}});  // the one slow value
+  CHECK(most >= 2 && most <= 2 + 2 / 32.0);
   CHECK(prom::value(t, kLogCommit, {{"quantile", "0.5"}}) >= 1234.567890123);
 }
 
@@ -555,6 +572,7 @@ int main() {
   rejects_by_reason_and_ring_depth_visible();
   overload_from_a_full_ring_is_visible();
   overload_is_logged_until_the_ring_has_room();
+  the_start_of_the_counts_is_visible();
   ring_depth_counts_waiting_commands();
   quantiles_stay_within_the_stated_bound();
   latency_is_per_command_and_commit_is_per_batch();

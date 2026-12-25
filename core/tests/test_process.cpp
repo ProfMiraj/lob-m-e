@@ -118,7 +118,7 @@ void a_killed_core_goes_on() {
   const std::string latency = "lob_receipt_to_report_seconds";  // one value: that of the order
   CHECK(prom::value(counted, latency, {}, "_count") == 1);
   CHECK(prom::value(counted, latency, {}, "_sum") > 0);
-  CHECK(prom::value(counted, latency, {{"quantile", "0.999"}}) >=
+  CHECK(prom::value(counted, latency, {{"quantile", "1"}}) >=
         prom::value(counted, latency, {}, "_sum"));
   CHECK(first.stop(SIGKILL) == 128 + SIGKILL);
 
