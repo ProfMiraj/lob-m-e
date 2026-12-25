@@ -20,6 +20,24 @@ The labelled query set is `lob_ops/eval/retrieval_queries.json`; the published s
 
 `python -m lob_ops.mcp_server` serves the same tools to an MCP client over stdio (JSON-RPC 2.0, no SDK). It reads the core at `$LOB_CORE_URL`.
 
-## HITL incident queue, ops half (T32)
+## Approval queue and HTTP service (T32)
 
-`lob_ops/hitl.py`: `Queue.draft()` turns an incident trigger into a proposal with evidence (retrieval citations plus events fetched through the audited `search_events` tool). A human then approves, rejects or edits it with `decide()` / `edit()`. Machine actors can neither edit nor decide; the proposer and anyone who edited the action cannot approve it; actor names compare without case or outer spaces. `decide()` takes the `Proposal.digest()` the approver read, so an edit that lands in between is refused, not approved unseen. The action is validated on a private copy before the drafter runs, and again at `execute()`. `execute()` runs only an approved proposal, once, within 15 minutes of approval (an expired or tampered approval voids the proposal; draft it again), by sending the same command any client would send through the gateway, so the backend's own risk checks decide the result. Every step, refused ones included, lands in the audit log with actor, proposal, approver and result. The audit line is written before a state change is kept and before the command is sent (`executing`), so a failed audit write changes nothing and sends nothing. The `TemplateDrafter` needs no model; an LLM drafter plugs into `Drafter`. The `/ops` screen (T24) and an authenticated HTTP route are not built yet.
+A person proposes an action, another person approves it, and the service sends it to the core as a normal client. The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md).
+
+| File | Part |
+|---|---|
+| `lob_ops/service.py` | The HTTP routes `/ops-api/*`, the tokens and the limits |
+| `lob_ops/hitl.py` | The queue: evidence, edit, approve or reject, execute, and one audit line for every step, refused ones included |
+| `lob_ops/store.py` | The queue on disk (SQLite) |
+| `lob_ops/gateway.py` | `DELETE /orders/{id}` on the core, one time, and what its answer means |
+
+The core's own checks decide the result: no field or route skips one. The proposer, an editor and a machine name cannot approve. An approval counts for the digest that the person read, is good for 15 minutes and works one time.
+
+```bash
+cd ops
+export LOB_OPS_DB=/tmp/ops-queue.sqlite3 LOB_OPS_AUDIT_LOG=/tmp/ops-audit.log LOB_CORE_URL=http://127.0.0.1:8080
+export LOB_OPS_TOKENS="alice:$(openssl rand -hex 32),bob:$(openssl rand -hex 32)"
+python -m lob_ops.service   # http://127.0.0.1:8000/ops-api/health
+```
+
+The tests use a stand-in core with real HTTP (`tests/core_stand_in.py`).

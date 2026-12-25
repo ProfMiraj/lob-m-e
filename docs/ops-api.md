@@ -1,0 +1,377 @@
+# Ops service contract (T32)
+
+The HTTP interface of the approval queue: a person proposes an action, another person approves it,
+and the service sends it to the core as a normal client. Code: `ops/lob_ops/service.py`. Nothing
+here can change the book in another way.
+
+**The examples are tests.** Each `request` block below runs in
+`ops/tests/test_service.py::test_the_examples_of_the_contract`, in document order, against the real
+service. "as alice" means that the request carries the token of alice. The core in that test is a
+stand-in that follows [api.md](api.md). In it, order 1 of account 3 rests with 5 lots.
+
+## Conventions
+
+- **Paths.** The service listens on port 8000. Caddy sends `/ops-api/*` to it without a change to
+  the path.
+- **JSON.** Every answer is JSON, errors included. A request body is one JSON object of at most
+  16384 bytes. An unknown field, a missing field, a field that appears two times and a value of the
+  wrong type are refused. `null` is a value only for `action`.
+- **HTTP.** One request for each connection. A POST needs one `Content-Length`, also when it has no
+  body (`0`). `Transfer-Encoding` is refused. The service checks the token and the length before it
+  reads the body.
+- **Limits.** 10 seconds for the whole request to arrive, 64 KiB for request line, headers and body
+  together, 32 open connections. Past the first two, the connection closes.
+
+## Who may do what
+
+Every route but health needs `Authorization: Bearer <token>`. Each token belongs to one person, and
+the name of the token is the actor in the audit log. No body field can name another actor.
+
+| Step | Who |
+|---|---|
+| Propose, read, execute an approved proposal | every person with a token |
+| Edit the action, reject | every person with a token |
+| Approve | a person who did not propose it and did not edit it |
+
+So an approval needs two people, and the service needs at least two tokens to be useful.
+
+## Errors
+
+```json
+{"error": "<code>", "message": "<text>"}
+```
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_request` | The body, a field, a query parameter, the length or the HTTP itself is wrong. Nothing changed. |
+| 401 | `unauthorized` | No token, or a wrong one. |
+| 404 | `unknown_proposal` | No proposal has this id. |
+| 404 | `not_found` | No such route. |
+| 405 | `method_not_allowed` | The `Allow` header lists the methods. |
+| 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
+| 413 | `body_too_large` | The body is over 16384 bytes. It was not read. |
+| 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal again before you repeat the step. |
+| 503 | `auth_not_configured` | No token is configured. Every route but health is closed. |
+| 503 | `core_unavailable` | The events of the order could not be read from the core. Nothing was proposed. Without `order_id`, a proposal works while the core is down. |
+| 503 | `busy` | All 32 connections are in use. |
+
+A refusal by the core is not an error here. It is the `result` of the execution, with status 200.
+
+## Routes
+
+### GET /ops-api/health
+
+Open. It says that the service answers, not that the core does.
+
+```request
+GET /ops-api/health
+```
+
+```response
+200 OK
+{"status": "ok"}
+```
+
+### POST /ops-api/proposals
+
+| Field | Type | Values |
+|---|---|---|
+| `title` | string, required | 1 to 200 characters |
+| `summary` | string, required | 1 to 4000 characters |
+| `query` | string | 1 to 500 characters. The service searches the documents with it, and cites up to 3 sections |
+| `order_id` | integer | 0 to 9007199254740991. The service reads the events of this order from the core |
+| `action` | object or `null` | below. `null` or no field: an incident note, with nothing to send |
+
+The one action is `cancel_order`, with exactly the integers `order_id` and `account`:
+
+```request as alice
+POST /ops-api/proposals
+{"title": "Order 1 has no owner", "summary": "The client of account 3 is gone.", "order_id": 1,
+ "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}}}
+```
+
+```response
+201 Created
+{"id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
+ "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
+ "evidence": {"citations": [], "low_confidence": true,
+              "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
+                          "client_id": 1}]},
+ "state": "drafted", "approver": null, "editors": [], "result": null,
+ "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
+```
+
+The service adds the evidence line to the summary. `low_confidence` is true when the search did not
+find a good section, or when there was no `query`: a person must then check the documents by hand.
+`digest` is the SHA-256 of the action. It changes when the action changes.
+
+```request
+POST /ops-api/proposals
+{"title": "No token", "summary": "This is refused."}
+```
+
+```response
+401 Unauthorized
+{"error": "unauthorized", "message": "a valid bearer token is required"}
+```
+
+```request as alice
+POST /ops-api/proposals
+{"title": "Halt", "summary": "Not in the list.", "action": {"name": "halt", "args": {}}}
+```
+
+```response
+400 Bad Request
+{"error": "invalid_request", "message": "the action is not allowlisted; allowed: cancel_order"}
+```
+
+### POST /ops-api/proposals/{id}/decision
+
+`approve` (boolean) and `digest` (string), both required. Send the `digest` of the proposal that the
+person reads on the screen. If the action changed after that, the decision is refused. The proposer
+cannot approve:
+
+```request as alice
+POST /ops-api/proposals/P1/decision
+{"approve": true, "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
+```
+
+```response
+409 Conflict
+{"error": "refused", "message": "approval needs a human who neither proposed nor edited it"}
+```
+
+And nothing runs before an approval:
+
+```request as alice
+POST /ops-api/proposals/P1/execute
+```
+
+```response
+409 Conflict
+{"error": "refused", "message": "only an approved proposal executes; this one is drafted"}
+```
+
+Another person approves:
+
+```request as bob
+POST /ops-api/proposals/P1/decision
+{"approve": true, "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
+```
+
+```response
+200 OK
+{"id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
+ "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
+ "evidence": {"citations": [], "low_confidence": true,
+              "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
+                          "client_id": 1}]},
+ "state": "approved", "approver": "bob", "editors": [], "result": null,
+ "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
+```
+
+### POST /ops-api/proposals/{id}/execute
+
+No body, or `{}`. It sends an approved action to the core, one time. An approval is good for 15
+minutes. After that, execute is refused and the proposal becomes `void`.
+
+```request as alice
+POST /ops-api/proposals/P1/execute
+```
+
+```response
+200 OK
+{"proposal": {
+  "id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
+  "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
+  "evidence": {"citations": [], "low_confidence": true,
+               "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
+                           "client_id": 1}]},
+  "state": "executed", "approver": "bob", "editors": [],
+  "result": {"status": "accepted", "sequence": 2, "reports": [
+    {"kind": "cancelled", "account": 3, "client_id": 1, "order_id": 1, "quantity": 5, "remaining": 0}]},
+  "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"},
+ "result": {"status": "accepted", "sequence": 2, "reports": [
+   {"kind": "cancelled", "account": 3, "client_id": 1, "order_id": 1, "quantity": 5, "remaining": 0}]}}
+```
+
+`result.status` is one of these. Only `accepted` means that the action happened.
+
+| `status` | Meaning | Other fields |
+|---|---|---|
+| `accepted` | The core's report shows the cancel. | `sequence`, `reports` |
+| `rejected` | The core, or its gateway, refused the command. Nothing changed. | `reason` (a code of [api.md](api.md)), `message`, and `sequence`, `reports` if the core logged it |
+| `unknown` | No clear answer: a timeout, a broken connection, or a stop of the service. The action may have run. | `reason`, `message`, sometimes `sequence` |
+| `noted` | The proposal has no action. Nothing was sent. | |
+
+### POST /ops-api/proposals/{id}/edit
+
+`action` (object or `null`), required. Only a `drafted` proposal can change. The editor is added to
+`editors` and cannot approve the proposal. A note that bob changes to a cancel:
+
+```request as alice
+POST /ops-api/proposals
+{"title": "Order 1 again", "summary": "Check it."}
+```
+
+```response
+201 Created
+{"id": "P2", "proposer": "alice", "title": "Order 1 again",
+ "summary": "Check it. Evidence: 0 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "action": null, "evidence": {"citations": [], "low_confidence": true, "events": []},
+ "state": "drafted", "approver": null, "editors": [], "result": null,
+ "digest": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"}
+```
+
+```request as bob
+POST /ops-api/proposals/P2/edit
+{"action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}}}
+```
+
+```response
+200 OK
+{"id": "P2", "proposer": "alice", "title": "Order 1 again",
+ "summary": "Check it. Evidence: 0 event(s); docs: none. Retrieval below gate: verify by hand.",
+ "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
+ "evidence": {"citations": [], "low_confidence": true, "events": []},
+ "state": "drafted", "approver": null, "editors": ["bob"], "result": null,
+ "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}
+```
+
+A decision with the digest from before the edit is refused:
+
+```request as carol
+POST /ops-api/proposals/P2/decision
+{"approve": true, "digest": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"}
+```
+
+```response
+409 Conflict
+{"error": "refused", "message": "the proposal changed since it was read; read it again"}
+```
+
+### GET /ops-api/proposals
+
+`actor` is the name of the caller's token. The list has the newest 200 proposals, newest first.
+
+```request as carol
+GET /ops-api/proposals
+```
+
+```response
+200 OK
+{"actor": "carol", "proposals": [
+ {"id": "P2", "proposer": "alice", "title": "Order 1 again",
+  "summary": "Check it. Evidence: 0 event(s); docs: none. Retrieval below gate: verify by hand.",
+  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
+  "evidence": {"citations": [], "low_confidence": true, "events": []},
+  "state": "drafted", "approver": null, "editors": ["bob"], "result": null,
+  "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"},
+ {"id": "P1", "proposer": "alice", "title": "Order 1 has no owner",
+  "summary": "The client of account 3 is gone. Evidence: 1 event(s); docs: none. Retrieval below gate: verify by hand.",
+  "action": {"name": "cancel_order", "args": {"order_id": 1, "account": 3}},
+  "evidence": {"citations": [], "low_confidence": true,
+               "events": [{"record": 1, "sequence": 1, "type": "OrderAccepted", "order_id": 1, "account": 3,
+                           "client_id": 1}]},
+  "state": "executed", "approver": "bob", "editors": [],
+  "result": {"status": "accepted", "sequence": 2, "reports": [
+    {"kind": "cancelled", "account": 3, "client_id": 1, "order_id": 1, "quantity": 5, "remaining": 0}]},
+  "digest": "c52557e3a545da8a58b6a9e5e6dbeb7ae26918fe859bdc108ed1484e1c6780f8"}]}
+```
+
+### GET /ops-api/audit?limit=
+
+The last audit records, newest first. `limit` is 1 to 200, and 50 without it.
+
+```request as carol
+GET /ops-api/audit?limit=0
+```
+
+```response
+400 Bad Request
+{"error": "invalid_request", "message": "the only query parameter is limit, from 1 to 200"}
+```
+
+A record of the queue has `kind` = `hitl`, `ts` (seconds since 1970, UTC), `event`, `actor`, `proposal`,
+`action`, `approver`, `state` and `outcome`, and fields that depend on the event. A call of a read
+tool has `tool` and `args` in place of `kind` and `event`. A line that a crash cut shows as
+`{"unreadable": "<its start>"}`.
+
+| `event` | Written | `outcome` |
+|---|---|---|
+| `drafted`, `edited`, `approved`, `rejected` | before the change is kept | `ok`, `denied` with `error`, or `failed` if the change could not be stored |
+| `executing` | before the action is sent | `ok` or `failed` |
+| `executed` | after the answer, with `result` | `ok`, `unknown`, or `denied` if nothing was sent |
+
+A field that is too large for one line of 16 KiB is replaced by its size and its start.
+
+## States of a proposal
+
+```text
+drafted --approve--> approved --execute--> executed   (with a result)
+   |                     |
+   +--reject--> rejected +--expired or changed--> void
+```
+
+`rejected`, `executed` and `void` are final. To try again, a person makes a new proposal, and it needs
+a new approval.
+
+**An action is sent at most one time.** Execute does these steps in this order:
+
+1. Write the audit line `executing`. If that fails, stop: nothing is sent.
+2. Store the proposal as `executed`, with the result `unknown` and the reason `interrupted`. If that
+   fails, stop: nothing is sent.
+3. Send the command to the core, one time, and wait at most 5 seconds for each part of the answer.
+4. Store the real result, then write the audit line `executed`.
+
+Two requests at the same time: the first one takes the approval in step 2, the second one gets 409.
+
+If the service stops, the state after the next start depends on the step:
+
+| Stop | State after the start | Was it sent? |
+|---|---|---|
+| before the end of step 2 | `approved`; it can still execute | no |
+| after step 2, before step 4 stored the result | `executed`, result `unknown`, reason `interrupted` | maybe |
+| after step 4 stored the result | `executed`, with the result | yes |
+
+In the last two cases, the start writes the audit line `executed` if it is not there. The service
+never sends the action again by itself. A person looks at the order in the core and decides.
+
+If the audit log fails after the send, the caller still gets the result, and the line is written at
+the next execute or start. Until the log works again, no other action runs.
+
+## Settings
+
+| Variable | Meaning |
+|---|---|
+| `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. Make a token with `openssl rand -hex 32`. |
+| `LOB_OPS_DB` | The file of the queue. Required. |
+| `LOB_OPS_AUDIT_LOG` | The audit log. |
+| `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. |
+| `LOB_CORE_URL` | The core, default `http://core:8080`. |
+| `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
+
+## Decisions
+
+- **SQLite for the queue.** It is in the Python standard library, a commit is atomic and on disk when it
+  returns, and it locks the file, so a second service cannot start on the same queue. A JSON file would
+  need our own temporary file, rename, fsync and lock.
+- **`http.server` of the standard library, with our own limits.** Two or three people use this service
+  behind Caddy. A web framework would be the first dependency of the ops layer.
+- **The audit log stays a separate file that only grows.** The MCP read tools write to it too. It is
+  written before the queue, so it can hold a step that a crash then stopped, but no change happens without
+  its line.
+- **Tokens from the environment.** The service keeps only their SHA-256. To remove a person, change the
+  setting and restart.
+
+## Limits
+
+- The tests use a stand-in core. The same test against the real `lob_core` waits for its server (#17).
+- A token is as strong as the place where it is kept. There is no login page, no expiry and no lock after
+  wrong tokens: a token of 32 random characters cannot be guessed.
+- Wrong tokens are not logged, because an open route must not let a stranger fill the disk.
+- One person with two tokens can approve their own proposal. The person who hands out the tokens must
+  prevent that.
