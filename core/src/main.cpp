@@ -160,15 +160,17 @@ int main(int argc, char** argv) {
         {{"version", lob::kVersion}, {"symbol", ins.symbol}, {"event_log", log.string()}});
     const OverloadLog overload(metrics, *ring, engine.stats());
     const std::string address = env("LOB_LISTEN", "127.0.0.1:8080");
-    lob::server::Server server(address, api, model, ins, {}, env("LOB_DOMAIN", ""));
-    // With port 0 in the address, the kernel chose this one.
-    lob::logjson::write("info", "listening", {{"address", address}, {"port", server.port()}});
     int sig = 0;
-    sigwait(&stop, &sig);
-    // A replay can take minutes, and the server waits for the answer to each request.
-    replays.stop();
-    // The server first: every command that it pushed is then in the ring, and none comes later.
-    server.stop();
+    {
+      const lob::server::Server server(address, api, model, ins, {}, env("LOB_DOMAIN", ""));
+      // With port 0 in the address, the kernel chose this one.
+      lob::logjson::write("info", "listening", {{"address", address}, {"port", server.port()}});
+      sigwait(&stop, &sig);
+      // The server waits for the answer to each request, and a replay can take minutes.
+      replays.stop();
+    }
+    // The server is gone: every command that it pushed is in the ring, and none comes later. The
+    // other order could lose one between the two.
     engine.stop();
     lob::logjson::write("info", "stopped",
                         {{"signal", sig},

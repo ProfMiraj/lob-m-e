@@ -382,8 +382,8 @@ void a_flood_waits_for_the_ticks() {
 }
 
 // The shutdown of lob_core: server first, then the engine. When stop() returns, every order that a
-// client got through is in the log and has its answer, and none can come after it. main.cpp must
-// keep this order; the window for an error there is too short for a test to hit.
+// client got through is in the log and has its answer, and none can come after it. In main.cpp the
+// scope of the server gives this order.
 void stop_answers_what_it_took() {
   Core core("stop");
   std::vector<std::thread> clients;
