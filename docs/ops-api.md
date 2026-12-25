@@ -39,7 +39,7 @@ it, order 1 of account 3 rests with 5 lots.
 
 Every route but health needs `Authorization: Bearer <token>`. Each token belongs to one person, and
 the name of the token is the actor in the audit log. No body field can name another actor. A token can have
-one account, and no field, parameter or header can name another account.
+one account. On the order routes, no field, parameter or header can name another account.
 
 | Step | Who |
 |---|---|
@@ -614,7 +614,8 @@ DELETE /api/orders/2?symbol=DEMO
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every approved cancel, default `DEMO`. The order routes do not use it: there, the request names the instrument. The core has one instrument for each process, and an action names only the order id. An empty value, or one of only white space, stops the start. But the start does not ask the core: with an instrument that the core does not have, the service starts, and each approved cancel is `rejected` with `invalid_instrument`. |
 
-A wrong setting stops the start, except an instrument that the core does not have. The error says what is wrong and never shows the value.
+A setting in a wrong form stops the start. The start does not ask the core, so a wrong address or an instrument that
+the core does not have does not stop it. The error says what is wrong and never shows the value.
 
 Only the user that runs the service can read the queue and the audit log. The service sets this for the files
 that it makes, not for files that are already there.
@@ -641,6 +642,9 @@ that it makes, not for files that are already there.
 
 - **Who holds a token can trade for its account.** The tokens are in a setting of the service. There is no sign-up
   page, no password and no expiry, and a change needs a restart.
+- **Each token also opens the approval queue,** also the token of a person without an account. With a proposal that
+  has an `order_id`, a person can read the newest events of every order: the account, the side, the price and the
+  quantity, also for an order of another person. So only the order routes keep the orders of other people closed.
 - **The login protects only the routes of this service.** The core has no login. A program that reaches the port of the
   core can still send, change and cancel orders for every account. In the containers, no port of the core is published,
   but Caddy sends `/api/*` to the core until #84 (T37).

@@ -170,7 +170,10 @@ ANSWERS = [
     (400, error("duplicate_client_order_id")), (400, error("unknown_field")), (404, error("unknown_order", sequence=4, reports=[])),
     (422, error("risk_limit", sequence=4, reports=[{"kind": "rejected", "reason": "risk_limit"}])), (429, error("rate_limited")),
     (500, error("internal_error")), (503, error("too_many_open_orders")), (503, error("too_many_connections")),
-    (504, error("report_timeout", sequence=4))]
+    (504, error("report_timeout", sequence=4)),
+    # Over 64 KiB, the limit of the gateway for an approved cancel: an order that filled against 1000 others.
+    (200, {"sequence": 5, "reports": [{"kind": "fill", "account": 2, "client_id": 7, "order_id": 2, "price": "1.00", "quantity": 1,
+                                       "remaining": 1000 - n} for n in range(1000)]})]
 
 
 @pytest.mark.parametrize("answer", ANSWERS, ids=lambda answer: f"{answer[0]} {answer[1].get('error')}")
