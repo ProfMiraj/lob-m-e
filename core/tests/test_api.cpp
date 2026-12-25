@@ -988,12 +988,15 @@ void replays_match_the_live_core() {
   for (int t = 0; t < 4; ++t)
     clients.emplace_back([&, t] {
       for (ClientOrderId c = 1; !done; ++c) {
-        const api::Response r =
-            v.send("POST", "/orders", order_body(t + 1, c, t % 2 ? "sell" : "buy"));
+        std::string body = order_body(t + 1, c, t % 2 ? "sell" : "buy");
+        const bool rests = c % 7 == 0;  // at a price that nobody takes, and then it is cancelled
+        if (rests) replace_all(body, "100.00", t % 2 ? "101.00" : "99.00");
+        const api::Response r = v.send("POST", "/orders", body);
         CHECK(r.status == 200);
-        if (c % 7 == 0)  // refused if the order is filled already
-          (void)v.send("DELETE", "/orders/" + std::to_string(test::field(r.body, "order_id")), {},
-                       "symbol=DEMO&account=" + std::to_string(t + 1));
+        if (!rests) continue;
+        const std::string id = std::to_string(test::field(r.body, "order_id"));
+        CHECK(v.send("DELETE", "/orders/" + id, {}, "symbol=DEMO&account=" + std::to_string(t + 1))
+                  .status == 200);
       }
     });
   std::vector<std::string> runs;
