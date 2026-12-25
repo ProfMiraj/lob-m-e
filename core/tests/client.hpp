@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -57,6 +58,12 @@ class Client {
     at.sin_port = htons(port);
     at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     connected = ::connect(fd_, reinterpret_cast<sockaddr*>(&at), sizeof at) == 0;
+    if (!connected && errno != ECONNREFUSED && errno != ECONNRESET) {
+      if (errno == EADDRNOTAVAIL)
+        std::fputs("no local port is free: wait until netstat -an shows less TIME_WAIT\n", stderr);
+      std::perror("connect");
+      CHECK(connected);
+    }
   }
   ~Client() {
     if (fd_ >= 0) ::close(fd_);
@@ -64,10 +71,17 @@ class Client {
   Client(Client&& o) noexcept
       : connected(o.connected), fd_(std::exchange(o.fd_, -1)), in_(std::move(o.in_)) {}
 
-  bool connected;
+  bool connected;  // false: nobody listens on the port
+
+  // The end of this connection is a reset, so that it leaves no port in TIME_WAIT.
+  void end_with_reset() {
+    const linger now{1, 0};
+    ::setsockopt(fd_, SOL_SOCKET, SO_LINGER, &now, sizeof now);
+  }
 
   // False once the server has closed the connection.
   bool send(std::string_view bytes) {
+    CHECK(connected);
     while (!bytes.empty()) {
       const ssize_t n = ::send(fd_, bytes.data(), bytes.size(), 0);
       if (n < 0) return false;

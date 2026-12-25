@@ -180,6 +180,14 @@ void a_malformed_request_ends_the_connection() {
   }
   // Before the body arrives.
   CHECK(is_error(core.client().ask(post + "4097\r\n\r\n"), 413, "body_too_large"));
+  // The rest of a refused body can be on its way. If the server closed at once, the first of these
+  // would bring a reset, which can destroy the answer before the client reads it.
+  Client late = core.client();
+  CHECK(is_error(late.ask(post + "9999999\r\n\r\n"), 413, "body_too_large"));
+  for (int i = 0; i < 2; ++i) {
+    CHECK(late.send(std::string(1000, 'x')));
+    std::this_thread::sleep_for(50ms);
+  }
   CHECK(field(core.client().ask(hidden)->body, "sequence") == 1);  // so no hidden one took it
 
   // The server reads on for a moment, for the sake of its answer, but not for as long as a client
@@ -232,6 +240,25 @@ void connection_limits() {
     const auto r = core.client().ask(test::kHandshake);
     return r && r->status == 101;
   });
+}
+
+// Each connection has a thread, and the server joins the ended ones when the next client comes. So
+// many short connections, from several clients at once, find a place every time.
+void many_short_connections() {
+  Core core("short");
+  constexpr int kClients = 8, kRequests = 2000;
+  static_assert(kRequests > 10 * Limits{}.connections);
+  std::vector<std::thread> clients;
+  for (int t = 0; t < kClients; ++t)
+    clients.emplace_back([&] {
+      for (int i = 0; i < kRequests / kClients; ++i) {
+        Client c = core.client();
+        c.end_with_reset();
+        const auto a = c.ask(request("GET", "/health", {}, "Connection: close\r\n"));
+        CHECK(a && a->status == 200);
+      }
+    });
+  for (std::thread& c : clients) c.join();
 }
 
 void websocket_market_data() {
@@ -519,6 +546,7 @@ int main() {
   a_malformed_request_ends_the_connection();
   slow_clients_are_closed();
   connection_limits();
+  many_short_connections();
   websocket_market_data();
   a_client_too_far_behind_gets_a_snapshot();
   a_silent_websocket_is_closed();
