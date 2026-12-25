@@ -10,8 +10,7 @@ from __future__ import annotations
 import http.client
 import urllib.parse
 
-from lob_ops import strict_json
-from lob_ops.core_http import ask, check_url
+from lob_ops.core_http import ask, check_url, parse
 
 MAX_REPLY_BYTES = 64 * 1024
 UNKNOWN = "The core gave no clear answer, so the action may have run. Check the order before you propose it again."
@@ -37,7 +36,7 @@ class CoreGateway:
 
 def _result(status: int, body: bytes, order_id: int) -> dict:
     try:
-        answer = strict_json.loads(body)
+        answer = parse(body)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):

@@ -12,6 +12,10 @@ import time
 import urllib.parse
 from typing import Any
 
+from lob_ops import strict_json
+
+MAX_DEPTH = 20  # levels in one answer; a real one has only a few
+
 
 class DeadlineReader(io.RawIOBase):
     """The bytes that arrive on a socket, with one deadline and one size for all of them.
@@ -59,6 +63,17 @@ def check_url(url: str) -> None:
         good = False
     if not good:
         raise ValueError("the core URL must be http(s)://host[:port]")
+
+
+def parse(body: bytes) -> Any:
+    """The JSON of an answer. Raises ValueError. Python can read a deeper one, but not copy it into the queue."""
+    value = strict_json.loads(body)
+    level = [value]
+    for _ in range(MAX_DEPTH):
+        level = [c for v in level if isinstance(v, (dict, list)) for c in (v.values() if isinstance(v, dict) else v)]
+    if level:
+        raise ValueError("nested too deep")
+    return value
 
 
 def ask(method: str, base_url: str, path: str, seconds: float, max_bytes: int) -> tuple[int, bytes]:

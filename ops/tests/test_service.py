@@ -231,6 +231,18 @@ def test_a_number_that_is_not_json_never_gets_from_the_core_into_a_proposal(api,
     assert result["status"] == "unknown" and "reports" not in result
 
 
+def test_a_deep_answer_of_the_core_does_not_stop_the_queue(api, core):
+    first, second = api.propose(), api.propose()
+    for p in (first, second):
+        api("POST", f"/ops-api/proposals/{p['id']}/decision", {"approve": True, "digest": p["digest"]}, "bob")
+    core.fault = (200, b'{"reports": [{"kind": "cancelled", "order_id": 1, "x": ' + b"[" * 900 + b"]" * 900 + b"}]}")
+    status, answer, _ = api("POST", f"/ops-api/proposals/{first['id']}/execute")
+    assert status == 200 and answer["result"]["status"] == "unknown"
+    core.fault = None
+    assert api("GET", "/ops-api/proposals")[0] == 200
+    assert api("POST", f"/ops-api/proposals/{second['id']}/execute")[1]["result"]["status"] == "accepted"
+
+
 # Strict bodies
 
 @pytest.mark.parametrize("body", [

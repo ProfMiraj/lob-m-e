@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from lob_ops import strict_json
-from lob_ops.core_http import ask, check_url
+from lob_ops.core_http import ask, check_url, parse
 
 ALLOWED_TOOLS = ("get_book", "explain_reject", "search_events", "replay_status", "benchmark_summary")
 
@@ -67,7 +67,7 @@ class HttpBackend:
                            MAX_REPLY_BYTES)
         if status != 200:
             raise ValueError(f"the core answered {path} with status {status}")
-        return strict_json.loads(body)
+        return parse(body)
 
     def book(self, symbol: str, depth: int) -> dict:
         return self._get(f"/book/{urllib.parse.quote(symbol, safe='')}", {"depth": depth})

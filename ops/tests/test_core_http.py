@@ -63,6 +63,20 @@ def test_a_redirect_is_not_followed(serve):
     assert got == []
 
 
+def test_a_deep_answer_is_not_used(serve):
+    """Python reads 900 nested lists, but it cannot copy them: one such result in the queue would stop all of it."""
+    def core(levels):  # of the whole answer: 3 are around each value below
+        deep = b"[" * (levels - 3) + b"]" * (levels - 3)
+        return serve(answer(b'{"events": [{"x": %s}], "reports": [{"kind": "cancelled", "order_id": 1, "x": %s}]}'
+                            % (deep, deep)))[0]
+    for levels in (21, 900):
+        with pytest.raises(ValueError, match="nested"):
+            tools.HttpBackend(core(levels)).events(order_id=1)
+        result = CoreGateway(core(levels)).submit(CANCEL)
+        assert (result["status"], result["reason"]) == ("unknown", "http_200") and "reports" not in result
+    assert tools.HttpBackend(core(20)).events(order_id=1) and CoreGateway(core(20)).submit(CANCEL)["status"] == "accepted"
+
+
 def test_no_proxy_is_used(serve, monkeypatch):
     proxy, got = serve(answer(json.dumps({"events": [], **CANCELLED}).encode()))
     core, _ = serve(answer(b""))
