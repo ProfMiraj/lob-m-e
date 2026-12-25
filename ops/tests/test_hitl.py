@@ -398,10 +398,12 @@ def test_two_execute_requests_at_the_same_time_send_once(audit):
     assert results == [{"status": "accepted"}] and len(gw.received) == 1
 
 
-def test_many_threads_execute_one_proposal_once(audit):
+def test_many_threads_execute_one_proposal_once(audit, monkeypatch):
     gw = FakeGateway()
     q = queue(gw)
     p, start, won = approved(q), threading.Barrier(16), []
+    # A pause between the check of the state and its change: without the lock, several threads get through.
+    monkeypatch.setattr(hitl, "_check_action", lambda action: hitl.time.sleep(0.01))
 
     def run():
         start.wait()

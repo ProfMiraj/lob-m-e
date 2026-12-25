@@ -15,8 +15,8 @@ class StandInCore:
     def __init__(self):
         self.cancels = []  # the path of each cancel that arrived
         self.orders, self.events = {}, []
-        self.fault = None  # "hang", "drop", or (status, body bytes)
-        self.release = threading.Event()  # ends a "hang"
+        self.fault = None  # "hang" (answers after release), "drop", or (status, body bytes)
+        self.release = threading.Event()
         core = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -28,7 +28,8 @@ class StandInCore:
                     core.cancels.append(self.path)
                 if fault == "hang":
                     core.release.wait(30)
-                if fault in ("hang", "drop"):
+                    fault = None  # and then it answers
+                if fault == "drop":
                     return  # closes the connection without an answer
                 status, answer = fault or core.answer(self.command, path, dict(parse_qsl(query)), body)
                 self.send_response(status)
