@@ -42,7 +42,7 @@ services:
       - ../research/page_load.py:/page_load.py:ro
     environment:
       LOB_OPS_TOKENS: *people
-    command: ["python", "/page_load.py", "https://localhost", "--stay", "/tmp/bounds-held"]
+    command: ["sh", "-c", "python /page_load.py https://localhost; exit 1"]  # THROWAWAY, never merge: red on purpose, to read the numbers
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/bounds-held"]
       interval: 5s
