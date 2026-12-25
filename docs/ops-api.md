@@ -15,7 +15,8 @@ stand-in that follows [api.md](api.md). In it, order 1 of account 3 rests with 5
   the path.
 - **JSON.** Every answer is JSON, errors included. A request body is one JSON object of at most
   65536 bytes. An unknown field, a missing field, a field that appears two times and a value of the
-  wrong type are refused. `null` is a value only for `action`.
+  wrong type are refused. So are `NaN`, `Infinity` and a number too large for a browser, such as `1e999`.
+  `null` is a value only for `action`.
 - **HTTP.** One request for each connection. A POST needs one `Content-Length`, also when it has no
   body (`0`). `Transfer-Encoding` is refused. The service checks the token and the length before it
   reads the body.
@@ -320,6 +321,9 @@ A record of the queue has `kind` = `hitl`, `ts`, `event`, `actor`, `proposal`, `
 | `drafted`, `edited`, `approved`, `rejected` | before the change is kept | `ok`, `denied` with `error`, or `failed` if the change could not be recorded |
 | `executing` | before the action is sent | `ok` or `failed` |
 | `executed` | after the answer, with `result` | `ok`, `unknown`, or `denied` if nothing was sent |
+
+The queue writes a record for every step that it refuses, such as an action that is not in the list. A request
+that does not get to the queue has no record: a wrong token, or a body that is not in the form of the contract.
 
 A step that failed did not happen. Its `failed` line can follow an `ok` line of the same step. If the service
 stops between the two, or the log takes no more lines, the `ok` line stands alone. So the queue tells the
