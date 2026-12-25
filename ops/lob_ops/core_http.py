@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import http.client
 import io
+import re
 import socket
 import sys
 import time
@@ -15,6 +16,7 @@ from typing import Any
 from lob_ops import strict_json
 
 MAX_DEPTH = 20  # levels in one answer; a real one has only a few
+_BLANK_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
 
 
 class DeadlineReader(io.RawIOBase):
@@ -59,6 +61,8 @@ def check_url(url: str) -> None:
     try:
         parts = urllib.parse.urlsplit(url)
         good = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+        # In the value itself: urlsplit removes a tab and a line end. One line end after it can come from a file.
+        good = good and not _BLANK_OR_CONTROL.search(url.lstrip().rstrip("\r\n"))
     except ValueError:
         good = False
     if not good:

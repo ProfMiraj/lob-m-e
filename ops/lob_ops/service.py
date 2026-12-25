@@ -86,7 +86,6 @@ class Handler(BaseHTTPRequestHandler):
     """protocol_version stays HTTP/1.0, so each connection carries one request and nothing waits behind its body."""
 
     server: "Server"
-    default_request_version = "HTTP/1.0"  # of a line that cannot be read; HTTP/0.9 would give no status line
 
     def setup(self) -> None:
         super().setup()
@@ -140,6 +139,7 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, status: int, payload: dict, headers: dict | None = None) -> None:
         body = json.dumps(payload).encode()
         self.connection.settimeout(WRITE_SECONDS)
+        self.request_version = "HTTP/1.0"  # for HTTP/0.9, also of a line that cannot be read, the base class sends no status line
         self.send_response(status)
         for name, value in {"Content-Type": "application/json", "Content-Length": str(len(body)),
                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
@@ -346,6 +346,9 @@ def main() -> None:
         if not env.get("LOB_OPS_DB"):
             raise ValueError("LOB_OPS_DB must name the file of the approval queue")
         try:
+            tools.audit_path().touch()  # samefile needs a file, and the next step can write into it
+            if os.path.exists(env["LOB_OPS_DB"]) and os.path.samefile(env["LOB_OPS_DB"], tools.audit_path()):
+                raise ValueError("LOB_OPS_DB and LOB_OPS_AUDIT_LOG must name two files")
             tools._append(b"")  # each step of a line, without a line
         except OSError as e:
             raise ValueError(f"LOB_OPS_AUDIT_LOG must name a file that the service can write: {e.strerror}") from None

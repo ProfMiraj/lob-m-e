@@ -458,6 +458,17 @@ def test_a_clock_that_goes_back_does_not_extend_an_approval(audit, clocks):
     assert gw.received == [] and p.state == "void"
 
 
+def test_a_clock_that_goes_back_to_before_the_approval_voids_it(audit, clocks):
+    """While the service runs. After a restart: the next test."""
+    gw = FakeGateway()
+    q = queue(gw)
+    p = approved(q)
+    clocks.wait(60, wall_shows=-1)
+    with pytest.raises(hitl.HitlError, match="expired"):
+        q.execute(p.id, "alice")
+    assert p.state == "void" and gw.received == []
+
+
 def test_approval_expires_across_a_restart(audit, tmp_path, monkeypatch):
     q = on_disk(tmp_path / "q", FakeGateway())
     late, early = approved(q), approved(q)

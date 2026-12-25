@@ -7,6 +7,7 @@ import pytest
 from core_stand_in import answer
 
 from lob_ops import tools
+from lob_ops.core_http import check_url
 from lob_ops.gateway import CoreGateway
 
 CANCEL = {"type": "cancel_order", "order_id": 1, "account": 3}
@@ -50,6 +51,24 @@ def test_the_connection_goes_to_the_address_of_the_url(monkeypatch, url, address
     monkeypatch.setattr(http.client.socket, "create_connection", connect)
     assert CoreGateway(url).submit(CANCEL)["reason"] == "ConnectionRefusedError"
     assert seen == [address]
+
+
+@pytest.mark.parametrize("url", [
+    "http://my core:8080", "http://core ", "http://core:8080 ", "http://co\tre", "http://co\nre", "http://co\r\nre", "http://core\x00",
+    "http://core\x7f", "http://core\u00a0", "http://core/a b", "http://core/a\tb", "http://core/a\nb", "http://core/\x1b",
+    "http://core/\x85", "http://core/\u2003", "http://core/ \n",
+])
+def test_a_core_url_with_white_space_or_a_control_character_is_refused(url):
+    with pytest.raises(ValueError) as e:
+        check_url(url)
+    assert str(e.value) == "the core URL must be http(s)://host[:port]"  # and not the value
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "/\n"])
+def test_a_line_end_after_the_core_url_is_no_fault(serve, end):
+    """As in a setting that comes from a file."""
+    core, got = serve(answer(b'{"events": []}'))
+    assert tools.HttpBackend(core + end).events(order_id=1) == [] and got == ["/events?order_id=1"]
 
 
 def test_no_proxy_is_used(serve, monkeypatch):

@@ -149,7 +149,7 @@ def test_every_configured_token_is_compared(api, monkeypatch):
     (f"alice:{ALICE},", 2), (f"alice:{ALICE},,bob:{BOB}", 2),
     (f"alice:{ALICE},alice:{BOB}", 2), (f"alice:{ALICE},bob:{ALICE}", 2),
     (f"Alice:{ALICE}", 1), (f"al ice:{ALICE}", 1), (f"llm:{ALICE}", 1), (f"drafter:{ALICE}", 1),
-    (f"-alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
+    (f"-alice:{ALICE}", 1), (f".alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
     (f"alice:{ALICE} {BOB}", 1), (f"alice:{ALICE}é", 1), (f"alice:{ALICE};bob:{BOB}", 1),
 ])
 def test_a_malformed_token_setting_stops_the_start(setting, entry):
@@ -283,6 +283,7 @@ def test_a_deep_answer_of_the_core_does_not_stop_the_queue(api, core):
     {}, {"title": "t"}, {**INCIDENT, "extra": 1}, {**INCIDENT, "title": 5}, {**INCIDENT, "title": ""},
     {**INCIDENT, "title": "  "}, {**INCIDENT, "title": "x" * 201}, {**INCIDENT, "summary": "x" * 4001},
     {**INCIDENT, "summary": None}, {**INCIDENT, "query": ""}, {**INCIDENT, "query": None}, {**INCIDENT, "query": "x" * 501},
+    {**INCIDENT, "summary": " \n\t "}, {**INCIDENT, "query": " \n\t "},
     {**INCIDENT, "order_id": "1"}, {**INCIDENT, "order_id": 1.0}, {**INCIDENT, "order_id": True},
     {**INCIDENT, "order_id": -1}, {**INCIDENT, "order_id": 1 << 53}, {**INCIDENT, "order_id": None},
     b'{"title": "t", "summary": "s", "order_id": NaN}',
@@ -437,6 +438,15 @@ def test_a_get_with_a_body_and_broken_http_are_refused(api):
                  "\x16\x03\x01\x02\x00\x01\r\n\r\n"):  # the last one: the start of TLS
         answer = api.raw(data.encode())
         assert answer.startswith(b"HTTP/1.0 400 ") and b"invalid_request" in answer, data
+
+
+@pytest.mark.parametrize("line, status", [
+    ("GET /ops-api/health HTTP/0.9", 200), ("GET /ops-api/proposals HTTP/0.9", 401), ("POST /ops-api/proposals HTTP/0.9", 401),
+    ("DELETE /ops-api/health HTTP/0.9", 405), ("GET /ops-api/health x HTTP/0.9", 400), ("GET HTTP/0.9", 401),
+    ("POST HTTP/0.9", 400), ("HTTP/0.9", 400),
+])
+def test_a_request_line_that_ends_in_http_0_9_gets_a_status_line(api, line, status):
+    assert api.raw(f"{line}\r\n\r\n".encode()).startswith(b"HTTP/1.0 %d " % status)
 
 
 def test_only_one_request_for_each_connection(api):

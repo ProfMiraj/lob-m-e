@@ -80,7 +80,7 @@ GET /ops-api/health
 | `title` | string, required | 1 to 200 characters, not only white space |
 | `summary` | string, required | 1 to 4000 characters, not only white space |
 | `query` | string | 1 to 500 characters, not only white space. The service searches the documents with it, and cites up to 3 sections |
-| `order_id` | integer | 0 to 9007199254740991. The service reads the newest 100 events of this order from the core. The core has only its last 10,000 records in memory, so an old order can show no event and still rest |
+| `order_id` | integer | 0 to 9007199254740991. The service reads the newest 100 events of this order from the core. The core has only its last 10,000 records in memory, so an old order can show only its newest events, or none, and still rest |
 | `action` | object or `null` | below. `null` or no field: an incident note, with nothing to send |
 
 The one action is `cancel_order`, with exactly two integers: `order_id`, from 0 to 9007199254740991, and
@@ -396,13 +396,13 @@ the next execute or start. Until the log works again, no other action runs.
 |---|---|
 | `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`, and the first one is a letter or a digit. `llm`, `drafter`, `system`, `mcp-client` and `unknown` are reserved. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. A token must be random: make it with `openssl rand -hex 32`. |
 | `LOB_OPS_DB` | The file of the queue. Required. |
-| `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. |
+| `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. It must be another file than the queue. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. The host is required: `:8000` stops the start. For every IPv4 address, write `0.0.0.0:8000`. |
-| `LOB_CORE_URL` | The core, default `http://core:8080`. |
+| `LOB_CORE_URL` | The core, default `http://core:8080`. White space or a control character in it stops the start. A line end after it does not. |
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
-| `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
+| `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. An empty value, or one of only white space, stops the start. But the start does not ask the core: with an instrument that the core does not have, the service starts, and each approved cancel is `rejected` with `invalid_instrument`. |
 
-A wrong setting stops the start. The error says what is wrong and never shows the value.
+A wrong setting stops the start, except an instrument that the core does not have. The error says what is wrong and never shows the value.
 
 Only the user that runs the service can read the queue and the audit log. The service sets this for the files
 that it makes, not for files that are already there.
