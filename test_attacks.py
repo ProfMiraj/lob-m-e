@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 from test_stack import ROOT, free_ports, http as plain_http
 
@@ -260,12 +261,13 @@ def test(parts):
     print("ok: both orders still rested, and each owner can cancel the own one")
 
     time.sleep(1)  # so the cancel does not count
-    token, sequence, start = f"Authorization: Bearer {parts.tokens['alice']}", parts.sequence(), time.monotonic()
-    fast = [send(parts.service, request("POST /api/orders", token, body=order(tif="ioc"))) for _ in range(11)]
-    assert time.monotonic() - start < 1, "this machine is too slow to send 11 orders in one second"
-    assert [(status, body.get("error")) for status, body, _ in fast] == [(200, None)] * 10 + [(429, "rate_limited")], fast
+    token, sequence = f"Authorization: Bearer {parts.tokens['alice']}", parts.sequence()
+    orders = [request("POST /api/orders", token, body=order(tif="ioc")) for _ in range(11)]
+    with ThreadPoolExecutor(11) as pool:  # all at the same time: one after the other, a slow machine needs over a second
+        fast = sorted(((status, body.get("error")) for status, body, _ in pool.map(send, [parts.service] * 11, orders)), key=str)
+    assert fast == [(200, None)] * 10 + [(429, "rate_limited")], fast
     assert parts.sequence() == sequence + 10, "the core got the order that the service refused"
-    print("ok: 11 orders in one second: 10 x 200, then 429 rate_limited, and 10 new commands in the core")
+    print("ok: 11 orders at the same time: 10 x 200, 1 x 429 rate_limited, and 10 new commands in the core")
 
 
 if __name__ == "__main__":
