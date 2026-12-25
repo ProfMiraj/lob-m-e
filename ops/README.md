@@ -1,6 +1,6 @@
 # Ops layer
 
-Python services beside the core: evaluated retrieval, MCP read-only tools, the approval queue, the order routes with a login, the health check and the Kafka publisher (T28-T32, T36). Edges only; matching continues if this layer is down.
+Python services beside the core: evaluated retrieval, MCP read-only tools, the approval queue, the order routes with a login, the health check and the Kafka publisher (T28-T32, T36). Edges only: if this layer is down, matching and market data go on. But the orders of the pages go through the HTTP service (T37), so nobody can trade on the pages then.
 
 ## Retrieval (T31)
 
@@ -22,7 +22,7 @@ The labelled query set is `lob_ops/eval/retrieval_queries.json`; the published s
 
 ## HTTP service: approval queue (T32) and order routes (T36)
 
-The approval queue: a person proposes an action, another person approves it, and the service sends it to the core as a normal client. The order routes: a person with an account sends, reads, changes and cancels the orders of this account, and no other orders. The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md). No page uses the order routes before #84 (T37).
+The approval queue: a person proposes an action, another person approves it, and the service sends it to the core as a normal client. The order routes: a person with an account sends, reads, changes and cancels the orders of this account, and no other orders, with at most 10 order commands in any second for each person (T38). The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md). The page `/trade` uses the order routes and `/ops` the queue, with one login (T37).
 
 | File | Part |
 |---|---|

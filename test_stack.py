@@ -22,7 +22,7 @@ from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-ACCOUNT = 7
+ACCOUNTS = {"alice": 2, "bob": 1}
 http = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # no proxy of this machine
 
 
@@ -54,7 +54,9 @@ class Stack:
             line = self.process.stdout.readline()
             self.output += line
             assert line, "run.py ended before all parts answered"
-        self.tokens = dict(re.findall(r"^  (alice|bob) (\w+)$", self.output, re.M))
+        people = re.findall(r"^  (\w+) \(account (\d)\) (\w+)$", self.output, re.M)
+        assert {name: int(account) for name, account, _ in people} == ACCOUNTS, "run.py prints other people or accounts"
+        self.tokens = {name: token for name, _, token in people}
         self.parts = {name: int(pid) for name, pid in re.findall(r"^The (.+) runs on .*, process (\d+)$", self.output, re.M)}
 
     def end(self):
@@ -131,10 +133,10 @@ def test(lob_core, folder):
         stack.ready()
         if lob_core:
             origin = "http://127.0.0.1:5173"
-            core_url, ops_url, feed_at = f"http://127.0.0.1:{core}", f"http://127.0.0.1:{ops}", ("127.0.0.1", core)
+            ops_url, feed_at = f"http://127.0.0.1:{ops}", ("127.0.0.1", core)
         else:
             origin = re.search(r"^Open (http://.*)/ and", stack.output, re.M)[1]
-            core_url, ops_url, feed_at = f"{origin}/api", origin, ("127.0.0.1", pages)
+            ops_url, feed_at = origin, ("127.0.0.1", pages)
 
         def ask(method, url, body=None, token=None):
             request = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode())
@@ -148,19 +150,25 @@ def test(lob_core, folder):
             except urllib.error.HTTPError as e:
                 return e.code, e.read()
 
-        def order(method, path, **fields):
-            status, answer = ask(method, core_url + path, {"symbol": "DEMO", "account": ACCOUNT, **fields} if fields else None)
+        def orders(who, method, path="", **fields):
+            """No request names an account: the token gives it."""
+            status, answer = ask(method, f"{ops_url}/api/orders{path}", {"symbol": "DEMO", **fields} if fields else None,
+                                 stack.tokens.get(who))
+            return status, json.loads(answer)
+
+        def order(method, path="", **fields):
+            status, answer = orders("alice", method, path, **fields)
             assert status == 200, (status, answer)
-            return json.loads(answer)["reports"][0]
+            return answer["reports"][0]
 
         def new_order(client_id, price):
-            report = order("POST", "/orders", client_id=client_id, side="buy", type="limit", tif="gtc", price=price, quantity=4)
-            assert (report["kind"], report["remaining"]) == ("accepted", 4), report
+            report = order("POST", client_id=client_id, side="buy", type="limit", tif="gtc", price=price, quantity=4)
+            assert (report["kind"], report["remaining"], report["account"]) == ("accepted", 4, ACCOUNTS["alice"]), report
             feed.shows(price, 4)
             return report["order_id"]
 
         def open_orders():
-            return json.loads(ask("GET", f"{core_url}/orders?account={ACCOUNT}")[1])["orders"]
+            return orders("alice", "GET")[1]["orders"]
 
         def queue(who, method, path, body=None):
             status, answer = ask(method, f"{ops_url}/ops-api{path}", {} if method == "POST" and body is None else body,
@@ -170,7 +178,7 @@ def test(lob_core, folder):
         def propose(order_id):
             status, proposal = queue("alice", "POST", "/proposals", {
                 "title": "The client is gone", "summary": "Cancel the order.", "order_id": order_id,
-                "action": {"name": "cancel_order", "args": {"order_id": order_id, "account": ACCOUNT}}})
+                "action": {"name": "cancel_order", "args": {"order_id": order_id, "account": ACCOUNTS["alice"]}}})
             assert status == 201 and proposal["evidence"]["events"], proposal
             return proposal
 
@@ -192,14 +200,32 @@ def test(lob_core, folder):
         first = new_order(1, "99.50")
         print("ok 3: a new order gets its report, and /ws/ shows it")
 
+        before = open_orders()
+        assert before[0]["order_id"] == first and orders("bob", "GET")[1]["orders"] == []
+        assert orders("nobody", "GET")[0] == 401
+        for status, answer in (orders("bob", "DELETE", f"/{first}?symbol=DEMO"),
+                               orders("bob", "PATCH", f"/{first}", price="99.40", quantity=3)):
+            assert (status, answer.get("error")) == (404, "unknown_order"), (status, answer)
+        assert open_orders() == before
+        print("ok 4: bob can neither see, cancel nor amend the order of alice, and a request without a token gets a 401")
+
         if not lob_core:
-            origin = origin.replace("127.0.0.1", "localhost")  # the other address that a person can type
-        assert order("PATCH", f"/orders/{first}", price="99.40", quantity=3)["kind"] == "amended"
+            assert json.loads(ask("GET", f"{origin}/api/health")[1])["symbol"] == "DEMO"
+            assert json.loads(ask("GET", f"{origin}/api/book/DEMO")[1])["bids"][0]["price"] == "99.50"
+            other = {"symbol": "DEMO", "account": 9, "client_id": 1, "side": "buy", "type": "limit", "tif": "gtc",
+                     "price": "99.10", "quantity": 4}
+            for path in ("/api//orders", "/apiorders", "/api/\\orders", "/api/book/..\\orders", "/api//position", "/api/events"):
+                assert ask("GET", f"{origin}{path}?account=2")[1] == page, f"{path} gives another answer than the page"
+                ask("POST", origin + path, other)
+            assert json.loads(ask("GET", f"http://127.0.0.1:{core}/orders?account=9")[1])["orders"] == []
+            print("ok 5: another spelling of an order route, or /api/events, gives the page and no answer of the core")
+
+        assert order("PATCH", f"/{first}", price="99.40", quantity=3)["kind"] == "amended"
         feed.shows("99.50", 0)
         feed.shows("99.40", 3)
-        assert order("DELETE", f"/orders/{first}?symbol=DEMO&account={ACCOUNT}")["kind"] == "cancelled"
+        assert order("DELETE", f"/{first}?symbol=DEMO")["kind"] == "cancelled"
         feed.shows("99.40", 0)
-        print("ok 4: an amend and a cancel show on /ws/")
+        print("ok 6: an amend and a cancel show on /ws/")
 
         second = new_order(2, "99.30")
         proposal = propose(second)
@@ -215,7 +241,7 @@ def test(lob_core, folder):
                  if r.get("proposal") == proposal["id"]]
         assert steps == [("drafted", "alice", "ok"), ("approved", "alice", "denied"), ("approved", "bob", "ok"),
                          ("executing", "alice", "ok"), ("executed", "alice", "ok")], steps
-        print("ok 5: a cancel needs a second person, runs, and the audit log has each step with its actor")
+        print("ok 7: a cancel needs a second person, runs, and the audit log has each step with its actor")
 
         propose(new_order(3, "99.20"))
         before = open_orders(), queue("bob", "GET", "/proposals")[1]["proposals"]
@@ -229,13 +255,13 @@ def test(lob_core, folder):
         stack.ready()
         assert (open_orders(), queue("bob", "GET", "/proposals")[1]["proposals"]) == before
         assert [p["state"] for p in before[1]] == ["drafted", "executed"] and len(before[0]) == 1
-        Feed(feed_at, origin).shows("99.20", 4)
-        print("ok 6: Ctrl-C leaves no process, and a new start has the same orders and the same queue")
+        Feed(feed_at, origin.replace("127.0.0.1", "localhost")).shows("99.20", 4)  # the other address that a person can type
+        print("ok 8: Ctrl-C leaves no process, and a new start has the same orders and the same queue")
 
         os.kill(stack.parts["approval service"], signal.SIGKILL)
         assert stack.end() == 1
         assert "\nThe approval service ended by itself with code -9." in stack.output
-        print("ok 7: when one part is killed, run.py stops the others, names it and exits with 1")
+        print("ok 9: when one part is killed, run.py stops the others, names it and exits with 1")
     except BaseException:
         if not stack.process.stdout.closed:
             stack.process.terminate()

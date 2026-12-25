@@ -11,8 +11,9 @@ The HTTP interface of the ops service. It has three parts:
 Only an order route and an approved action can change the book. Code of the routes:
 `ops/lob_ops/service.py`.
 
-**No page uses the order routes yet.** Until #84 (T37), the pages and Caddy send `/api/*` to the core, where
-a client can still name every account ([api.md](api.md), Conventions).
+**The page `/trade` uses the order routes, and `/ops` the approval queue** (T37). One login is good for both. The
+core itself has no login: a client that reaches its port can still name every account
+([api.md](api.md), Conventions), and there no person has a limit of their own.
 
 **The examples are tests.** Each `request` block below runs in
 `ops/tests/test_service.py::test_the_examples_of_the_contract`, in document order, against the real
@@ -22,8 +23,9 @@ it, order 1 of account 3 rests with 5 lots.
 
 ## Conventions
 
-- **Paths.** The service listens on port 8000. Caddy sends `/ops-api/*` to it without a change to
-  the path. The order routes start with `/api`, also at the service itself.
+- **Paths.** The service listens on port 8000. Caddy sends `/ops-api/*`, `/api/orders`, `/api/orders/*` and
+  `/api/position` to it without a change to the path. So the order routes start with `/api`, also at the
+  service itself. The other paths under `/api/` are not for this service ([api.md](api.md), Conventions).
 - **JSON.** Every answer is JSON, errors included. A request body is one JSON object of at most
   65536 bytes, and of at most 4096 bytes on an order route, as in the core. An unknown field, a missing field, a field that appears two times and a value of the
   wrong type are refused. So are `NaN`, `Infinity` and a number too large for a browser, such as `1e999`.
@@ -33,7 +35,8 @@ it, order 1 of account 3 rests with 5 lots.
   `Transfer-Encoding` is refused. The service checks the token and the length before it
   reads the body.
 - **Limits.** 10 seconds for the whole request to arrive, 128 KiB for request line, headers and body
-  together, 32 open connections. Past the first two, the connection closes.
+  together, 32 open connections. Past the first two, the connection closes. On the order routes, 10 order
+  commands in any second for each person (section Order routes).
 
 ## Who may do what
 
@@ -74,6 +77,7 @@ refuses a setting where two people have one account. It cannot know who had a nu
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
 | 409 | `owner_unknown` | Order routes: the account has more open orders than the core lists (1000), and the id is not in the list. So the owner check has no answer, and nothing was sent. |
 | 413 | `body_too_large` | The body is over 65536 bytes, or over 4096 bytes on an order route. It was not read. |
+| 429 | `rate_limited` | Order routes: this person sent more than 10 order commands in one second. The core got nothing for this one. Send it again a second later. The core has a 429 with the same code and another message: more than 50 order commands in this second, from all people and clients together. |
 | 500 | `internal_error` | A fault, for example the audit log cannot be written. Before you repeat the step, read the proposal again. On an order route, read the open orders and the position, as after a 504. |
 | 503 | `auth_not_configured` | No token is configured. Every route but health is closed. |
 | 503 | `core_unavailable` | Queue: the events of the order could not be read from the core. Nothing was proposed. Without `order_id`, a proposal works while the core is down. Order routes: the service cannot connect to the core, or a read has no clear answer, also the read of the owner check. No command was sent. |
@@ -465,6 +469,20 @@ the number from the list. An order can fill between the check and the command. T
 passes on (422 `already_terminal`). An id never goes to another account, so the check cannot let a command
 through for an order of another person.
 
+**The limit for each person.** A person can send at most 10 order commands in any second: `POST /api/orders`,
+`PATCH` and `DELETE /api/orders/{id}`, all together. The next one gets 429 `rate_limited`, and the core gets nothing
+for it, also not the read of the owner check. One second after the first of the ten, the next command passes. Two
+people do not count for each other.
+
+- Each command that passes the limit counts, whatever its answer is, for example 404 `unknown_order`. It counts
+  before the core answers, so a slow core does not open the limit.
+- These do not count: a read, each route under `/ops-api` (also an approved cancel), a request that the service refuses
+  before it needs the core (400, 401, 403, 404 `not_found`, 405, 413), and a command that this limit refuses.
+- A 429 can also come from the core, for more than 50 order commands in one second from all people and clients
+  together. It passes on unchanged. The message tells which limit it was. Nothing happened in both cases.
+- The number is a constant in the code (`MAX_COMMANDS`). The service keeps the times of the last 10 commands of each
+  person in memory, so a restart starts at zero.
+
 **What a status says about a command.**
 
 | Status | Meaning |
@@ -472,6 +490,10 @@ through for an order of another person.
 | 200 | The core took the command. The body has the `sequence` and the `reports`. |
 | 4xx, or 503 with an `error` | The command did nothing, and it will do nothing later. |
 | 500, 504 or no answer | The result is not known. There is no answer when, for example, the service is killed after the send (`test_failures.py`). Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
+
+The page `/trade` keeps the client ids that it sent only until a reload. So find out what happened to an unknown order
+before you reload the page. After a reload the form has a new client id, and to send the order again then makes a
+second order.
 
 A command goes to the core one time. The service never repeats it. If the core sends an answer that is not in the
 form of [api.md](api.md), or a status that is not there, the answer to a command is a 504.
@@ -635,6 +657,11 @@ that it makes, not for files that are already there.
 - **Tokens from the environment.** The service keeps only their SHA-256. To remove a person, change the
   setting and restart. The open orders of this person stay in the core until somebody cancels them, for example
   with an approved cancel. Do not give the account to another person.
+- **The page holds the token, in the memory of the tab** (T37). It sends the token in the header `Authorization`, which a
+  browser never adds by itself. So a page of another site cannot send an order for the visitor, although this service
+  does not look at `Origin`. A cookie does not protect in this way: never replace the token with a cookie without a
+  protection against CSRF. The stronger form of this pattern keeps the token out of the browser (RFC 10017, section
+  6.1). Our page does not have that protection: a script that gets into the page can use the token.
 - **Order routes in a file of their own.** They use neither the queue nor its audit log. So an order goes through
   while a step of the queue is stuck, and while the audit log cannot be written.
 
@@ -647,10 +674,20 @@ that it makes, not for files that are already there.
   quantity, also for an order of another person. So only the order routes keep the orders of other people closed.
 - **The login protects only the routes of this service.** The core has no login. A program that reaches the port of the
   core can still send, change and cancel orders for every account. In the containers, no port of the core is published,
-  but Caddy sends `/api/*` to the core until #84 (T37).
-- When this service is down, nobody can trade through its routes. Matching and market data go on.
-- One person can use up the limits of the core for all people, such as the 50 order commands a second. A limit for each
-  person is #85 (T38). In the same way, one client can hold the 32 connections of this service, also without a token.
+  and Caddy passes no order route to the core. Without the containers, each program on the same machine can do it.
+- When this service is down, nobody can trade on the pages. Matching and market data go on.
+- **Only the order commands have a limit for each person.** So these stay open:
+  - Five people at full speed use up the 50 order commands a second of the core. Then each other person gets the 429 of
+    the core.
+  - One person can still fill the list of open orders of the core (100,000 for all together), only more slowly: in
+    about 2.8 hours at 10 a second, and not in 33 minutes at 50. Then nobody else can rest an order.
+  - One person can hold all 32 connections of this service, with large answers that this person does not read: each one
+    keeps its place for 10 seconds. A client without a token can do it too, with requests that do not arrive whole. Caddy
+    has a setting to collect a body first (`request_buffers`, 4 KiB on the order routes and 64 KiB on `/ops-api/*`, as
+    the largest body here). By its documentation and its source, such a request then waits in Caddy, so through Caddy
+    this needs a token, and the operator gives each token by hand. No test shows the effect. Without Caddy, each program
+    on the same machine can do it. A limit on connections for each person would not stop a client without a token, so
+    there is none (decided in #85).
 - The core tells the owner of a resting order nothing when it trades. `GET /api/orders` and `GET /api/position` show it.
 - The times of the order routes do not include the search for the address of the core by its name. If the name has more
   than one address, the time for a connection counts for each one.
@@ -659,16 +696,18 @@ that it makes, not for files that are already there.
   that the order exists and still rests. So the two people are the check that the cancel is a good one.
 - A reject by the core uses up the approval, also when the core was only busy: `rate_limited` (over 50 order
   commands a second from all clients together), `overload` and `too_many_connections`. Nothing happened. To try
-  again, propose the action again and get a new approval.
+  again, propose the action again and get a new approval. An approved cancel does not count in the 10 of any person,
+  but it counts in the 50 of the core.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
-- The tests in `ops/` use a stand-in core. `test_stack.py`, which `ctest` runs, sends one approved cancel to a real
-  `lob_core`. The end-to-end test also runs against a real `lob_core` when
-  `LOB_TEST_CORE_URL` names one, and then compares the answers of the two. Two of its tests need a fault in
-  the core, so they run with the stand-in only.
+- The tests in `ops/` use a stand-in core. `test_stack.py`, which `ctest` runs, uses a real `lob_core`: a person sends,
+  amends and cancels an order, another person can neither see nor change it, and one approved cancel runs. The
+  end-to-end test also runs against a real `lob_core` when `LOB_TEST_CORE_URL` names one, and then compares the answers
+  of the two. Two of its tests need a fault in the core, so they run with the stand-in only.
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The
-  service can check only its length and its characters. There is no login page, no expiry and no lock after
-  wrong tokens, so a token that a person can guess is a token that a program can try.
+  service can check only its length and its characters. There is no expiry and no lock after wrong tokens, so a token
+  that a person can guess is a token that a program can try. With a guessed token, a program can trade for the account of
+  this person, and it can read and use the approval queue.
 - Wrong tokens and broken connections give one log line a minute with their counts, without an address. An
   open route must not let a stranger fill the disk. A wrong token is not in the audit log.
 - A restored backup brings back an older queue. An approval in it is still good until 15 minutes after it

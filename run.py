@@ -24,6 +24,7 @@ TOOLS = {"cmake": "brew install cmake, or apt install cmake", "node": "https://n
 LISTEN = {"core": ("LOB_LISTEN", "127.0.0.1:8080"),
           "approval service": ("LOB_OPS_LISTEN", "127.0.0.1:8000"),
           "page server": ("LOB_PAGES_LISTEN", "127.0.0.1:5173")}
+ACCOUNTS = {"alice": 2, "bob": 1}  # the core does not let an account trade with itself
 STOP_SECONDS = 60  # longer than the approval service waits for the answer to an open cancel
 
 signals = []  # the ones that arrived
@@ -122,7 +123,7 @@ def main(lob_core=None):
         if not env.get(variable):
             (ROOT / "ops-data").mkdir(mode=0o700, exist_ok=True)
             env[variable] = str(ROOT / "ops-data" / file)
-    tokens = {name: secrets.token_hex(32) for name in ("alice", "bob")}
+    tokens = {name: secrets.token_hex(32) for name in ACCOUNTS}
 
     if not lob_core:
         build(["cmake", "-S", "core", "-B", "core/build"], env)  # a Release build, if nobody chose another type
@@ -141,16 +142,16 @@ def main(lob_core=None):
     try:
         start("core", "/health", [lob_core or "core/build/lob_core"])
         start("approval service", "/ops-api/health", [sys.executable, "-m", "lob_ops.service"],
-              LOB_OPS_TOKENS=",".join(f"{name}:{token}" for name, token in tokens.items()))
+              LOB_OPS_TOKENS=",".join(f"{name}:{token}:{ACCOUNTS[name]}" for name, token in tokens.items()))
         if not lob_core:
             host, port = address["page server"]
             start("page server", "/", ["node", "node_modules/vite/bin/vite.js", "preview", "--host", host,
                                  "--port", str(port), "--strictPort"], FRONTEND)
-            shown = "127.0.0.1" if host == "0.0.0.0" else host  # the core refuses orders from the page of 0.0.0.0
+            shown = "127.0.0.1" if host == "0.0.0.0" else host  # the core refuses /ws/ and a replay from the page of 0.0.0.0
             say(f"\nOpen http://{shown}:{port}/ and stop with Ctrl-C.")
-        say("The tokens for /ops are new at each start:")
+        say("The tokens for /trade and /ops are new at each start:")
         for name, token in tokens.items():
-            say(f"  {name} {token}")
+            say(f"  {name} (account {ACCOUNTS[name]}) {token}")
         wait(lambda: False)
     finally:
         for name, process in reversed(parts.items()):

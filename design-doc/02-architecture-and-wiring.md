@@ -6,9 +6,11 @@ Principle: deterministic single-threaded core, everything else at edges. Events 
 ## 1. System context
 
 ```text
-Clients / simulator / frontend order entry
-        |
-        v
+Frontend order entry --> Python service (login, account of the person, owner check)
+                                |
+Clients / simulator             |
+        |                       |
+        v                       v
    Gateway (validate, tick-convert, sequence, timestamp)
         |
         v  SPSC ring buffer (bounded, overload reject)
@@ -25,7 +27,7 @@ Clients / simulator / frontend order entry
                     +--> LLM ops layer (retrieval, MCP read tools, HITL)
 ```
 
-No arrow from Kafka, Python, frontend or LLM back into matching decisions. Approved ops actions re-enter only as normal commands through gateway, with audit identity.
+No arrow from Kafka, Python, frontend or LLM back into matching decisions. The orders of the pages come through the Python service (D13): it finds the person and the account, and checks the owner before a cancel and an amend. It makes no risk decision and no matching decision: its commands enter through the gateway like those of each other client. Approved ops actions re-enter only as normal commands through gateway, with audit identity.
 
 ## 2. Modular monolith boundaries
 
@@ -42,7 +44,7 @@ Core deployable modules, one process initially:
 
 Edge services/processes:
 - `frontend`: React/TypeScript static build served via Caddy.
-- `ops`: Python service for retrieval, MCP tools, incident drafting, HITL approval queue, and the order routes with a login and an owner check (T36).
+- `ops`: Python service for retrieval, MCP tools, incident drafting, HITL approval queue, and the order routes with a login and an owner check (T36), which the pages use (T37).
 - `research`: Python feed generation, replay/backtest, benchmark support.
 - `kafka` optional Compose profile: single-broker KRaft, downstream publisher consumer only.
 
@@ -59,7 +61,7 @@ Week one implements one shard. Interfaces assume partition by symbol:
 ## 4. Command flow, step by step
 
 1. Client sends New/Cancel/Amend via API/WebSocket/simulator.
-2. The Python service authenticates the person and sets the account, on its order routes (T36). For a cancel and an amend, it also checks that the order is an open order of this account. The core has no login. Gateway validates shape, symbol, side, quantity, decimal price.
+2. The Python service authenticates the person and sets the account, on its order routes (T36). For a cancel and an amend, it also checks that the order is an open order of this account. It takes at most 10 order commands in any second from each person (T38, 7.2). The orders of the pages take this way (T37). A program that reaches the port of the core skips it, because the core has no login. Gateway validates shape, symbol, side, quantity, decimal price.
 3. Gateway converts price to integer ticks, rejects off-tick/invalid with a reason in the response and no ring entry; rejects by the core are sequenced events.
 4. Gateway checks duplicate client order ID (key: account + client order ID), stamps sequence and ingress timestamp (wall clock, ns since Unix epoch).
 5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop. A sequence and a client order ID are used only when the push succeeds, so gateway rejects (steps 2-5) are responses without a sequence, the ring sees a gap-free sequence, and an overloaded client may retry with the same ID. Reject codes are `lob::RejectReason` (T02); malformed, out-of-range and off-tick prices all return `InvalidTick` (T14, `core/src/gateway/gateway.*`).
@@ -178,7 +180,7 @@ HTTP API (edge, not hot path):
 - `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry, `GET /orders?account=`.
 - `GET /book/{symbol}?depth=`, `GET /trades`, `GET /position`, `GET /metrics`, `GET /health`.
 - `GET /events?order_id=&account=&type=&from_seq=&to_seq=&limit=` for the ops service only (section 8, `search_events`). It names the accounts of all clients, so Caddy does not pass it on.
-- `POST /replay` and `GET /replay` (7.3), `GET /benchmarks`. The ops service has its own routes under `/ops-api/*`, with approval actions audited, and order routes with a login at `/api/orders`, `/api/orders/{id}` and `/api/position` (`docs/ops-api.md`). Until #84 (T37), Caddy sends these three paths to the core, so no page uses the order routes yet.
+- `POST /replay` and `GET /replay` (7.3), `GET /benchmarks`. The ops service has its own routes under `/ops-api/*`, with approval actions audited, and order routes with a login at `/api/orders`, `/api/orders/{id}` and `/api/position` (`docs/ops-api.md`). The page `/trade` uses these order routes, and no page sends an order to the core itself (T37).
 
 WebSocket:
 - Connect: snapshot with sequence.
@@ -195,6 +197,8 @@ As built (T17): the contract, with tested examples, is `docs/api.md`; the handle
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
 Frontend responsibilities: prices as the core sends them (decimal strings), tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
 
+Login of the pages (T37): a person enters a token one time, on `/trade` or on `/ops`, and it is good for both until `Log out`, a 401 or a reload. The token is only in the memory of the tab, and it goes only to the Python service. The account comes from the token, so no order request names one. The other pages and `/ws/` need no login, because what they show is public. Why the page holds the token, and which protection this lacks: `docs/ops-api.md`, section Decisions.
+
 ### 7.1 Server decision (T17, decided 2026-12-25)
 
 `lob_core` serves HTTP and WebSocket with its own small server on POSIX sockets, without a library. The server is only a transport: it hands each request to `api::Api::handle` and knows one path, `/ws/`, which it needs for the WebSocket. So another server can replace it later.
@@ -207,15 +211,15 @@ As built, in `core/src/server/`. The limits, with their numbers, are in `docs/ap
 
 - **Parsers:** `http.cpp` and `websocket.cpp` are pure functions of bytes, without a socket. Their verdict on a request does not depend on how the bytes arrive. The tests are tables of malformed input, seeded random bytes, and each input split at each position (`test_http.cpp`, `test_websocket.cpp`).
 - **Request smuggling:** Caddy and the core must agree on where each request ends. So the HTTP parser refuses each form that two parsers can read in two ways: a bare CR or LF, a folded header, a space before the colon, a `Content-Length` with a sign or a list or twice, and any `Transfer-Encoding`. After such a request the connection closes, and the bytes behind it never run (`a_malformed_request_ends_the_connection`).
-- **Web pages of other sites:** a browser sends a `POST` with a plain text body to any address without asking first, and a WebSocket too. So each page on the internet could send orders from its visitor's machine. The browser names the page's site in `Origin`, so the server refuses each request that has an `Origin` other than `localhost`, `127.0.0.1` or `LOB_DOMAIN` (403, before the handshake and before the limits; `origin_allowed` in `http.cpp`). If `LOB_DOMAIN` is not one plain host name, `lob_core` does not start, because it would refuse the pages of its own site (`checked_domain`). It does not compare `Origin` with `Host`: after DNS rebinding both name the other site. What stays open is in `docs/api.md`, section Server.
+- **Web pages of other sites:** a browser sends a `POST` with a plain text body to any address without asking first, and a WebSocket too. So each page on the internet could send orders from its visitor's machine. The browser names the page's site in `Origin`, so the server refuses each request that has an `Origin` other than `localhost`, `127.0.0.1` or `LOB_DOMAIN` (403, before the handshake and before the limits; `origin_allowed` in `http.cpp`). If `LOB_DOMAIN` is not one plain host name, `lob_core` does not start, because it would refuse the pages of its own site (`checked_domain`). It does not compare `Origin` with `Host`: after DNS rebinding both name the other site. What stays open is in `docs/api.md`, section Server. The core does not see the `Origin` of an order of a page (T37), because the Python service builds a new request without it. For those orders the token is the protection: a browser never adds it by itself (`docs/ops-api.md`, section Decisions).
 - **Threads:** one thread accepts, and each connection has its own thread, at most 128. A thread that waits for a report (section 5) blocks only its own client. Each wait has an end: a request that does not arrive, an answer that nobody reads and a silent WebSocket all close the connection.
 - **The matching thread waits for none of this.** It hands its batches to the feed (section 5). A WebSocket thread looks at the read model every 50 ms and sends what is new. A client that does not read is closed after 10 seconds, and orders go on meanwhile (`a_stalled_reader_is_closed`).
 - **Under load:** four clients send orders as fast as the core answers, WebSockets follow, one client does not read, and `/health` and `/metrics` must each answer within 2 seconds, the report timeout (`health_and_metrics_under_load`). This bound shows that nothing blocks. It is not a measure of speed.
-- **Limits of this server.** It has one limit for all clients together, so one client can take all 128 places: 64 WebSockets, and 64 requests whose bodies never arrive, which it sends again when their 10 seconds are over (about 7 a second). Then no other client gets an answer, and the health check fails too. A limit for each client belongs to Caddy, which knows the address. One part is in the Caddyfile: for `/api/*`, `request_buffers 4KiB` makes Caddy collect a body before it connects to the core. This is from the documentation and the source of Caddy 2.11.9. In CI, Caddy accepts the setting; its effect on a body that never ends is not tested. 4 KiB is also the largest body that the core reads, so by the source of Caddy such a request waits in Caddy and not in the core. Caddy has no time limit for a body by default. The setting does not limit WebSockets. It is not on `/ws/*`, where the core still waits up to 10 seconds for the body of a request. So through Caddy too, one client can take all places. One reader of the book at a time encodes it, so many WebSocket clients on a very large book slow each other and `GET /book`, but not the orders. It speaks IPv4 only.
+- **Limits of this server.** It has one limit for all clients together, so one client can take all 128 places: 64 WebSockets, and 64 requests whose bodies never arrive, which it sends again when their 10 seconds are over (about 7 a second). Then no other client gets an answer, and the health check fails too. A limit for each client belongs to Caddy, which knows the address. One part is in the Caddyfile: for the routes of the core under `/api/`, `request_buffers 4KiB` makes Caddy collect a body before it connects to the core. This is from the documentation and the source of Caddy 2.11.9. In CI, Caddy accepts the setting; its effect on a body that never ends is not tested. 4 KiB is also the largest body that the core reads, so by the source of Caddy such a request waits in Caddy and not in the core. The Python service has the same protection for its 32 places (T37), also without a test of the effect: 4 KiB on the order routes and 64 KiB on `/ops-api/*`, the largest body of each. Caddy has no time limit for a body by default. The setting does not limit WebSockets. It is not on `/ws/*`, where the core still waits up to 10 seconds for the body of a request. So through Caddy too, one client can take all places. One reader of the book at a time encodes it, so many WebSocket clients on a very large book slow each other and `GET /book`, but not the orders. It speaks IPv4 only.
 
-### 7.2 What a client without a login can make the core keep (T17)
+### 7.2 What a client can make the core keep (T17)
 
-Order entry needs no login. So one loop on the internet can send orders without end, and some of what they leave behind stays. The limits at the API edge (`core/src/api/api.hpp`) hold this down.
+The core has no login. Caddy passes no order to it: an order of a page goes through the Python service, which takes it only from a person with a token and an account (T37). So the first four rows below need such a person, or a program that reaches the port of the core. One loop can then send orders without end, and some of what they leave behind stays. The limits at the API edge (`core/src/api/api.hpp`) hold this down. The last three rows need no login, also through Caddy.
 
 | What grows | Size of each | What limits it |
 |---|---|---|
@@ -229,17 +233,18 @@ Order entry needs no login. So one loop on the internet can send orders without 
 | Clients that do not read `GET /benchmarks` | at most two copies of the file: 0.5 MB with a file of the largest size, 250,000 bytes | 128 connections: at most 64 MB |
 | Replays (7.3) | one more book and risk state: about 25 MB with 100,000 open orders | one at a time |
 
-- **At most 50 order commands a second,** all clients together (429 `rate_limited`, before the gateway). The window is a fixed second, so up to 100 can pass around a boundary.
+- **At most 50 order commands a second,** all clients together (429 `rate_limited`, before the gateway). The window is a fixed second, so up to 100 can pass around a boundary. The order routes of the Python service have one more limit before this one: at most 10 in any second for each person (T38, the last point of this list).
 - **At most 100,000 open orders** in the whole core. Over it, a new order that can rest (a `gtc` limit order) gets 503 `too_many_open_orders`, before the gateway: no sequence is used and nothing happens. Cancels, amends, market orders and `ioc` orders always pass, because they make room or take none. The check reads the count of the last batch, so the orders on their way at that moment can go over the limit: one from each connection, or more if a connection got a 504 and sent another order while its first one still waited in the ring. A core that recovers more open orders than the limit starts, and refuses new resting orders until there is room (`open_order_limit` in `test_api.cpp`).
   - Without this limit, the resting orders would be the first to fill the 2 GB of the `core` container, in 7 to 12 hours at 50 a second.
-  - One client can fill the limit in about 33 minutes, and nobody else can then rest an order until some of them fill or are cancelled. This demo accepts that.
+  - A program at the port of the core can fill the limit in about 33 minutes at 50 a second. One person on the order routes of the Python service needs about 2.8 hours at 10 a second. Nobody else can then rest an order until some of them fill or are cancelled. This demo accepts that.
   - A restart does not clear a full book: the orders come back from the log. The operator cancels them, or moves the log and the snapshot away together and starts with an empty book.
-- **Accounts 0 to 9999.** Any client can choose an account number. The rate alone would allow millions of accounts a day, and the matching thread writes them all into each snapshot.
+- **Accounts 0 to 9999.** A program at the port of the core can choose any account number. The rate alone would allow millions of accounts a day, and the matching thread writes them all into each snapshot.
 - **What stays open.** The limits slow the growth of the log and of the ids, but do not end it. An operator must watch the disk and the memory, and move the log and the snapshot away in time. With 100,000 open orders and 64 WebSockets that do not read, the core took between 410 and 540 MB in several runs. The clients of `GET /benchmarks` can add 64 MB, and the ids come on top. So at the full rate, day and night, the 2 GB of the container last about a week.
 - **A restart needs no more than this.** The numbers are those after a start, and recovery keeps no trades but the last 100. It takes 2 seconds for each million orders in the log (6.4), so about one minute after a week at the full rate.
 - **Where the numbers come from:** the memory in use (RSS) of a Release build on the development Mac, one run each if no range is given, after a start on a log of 100,000 resting orders and on logs of 1,000,000 and 2,000,000 cancelled or traded ones. The days are computed from them. The sizes in the log are those of its records.
 - **The log has no size limit (a stated limit of this version).** Matching must not lose a command, so a full disk is a stop: the write fails and the process ends (6.2). Nothing that was acknowledged is lost. The health check raises `disk` when the disk is 90% full (section 10), which is the warning before the stop.
-- **The limits are for all clients together (a stated limit of this demo).** Nothing tells the clients apart without a login. So one client can use up the order commands of each second, the open orders, or the connections (7.1), for all others.
+- **The limits are for all clients together (a stated limit of this demo).** The core cannot tell the clients apart, because it has no login. So one client can use up the order commands of each second, the open orders, or the connections (7.1), for all others. Through Caddy, a client without a token can use up only the connections, for example with `/ws/*`.
+- **The Python service can tell people apart (T38).** On its order routes, each person can send at most 10 order commands in any second (429 `rate_limited`, before the owner check, so the core gets nothing). The service keeps the times of the last 10 commands of each person and has no fixed window, so 20 can never pass around a boundary. The orders of the pages use these routes (T37). What stays open: five people at full speed use up the 50 of the core, one person can still fill the list of open orders, and one person can hold all 32 connections of the service with large answers that this person does not read (`docs/ops-api.md`, section Limits).
 
 ### 7.3 Replay of the running core (T17)
 
@@ -282,20 +287,21 @@ Docker Compose services:
 - `metrics/logs`: lightweight open-source stack only if resource headroom measured; otherwise structured logs + metrics endpoint.
 
 As built for the core (T17; `core/Dockerfile`, `deploy/docker-compose.yml`, `deploy/Caddyfile`):
-- **Paths.** Caddy takes `/api` away and passes the rest of `/api/*` to the core. `/ws/*` goes to the core and `/ops-api/*` to the ops service, both unchanged. `/api/events` is 404 in Caddy. `/api/metrics` passes, for the latency panel: its text names no account and no order.
+- **Paths.** `/api/orders`, `/api/orders/*` and `/api/position` go to the ops service, unchanged (T37). For the other paths under `/api/`, Caddy takes `/api` away and passes only a fixed list to the core: `/health`, `/book/*`, `/trades`, `/metrics`, `/benchmarks` and `/replay`. All others are 404 in Caddy, also `/api/events`. `/ws/*` goes to the core and `/ops-api/*` to the ops service, both unchanged. `/api/metrics` passes, for the latency panel: its text names no account and no order.
+- **Other spellings of a path.** The core has no login, so no spelling of an order route may reach it. Caddy takes the prefix away first, which also cleans the path, and compares with the list after that. So the list sees the path that the core gets. The page server of `run.py` and of `npm run dev` has the same list as a pattern (`frontend/vite.config.ts`).
 - **Reach.** Only Caddy publishes ports, and only on `127.0.0.1` unless `LOB_PUBLISH_ADDRESS` names another address. So a stack on a laptop is not open to its network by accident.
 - **Idle connections.** The core closes one after 60 seconds. Caddy drops it after 30, so it does not send a `POST` into a connection that just closed.
 - **User.** `lob_core` runs as the user 10001 without capabilities, as the ops service does. The image sets this user too, so it does not run as root outside compose.
-- **A stop and a start.** Docker waits 30 seconds after `SIGTERM`. That is longer than the longest stop, about 3 seconds: 2 for a report that does not come, and 1 for an answer that is on its way. While the core reads its log at the start it cannot stop, so with a very long log Docker can kill it then. A kill loses nothing (6.4). The health check is `GET /health`, which answers only after the recovery.
+- **A stop and a start.** Docker waits 30 seconds after `SIGTERM`. That is longer than the longest stop, about 4 seconds: 2 for a report that does not come, 1 for an answer that is on its way, and 1 to read what the client still sends. Without this reading, the close would be a reset, which can destroy answers (`stop_keeps_the_answers_on_their_way`). While the core reads its log at the start it cannot stop, so with a very long log Docker can kill it then. A kill loses nothing (6.4). The health check is `GET /health`, which answers only after the recovery.
 - **Backup.** `deploy/backup.sh` pauses the containers of the core and the ops service, copies the volumes and lets them go on. So the log and the snapshot are from one moment, and the snapshot is never ahead of the log. The log can end in the middle of a write, and the start on the copy cuts that (6.4). The lock file is not copied. `deploy/restore.sh` refuses to write into a stack that still has containers, or into a volume that holds data.
 - **Tested in CI, the containers:** the image of the core builds with GCC on Linux, on x86 and on Arm. `core`, `frontend`, `ops` and `caddy` start and get healthy. Through Caddy, `/` and `/book` answer 200.
 - **Tested in CI, the backup** (on Arm): `backup.sh` makes a set, and `restore.sh` puts it into empty volumes. A marker file is back in `event-log`, `snapshots` and `ops-data`, and the four services are healthy again. A damaged set, a set without a checksum line and volumes that hold data are refused.
-- **The health check of Caddy in CI** (`deploy/docker-compose.ci.yml`) asks the core and the ops service through Caddy, and it checks that `/api/events` is 404. It also sends one order with a fixed account and client id, and looks for it in the open orders of that account (T35). In production it asks only Caddy itself.
-- **Not tested:** `/ws/` through Caddy, a page in a browser, an amend or a cancel through the containers, whether the orders are there after a restore, the effect of the buffer for bodies (7.1), and all of this on a real cloud machine.
+- **The health check of Caddy in CI** (`deploy/docker-compose.ci.yml`) asks the core and the ops service through Caddy. With a token for CI, it sends one order with a fixed client id, and looks for it in the open orders of the account of this token (T35, T37). Without the token, `/api/orders`, four other spellings of it, `/api/orders/1` and `/api/position` must give 401. `/api/events`, an unknown path and two spellings with an encoded slash must give 404. An order that goes to one of these paths must not be in the list. In production, the health check asks only Caddy itself.
+- **Not tested:** `/ws/` through Caddy, a page in a browser, an amend or a cancel through the containers, whether the orders are there after a restore, the effect of the buffers for bodies (7.1), and all of this on a real cloud machine.
 
 GitHub: repo, CI build/test/sanitizers/benchmark smoke, container image build multi-arch (Arm for Oracle, x86 for local benchmark), deploy via SSH/Compose pull, secrets outside repo.
 Backups: event log/snapshots/config copied off-box on schedule; restore drill documented.
-Security: SSH keys only, firewall minimal ports, Caddy TLS, dependency updates, no secrets in images/logs, ops approval authentication.
+Security: SSH keys only, firewall minimal ports, Caddy TLS, dependency updates, no secrets in images/logs, a login for the orders of the pages and for the approval queue.
 
 Resource budget: 2 OCPU / 12 GB total. Core first, frontend static, ops capped, Kafka optional. Measure headroom; disable optional profiles before degrading core.
 
@@ -312,7 +318,7 @@ Built in T28:
   - `lob_receipt_to_report_seconds`: one value per command, a core reject included. It starts at the command's own `ingress_ns`, which the gateway stamps at the start of `Gateway::submit`. It ends at the clock read after the commit of its batch. From that moment the reports of the batch may leave. So it includes the wait in the ring, the matching, the wait for the rest of the batch, the log write and the `fsync`.
   - `lob_log_commit_seconds`: one value per batch, the write and the `fsync` of `commit()`.
   - Why one read is enough for a value per command: no report leaves before the commit of its batch, so all commands of a batch become reportable at the same moment. Only their starts differ, and each command carries its own.
-  - Not measured: the network, Caddy, the parsing and the wait for the API's producer lock, all before `Gateway::submit`; the work of the report sink, which includes the wait of a report for the sink's work on the earlier reports of its batch; the way back to the client; requests that the gateway refuses, an Overload included.
+  - Not measured: the network, Caddy, the Python service on the way of each order of a page (T37), the parsing and the wait for the API's producer lock, all before `Gateway::submit`; the work of the report sink, which includes the wait of a report for the sink's work on the earlier reports of its batch; the way back to the client; requests that the gateway refuses, an Overload included.
   - The clock is the wall clock, because the ingress stamp is one. If the clock is stepped, the values that span the step are wrong. A negative value counts as 0.
   - Error of a quantile (`core/src/metrics/histogram.hpp`): each power of two has 32 buckets, and the top of the bucket is reported. So a quantile is never below the exact nearest-rank value, and at most 1/32 (3.2 %) above it. Below 64 ns it is exact. `_sum` and `_count` are exact.
   - The quantiles cover all values since the start of the process, not a recent window. A quantile of no values is `NaN`. For a recent mean, divide the growth of `_sum` by the growth of `_count`.

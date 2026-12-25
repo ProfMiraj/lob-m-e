@@ -81,7 +81,8 @@ void valid_requests() {
   const Verdict v = checked(post);
   CHECK((v == Verdict{200, "", "POST", "/orders", "x=1&y=?", body, post.size(), true}));
 
-  // The largest head and body, the largest number of headers, and one more of each.
+  // The largest head (its empty line counts) and body, the largest number of headers, and one more of
+  // each.
   const auto head = [](std::size_t size) {
     const std::size_t rest = get(kHost + "X: \r\n").size();
     return get(kHost + "X: " + std::string(size - rest, 'a') + "\r\n");
@@ -101,6 +102,7 @@ void valid_requests() {
   // 413 comes with the head: the body need not arrive.
   CHECK(checked(length("4097")).status == 413 && checked(length("4097")).code == "body_too_large");
   CHECK(checked(length("0")).status == 200 && checked(length("0004") + "body").body == "body");
+  CHECK(checked(length("0000000000000004") + "body").body == "body");  // 16 digits; 17 are refused
 
   // Connection: a list, any case, more than one header.
   CHECK(checked(get(kHost)).keep_alive);
@@ -178,6 +180,7 @@ void malformed_requests() {
       {get(kHost + "Content-Length: 5\r\ncontent-length: 6\r\n") + "hello!", 400},
       {get(kHost + "Content-Length: 18446744073709551621\r\n") + "hello", 413},  // 2^64 + 5
       {get(kHost + "Content-Length: 99999999999999999999999999999999\r\n"), 413},
+      {get(kHost + "Content-Length: 00000000000000005\r\n") + "hello", 413},  // 17 digits
       // No other way to give the length of a body.
       {get(kHost + "Transfer-Encoding: chunked\r\n") + "0\r\n\r\n", 411},
       {get(kHost + "Transfer-Encoding: identity\r\n"), 411},
@@ -185,6 +188,7 @@ void malformed_requests() {
       {get(kHost + "Content-Length: 5\r\ntransfer-ENCODING: chunked\r\n") + "0\r\n\r\n", 411},
       {get(kHost + "Transfer-Encoding: chunked\r\nTransfer-Encoding: x\r\n"), 400},
       {get(kHost + "Content-Length: 5\r\nExpect: 100-continue\r\n") + "hello", 417},
+      {get(kHost + "Expect: 100-continue\r\nExpect: x\r\n"), 400},
   };
   for (const auto& [in, status] : table) {
     const Verdict got = checked(in);
@@ -193,6 +197,11 @@ void malformed_requests() {
     expect(verdict(in + get(kHost)).status == status, in, got);
   }
   CHECK(checked("GET " + std::string(9000, '/')).status == 431);  // a line without an end
+  for (char c = 0; c < ' '; ++c) {  // in the value of a header: of the control characters only a tab
+    const std::string in = get(kHost + "X: a" + c + "b\r\n");
+    const Verdict got = checked(in);
+    expect(got.status == (c == '\t' ? 200 : 400), in, got);
+  }
 }
 
 // Requests in one read come out one by one, whole, and a body never becomes the next request.

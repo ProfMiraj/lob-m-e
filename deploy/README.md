@@ -4,10 +4,10 @@ Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM
 
 | Service | What runs today | Health check |
 |---|---|---|
-| `caddy` | HTTPS reverse proxy: `/api/*` to core:8080 without `/api`, `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80. `/api/events` is 404: it names the accounts of all clients | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, `/api/events` is 404, and one order goes through and rests in the book (`docker-compose.ci.yml`) |
+| `caddy` | HTTPS reverse proxy: `/api/orders`, `/api/orders/*`, `/api/position` and `/ops-api/*` to ops:8000. `/ws/*` to core:8080, and `/api/health`, `/api/book/*`, `/api/trades`, `/api/metrics`, `/api/benchmarks` and `/api/replay` too, without `/api`. All other paths under `/api/` are 404, also `/api/events`: it names the accounts of all clients. The rest to frontend:80 | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, one order with a token goes through and rests in the book, an order without a token gets 401, and other spellings of the order routes do not reach the core (`docker-compose.ci.yml`) |
 | `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
 | `core` | `lob_core` on port 8080 (T17), built in `core/Dockerfile`; event log and snapshots on volumes | `GET /health`, asked by `lob_core --probe` |
-| `ops` | the approval queue on port 8000 (T32); closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |
+| `ops` | the orders of the pages (T36, T37) and the approval queue (T32) on port 8000; closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |
 | `kafka` | off; profile `kafka` only (T29) | none yet |
 
 ## Run locally
@@ -38,34 +38,37 @@ The CI workflow `.github/workflows/compose.yml` runs these same steps on every P
 
 1. Point the domain's DNS A record at the VM. Open ports 80 and 443.
 2. `cp .env.example .env`. `.env` is git-ignored. It can hold secrets (below), so give it mode 600. The template never holds one. Set two variables in it:
-   - `LOB_DOMAIN`: the domain, as one plain host name, for example `lob.example.org`. No `https://`, no port, no list and no dot at the end: the core does not start with such a value, and `docker compose logs core` says so. Caddy serves this name, and the core takes orders only from the pages of this name and of `localhost`.
+   - `LOB_DOMAIN`: the domain, as one plain host name, for example `lob.example.org`. No `https://`, no port, no list and no dot at the end: the core does not start with such a value, and `docker compose logs core` says so. Caddy serves this name. The core gives live data and a replay only to the pages of this name and of `localhost`.
    - `LOB_PUBLISH_ADDRESS=0.0.0.0`: the address of the VM where Caddy listens. Without it, Caddy listens on `127.0.0.1` only, and no other machine reaches the stack.
 3. `docker compose up -d --build --wait`. Caddy gets a Let's Encrypt certificate for the domain. It also tells browsers to use only HTTPS for this name for one year (`Strict-Transport-Security`). It never does that for `localhost`.
 
-Anybody who reaches the site can send orders for any account, because orders need no login. The limits and their effect are in design-doc/02, section 7.2.
+Everybody who reaches the site can read the market data and start a replay. To trade, a person needs a token with an account ([below](#people-who-use-the-approval-queue)). The limits and their effect are in design-doc/02, section 7.2.
 
 ## The core container
 
 - **User.** `lob_core` runs as the user 10001, without capabilities. The log, its lock file and the snapshots have the mode 0600, so only this user and root read them. `backup.sh` and `restore.sh` run in the image of the core as the same user. `kafka-publisher` runs as root and mounts the log read-only. If the core does not start and its log says `Permission denied` or `cannot open event log`, the volumes belong to another user, for example from an older image that ran as root. [crash-recovery.md](../docs/runbooks/crash-recovery.md), section "In the compose project", has the repair, which nobody ran yet.
 - **Address.** It listens on 8080 inside the compose network. No port of it is published.
 - **Benchmarks.** The image has the folder `docs/benchmarks/`, and `GET /benchmarks` gives its `summary.json`. A new file needs a new image.
-- **Stop.** `docker compose stop core` ends the running requests, writes the log and takes at most about 3 seconds. Docker kills the core after 30 seconds. That can happen while it reads a long log at its start, and it loses nothing.
+- **Stop.** `docker compose stop core` ends the running requests, writes the log and takes at most about 4 seconds. Docker kills the core after 30 seconds. That can happen while it reads a long log at its start, and it loses nothing.
 - **Start.** The core reads the whole log before it answers: about 2 seconds for each million orders. If it refuses to start, Docker starts it again and again. `docker compose logs core` has the reason, and [crash-recovery.md](../docs/runbooks/crash-recovery.md) says what to do.
 - **Check of the log.** `docker compose exec core lob_replay /data/event-log/DEMO.log` replays it from the first record and prints the state hash.
 
 ## People who use the approval queue
 
-The ops service is closed until `LOB_OPS_TOKENS` is set in `.env`. This setting also has the people who trade through the order routes of the service. An approval needs two people, so it needs two tokens or more:
+The ops service is closed until `LOB_OPS_TOKENS` is set in `.env`. While it is empty, **nobody can trade on the pages** and nobody can approve, but the pages still show the market data. This setting has the people who trade and the people who approve. An approval needs two people, so it needs two tokens or more:
 
 1. Make one token for each person: `openssl rand -hex 32`.
-2. Set `LOB_OPS_TOKENS=alice:<token>:2,bob:<token>` in `.env`. The name goes into the audit log. The number is the account of a person who trades, from 0 to 9999. A person without a number can use the approval queue, but not the order routes. No page uses the order routes before #84 (T37), so until then you can leave the number out.
+2. Set `LOB_OPS_TOKENS=alice:<token>:2,bob:<token>` in `.env`. The name goes into the audit log. The number is the account of a person who trades, from 0 to 9999, and no two people can have the same one. A person without a number can use the approval queue, but cannot trade.
 3. `docker compose up -d ops`. A mistake in the setting stops the service: `docker compose logs ops` shows the number of the bad entry, never the token.
+4. Give each person their own token. The person enters it on `/trade` or on `/ops`, one time for both, and again after a reload of the page.
 
-An account belongs to one person for all time. The core keeps its orders and its position over a restart, so do not give the number to another person later.
+**To give an account to a person who has none,** add `:` and the number after the token of this person, and do step 3 again. The token stays the same. A person who is logged in at that moment logs out and in again.
+
+**An account belongs to one person for all time.** The core keeps its orders and its position over a restart, so do not give the number to another person later.
 
 **The way back to an older version.** An ops service from before the order routes (T36) does not start with an account in the setting. Take the accounts out of the line first.
 
-To remove a person or to change a token, change the line and do step 3 again. What a removed person approved less than 15 minutes ago can still run. The open orders of a removed person stay in the core until somebody cancels them. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
+To remove a person or to change a token, change the line and do step 3 again. What a removed person approved less than 15 minutes ago can still run. The open orders of an account without a person stay in the book and can still trade. They stay until two people cancel them in the approval queue, one order at a time. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
 
 ## Stop
 
