@@ -142,8 +142,12 @@ class Connection {
 // ---- Server
 
 Server::Server(const std::string& address, api::Api& api, const api::ReadModel& model,
-               Instrument instrument, Limits limits)
-    : api_(api), model_(model), instrument_(std::move(instrument)), limits_(limits) {
+               Instrument instrument, Limits limits, std::string domain)
+    : api_(api),
+      model_(model),
+      instrument_(std::move(instrument)),
+      limits_(limits),
+      domain_(std::move(domain)) {
   std::signal(SIGPIPE, SIG_IGN);  // a client that went away is an error of send(), no signal
   int ends[2];
   if (::pipe(ends) != 0) throw std::system_error(errno, std::generic_category(), "pipe");
@@ -237,7 +241,9 @@ void Server::requests(Connection& c) {
     }
     if (c.stopped()) return;  // the client gets no answer, and nothing happened
     api::Response answer;
-    if (r->api.path == "/ws/") {
+    if (!origin_allowed(*r, domain_)) {
+      answer = api::error_response({403, "forbidden_origin", "this web page may not use the core"});
+    } else if (r->api.path == "/ws/") {
       struct Slot {
         std::atomic<std::size_t>& used;
         std::size_t number = ++used;

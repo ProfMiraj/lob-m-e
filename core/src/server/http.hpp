@@ -31,6 +31,13 @@ struct HttpRequest {
 // prefix gives the same one or nullopt.
 std::optional<HttpRequest> parse_request(std::string_view in);
 
+// May the web page that sent this request use the core? A browser names the page's site in Origin
+// with each order command and each WebSocket, also after DNS rebinding, when Host has the page's
+// name too: so never compare the two. Allowed: a page of localhost, of 127.0.0.1 or of `domain`, on
+// any port, and a request without Origin, which no page can send for these two (curl, the ops
+// service). Refused: any other text, "null", and two of them.
+bool origin_allowed(const HttpRequest& r, std::string_view domain);
+
 // The bytes of an answer. without_body: for HEAD, whose answer has the length but no body.
 std::string encode_response(const api::Response& r, bool keep_alive, bool without_body = false);
 }  // namespace lob::server

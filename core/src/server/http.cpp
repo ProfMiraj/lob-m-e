@@ -139,6 +139,26 @@ std::optional<HttpRequest> parse_request(std::string_view in) {
   return r;
 }
 
+// RFC 6454 7: scheme "://" host [":" port], and nothing behind it: a browser sends no more.
+bool origin_allowed(const HttpRequest& r, std::string_view domain) {
+  std::optional<std::string_view> origin;
+  for (const auto& [name, value] : r.headers) {
+    if (!same(name, "Origin")) continue;
+    if (origin) return false;
+    origin = value;
+  }
+  if (!origin) return true;
+  for (const std::string_view scheme : {"http://", "https://"}) {
+    if (!origin->starts_with(scheme)) continue;
+    const std::string_view rest = origin->substr(scheme.size());
+    const auto colon = rest.find(':');
+    if (colon != std::string_view::npos && !api::parse_uint(rest.substr(colon + 1))) return false;
+    const std::string_view host = rest.substr(0, colon);
+    return host == "localhost" || host == "127.0.0.1" || (!domain.empty() && same(host, domain));
+  }
+  return false;
+}
+
 // The reason phrase is empty, which RFC 9112 4 allows: clients read the number.
 std::string encode_response(const api::Response& r, bool keep_alive, bool without_body) {
   std::string out = "HTTP/1.1 " + std::to_string(r.status) + " \r\n";

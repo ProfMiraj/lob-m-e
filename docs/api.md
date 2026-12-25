@@ -74,6 +74,18 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
   control character, a target that is not a path of printable ASCII, a folded header, a space before
   the colon, a request without exactly one `Host`, and a `Content-Length` that is not one plain
   number.
+- **Web pages of other sites** get 403 `forbidden_origin`, on each route and on `/ws/`, and nothing
+  happens: no order, no WebSocket, no use of a limit. A browser lets a page of any site send orders
+  here from its visitor's machine, and names that site in the `Origin` header. So a request with an
+  `Origin` passes only if it is `http://` or `https://` with the host `localhost`, `127.0.0.1` or
+  the value of `LOB_DOMAIN`, on any port. `null`, an empty value, two `Origin` headers and any other
+  text are refused. A request without `Origin` passes: it comes from a program, for example `curl` or
+  the ops service. The server never compares `Origin` with `Host`, because after DNS rebinding both
+  have the name of the other site (`pages_of_other_sites_are_refused`).
+- **What stays open there.** After DNS rebinding, a page of another site can still read the routes of
+  `GET`, for example `GET /book` and `GET /position`, because a browser sends no `Origin` with them. A
+  page from any other program on `localhost` passes. This check is no login: any program can send any
+  `Origin`, or none.
 - **After a request that it cannot read,** the server answers once with `Connection: close` and
   closes the connection: it does not know where the next request starts. These are the statuses 400
   `bad_request`, 408, 411, 413, 417, 431 and 505. The 503 for connection 129 closes it too. No other
@@ -114,6 +126,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 400 | `invalid_number` | A number with a fraction or an exponent, or outside +-(2^53 - 1). |
 | 400 | `invalid_value` | A value of the right type that is not allowed: an unknown side, type or time in force, an account outside 0 to 9999, a negative client id, a price on a market order, a depth outside 1 to 1000, a non-integer order id in the path. |
 | 400 | `invalid_tick`, `invalid_quantity`, `invalid_instrument`, `duplicate_client_order_id` | The gateway refused the command. Nothing reached the core and no sequence was used. |
+| 403 | `forbidden_origin` | The request comes from a web page of another site (section Server). Nothing happened. |
 | 404 | `not_found` | No such route. |
 | 404 | `unknown_symbol` | No such instrument. |
 | 404 | `unknown_order` | The core rejected a cancel or amend: the order id was never issued. The command was sequenced and logged. |
@@ -623,8 +636,9 @@ GET /nope
 ## WebSocket market data
 
 The path is `/ws/`, with a WebSocket handshake of version 13 and no query parameters. Each message
-is one JSON text frame. Prices are decimal strings, quantities lots. Market data is public, so the
-server checks no login and no `Origin`.
+is one JSON text frame. Prices are decimal strings, quantities lots. Market data is public, so there
+is no login. But a page of another site gets no WebSocket (403 `forbidden_origin`, section Server):
+one such page in a visitor's browser could take all 64 places.
 
 **Server to client.** On connect, the server sends a `snapshot`: the whole book, best first on
 each side, and the trade tape, as of market data sequence `sequence`. Then it sends one `diff`

@@ -46,9 +46,10 @@ class Server {
  public:
   // Answers from here on. address: "127.0.0.1:8080"; port 0 takes a free one. shortcut: IPv4 only,
   // which is what the compose network and a local run use; parse "[::1]:8080" when one needs it.
+  // domain: the host whose web pages may use the core, beside this machine's (origin_allowed).
   // Throws std::runtime_error if it cannot listen there. The rest must outlive the server.
   Server(const std::string& address, api::Api& api, const api::ReadModel& model,
-         Instrument instrument, Limits limits = {});
+         Instrument instrument, Limits limits = {}, std::string domain = {});
   ~Server() { stop(); }
   std::uint16_t port() const { return port_; }
   // Takes no new connection and no new request, answers the requests that it has, and returns when
@@ -65,6 +66,7 @@ class Server {
   const api::ReadModel& model_;
   Instrument instrument_;
   Limits limits_;
+  std::string domain_;
   Fd listen_;
   std::uint16_t port_{0};
   Fd stop_read_, stop_write_;  // stop() closes the write end, which every poll() then sees

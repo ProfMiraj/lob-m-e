@@ -172,6 +172,15 @@ void arguments_and_addresses() {
   CHECK(run({"--probe", "health"}) == 1);
   CHECK(run({"--probe"}) == 2);
   CHECK(run({"--help"}) == 2);
+  // Pages of LOB_DOMAIN may use the core. Orders from any other site use up nobody's limit.
+  CHECK(ask(core.port(), request("GET", "/health", {}, "Origin: https://lob.example.org\r\n"))
+            .status == 200);
+  Client page(core.port());
+  for (ClientOrderId i = 0; i < 2 * api::kOrdersPerSecond; ++i)
+    CHECK(page.ask(request("POST", "/orders", order_body(1, i), "Origin: https://evil.example\r\n"))
+              ->status == 403);
+  CHECK(prom::value(prom::parse(ask(core.port(), request("GET", "/metrics")).body),
+                    "lob_rate_limited_total") == 0);
   // Another log, so the lock is free: then the address decides.
   ::setenv("LOB_LOG_DIR", (tmp.path / "other").c_str(), 1);
   ::setenv("LOB_LISTEN", at.c_str(), 1);
@@ -188,6 +197,7 @@ int main() {
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
   ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
   ::setenv("LOB_LISTEN", "127.0.0.1:0", 1);
+  ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
   sigterm_loses_no_order();
   arguments_and_addresses();

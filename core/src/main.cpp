@@ -2,6 +2,7 @@
 // engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
 // its ring through the server and the API edge (T17, core/src/server and core/src/api).
 //   lob_core                run. LOB_LISTEN: the address to listen on, 127.0.0.1:8080 without it.
+//                           LOB_DOMAIN: the site whose pages may use it, beside localhost's.
 //                           Logs are JSON lines on stdout (T28).
 //   lob_core --probe <url>  ask a running one: exit 0 if GET <url> answers 200, else 1.
 // Exit codes of a run: 0 stopped by a signal, 1 failed or refused to start, 2 wrong arguments, 3
@@ -142,7 +143,8 @@ int main(int argc, char** argv) {
     const OverloadLog overload(metrics, *ring, engine.stats());
     const char* env = std::getenv("LOB_LISTEN");
     const std::string address = env && *env ? env : "127.0.0.1:8080";
-    lob::server::Server server(address, api, model, ins);
+    const char* domain = std::getenv("LOB_DOMAIN");
+    lob::server::Server server(address, api, model, ins, {}, domain ? domain : "");
     // With port 0 in the address, the kernel chose this one.
     lob::logjson::write("info", "listening", {{"address", address}, {"port", server.port()}});
     int sig = 0;

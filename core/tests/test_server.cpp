@@ -28,8 +28,9 @@ namespace {
 struct Core {
   test::Venue venue;
   server::Server server;
-  explicit Core(const std::string& name, Limits limits = {})
-      : venue(name), server("127.0.0.1:0", venue.api, venue.model, test::demo(), limits) {}
+  explicit Core(const std::string& name, Limits limits = {}, std::string domain = {})
+      : venue(name),
+        server("127.0.0.1:0", venue.api, venue.model, test::demo(), limits, std::move(domain)) {}
   Client client() { return Client(server.port()); }
   Client websocket(int receive_buffer = 0) {
     return test::websocket(server.port(), receive_buffer);
@@ -91,6 +92,73 @@ void requests_on_one_connection() {
   CHECK(last && last->status == 200);
   CHECK(last->head.find("\r\nConnection: close\r\n") != std::string::npos);
   CHECK(c.ended());
+}
+
+// A page of another site can make a visitor's browser send any of these requests, without asking the
+// core first. The browser names the page's site in Origin, so each such request gets 403 and nothing
+// happens: no order, no WebSocket, no other route.
+void pages_of_other_sites_are_refused() {
+  Core core("origin", {}, "Lob.example.org");
+  Client c = core.client();
+  ClientOrderId next = 0;
+  Sequence orders = 0;
+  const auto handshake = [](const std::string& headers) {
+    std::string h = test::kHandshake;
+    return h.insert(h.find("\r\n") + 2, headers);
+  };
+  const std::string foreign[] = {
+      "https://evil.example",
+      "null",
+      "",
+      "http://localhost.evil.example",
+      "http://127.0.0.1.evil.example",
+      "https://lob.example.org.evil.example",
+      "https://evil-lob.example.org",
+      "http://evil.localhost",
+      "http://localhost@evil.example",
+      "http://localhost:80@evil.example",
+      "https://lob.example.org:443@evil.example",
+      "http://evil.example/http://localhost",
+      "http://localhost/",
+      "http://localhost:",
+      "http://localhost, http://evil.example",
+      "localhost",
+      "//localhost",
+      "x://localhost",
+  };
+  std::vector<std::string> refused;
+  for (const std::string& o : foreign) refused.push_back("Origin: " + o + "\r\n");
+  refused.push_back("Origin: http://localhost\r\nOrigin: http://localhost\r\n");
+  refused.push_back("origin: http://localhost\r\nORIGIN: https://evil.example\r\n");
+  for (const std::string& headers : refused) {
+    const std::string text = "Content-Type: text/plain\r\n" + headers;  // no preflight for POST
+    for (const std::string& r :
+         {request("POST", "/orders", order_body(1, ++next), text), handshake(headers),
+          request("PATCH", "/orders/1", R"({"symbol":"DEMO","account":1,"price":"1.00",)"
+                                        R"("quantity":1})", headers),
+          request("DELETE", "/orders/1?symbol=DEMO&account=1", {}, headers),
+          request("GET", "/position?account=1", {}, headers), request("GET", "/nope", {}, headers)}) {
+      const auto a = c.ask(r);
+      if (!is_error(a, 403, "forbidden_origin")) std::cerr << r << (a ? a->body : "(closed)") << "\n";
+      CHECK(is_error(a, 403, "forbidden_origin"));
+    }
+  }
+  // The project's own pages, on any port, and clients that are no web page.
+  for (const std::string& headers :
+       {std::string{}, std::string("Origin: http://localhost\r\n"),
+        std::string("Origin: https://localhost:8443\r\n"),
+        std::string("Origin: http://127.0.0.1:5173\r\n"),
+        std::string("Origin: https://lob.example.org\r\n")}) {
+    const auto a = c.ask(request("POST", "/orders", order_body(1, ++next), headers));
+    CHECK(a && a->status == 200 && field(a->body, "sequence") == ++orders);  // no refused one took it
+    CHECK(core.client().ask(handshake(headers))->status == 101);
+  }
+  // Without a domain, its pages are foreign too.
+  Core local("no-domain");
+  CHECK(is_error(local.client().ask(request("GET", "/health", {}, "Origin: https://\r\n")), 403,
+                 "forbidden_origin"));
+  CHECK(is_error(local.client().ask(handshake("Origin: https://lob.example.org\r\n")), 403,
+                 "forbidden_origin"));
 }
 
 // After a request that the parser refuses, nobody knows where the next one starts. So what follows
@@ -447,6 +515,7 @@ int next_descriptor() {
 int main() {
   const int descriptors = next_descriptor();
   requests_on_one_connection();
+  pages_of_other_sites_are_refused();
   a_malformed_request_ends_the_connection();
   slow_clients_are_closed();
   connection_limits();
