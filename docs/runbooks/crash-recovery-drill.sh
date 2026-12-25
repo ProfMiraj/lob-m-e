@@ -12,11 +12,12 @@ pid=
 trap '[ -z "$pid" ] || kill -9 "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 export LOB_LOG_DIR="$dir/event-log" LOB_SNAPSHOT_DIR="$dir/snapshots"
 log=$LOB_LOG_DIR/DEMO.log
+: >"$dir/core.out"
 : >"$dir/core.err"
 
 fail() {
   echo "DRILL FAILED: $1" >&2
-  cat "$dir/core.err" >&2
+  cat "$dir/core.out" "$dir/core.err" >&2
   exit 1
 }
 # Waits up to 30 s for a command to succeed.
@@ -70,7 +71,8 @@ echo "commit $(sed -n 's/.*"git_sha": "\(.*\)".*/\1/p' "$dir/replay.json")"
 # Byte 100 is inside the first two records.
 printf '\377' | dd of="$log" bs=1 seek=100 conv=notrunc 2>/dev/null
 start_core
-[ ! -s "$dir/core.out" ] || fail "lob_core started on a damaged log"
+grep -q '"event":"fatal"' "$dir/core.out" || fail "lob_core gave no reason to refuse a damaged log"
+! grep -qE '"event":"(recovered|started)"' "$dir/core.out" || fail "lob_core started on a damaged log"
 status=0
 wait "$pid" || status=$?
 pid=

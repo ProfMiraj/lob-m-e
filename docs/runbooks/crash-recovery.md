@@ -9,7 +9,7 @@
 3. Wait for this line on stdout. The drill record below has real ones:
 
    ```json
-   {"event":"recovered","records":RECORDS,"last_sequence":SEQUENCE,"snapshot_record":SNAPSHOT,"cut_bytes":CUT,"recovery_us":TIME,"state_hash":"HASH"}
+   {"ts":"UTC","level":"info","event":"recovered","records":RECORDS,"last_sequence":SEQUENCE,"snapshot_record":SNAPSHOT,"cut_bytes":CUT,"recovery_us":TIME,"state_hash":"HASH"}
    ```
 
    The gateway may open only after this line. `recovery_us` is the recovery time: from the start of recovery until the matching thread runs. `snapshot_record` is the log record where the snapshot was taken, and 0 means a replay from record 1. `cut_bytes` is the size of the unfinished write that was removed from the end of the log. Nothing in it was acknowledged.
@@ -23,7 +23,7 @@
 
 ## When `lob_core` refuses to start
 
-It prints the reason on stderr, exits with 1 and changes no file. Each reason means that acknowledged orders may be missing, so there is no automatic repair. First copy both directories to a safe place.
+It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exits with 1 and changes no file. Each reason means that acknowledged orders may be missing, so there is no automatic repair. First copy both directories to a safe place.
 
 | Message | Meaning | Action |
 |---|---|---|
@@ -31,7 +31,7 @@ It prints the reason on stderr, exits with 1 and changes no file. Each reason me
 | `committed records are missing` | The log ends before the snapshot was taken, or it is gone | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log |
 | `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
 
-`replayed the whole log instead` on stderr is not a refusal. The snapshot was invalid, so it was not used, and the state is complete. The engine replaces the snapshot later.
+A line with `"event":"snapshot_refused"` is not a refusal to start. The snapshot was invalid, so it was not used, and the state is complete. The engine replaces the snapshot later.
 
 To start with an empty book on purpose, move the log and the snapshot away together.
 
@@ -56,7 +56,7 @@ What the drill does not prove: `SIGKILL` stops the process, not the machine, so 
 
 ## Drill record
 
-One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The output of the script, unchanged:
+One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The output of the script, unchanged. `lob_core` had no `ts` and `level` in its lines then (added in T28):
 
 ```text
 crash recovery drill, 2026-12-24T22:37:30Z, Darwin arm64

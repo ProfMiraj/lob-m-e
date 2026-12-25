@@ -1,0 +1,455 @@
+// API edge, part 1 (T17). Routes, statuses and bodies: docs/api.md, whose examples test_api runs.
+#include "api/api.hpp"
+#include <cstdint>
+#include <exception>
+#include <iterator>
+#include <limits>
+#include <variant>
+#include "gateway/price_convert.hpp"
+namespace lob::api {
+namespace {
+const char* reason_name(RejectReason r) {
+  switch (r) {
+    case RejectReason::InvalidTick: return "invalid_tick";
+    case RejectReason::InvalidQuantity: return "invalid_quantity";
+    case RejectReason::InvalidInstrument: return "invalid_instrument";
+    case RejectReason::DuplicateClientOrderId: return "duplicate_client_order_id";
+    case RejectReason::UnknownOrder: return "unknown_order";
+    case RejectReason::AlreadyTerminal: return "already_terminal";
+    case RejectReason::RiskLimit: return "risk_limit";
+    case RejectReason::PriceCollar: return "price_collar";
+    case RejectReason::SelfTradePrevention: return "self_trade_prevention";
+    case RejectReason::MarketHalted: return "market_halted";
+    case RejectReason::Overload: return "overload";
+    case RejectReason::SequenceError: return "sequence_error";
+    case RejectReason::InvalidState: return "invalid_state";
+    case RejectReason::UnsupportedTimeInForce: return "unsupported_time_in_force";
+  }
+  return "unknown_reason";
+}
+const char* kind_name(engine::ReportKind k) {
+  switch (k) {
+    case engine::ReportKind::Accepted: return "accepted";
+    case engine::ReportKind::Rejected: return "rejected";
+    case engine::ReportKind::Fill: return "fill";
+    case engine::ReportKind::Cancelled: return "cancelled";
+    case engine::ReportKind::Amended: return "amended";
+    case engine::ReportKind::Expired: return "expired";
+  }
+  return "unknown_kind";
+}
+const char* side_name(Side s) { return s == Side::Buy ? "buy" : "sell"; }
+
+constexpr std::pair<std::string_view, Side> kSides[] = {{"buy", Side::Buy}, {"sell", Side::Sell}};
+constexpr std::pair<std::string_view, OrderType> kTypes[] = {{"limit", OrderType::Limit},
+                                                             {"market", OrderType::Market}};
+constexpr std::pair<std::string_view, TimeInForce> kTifs[] = {
+    {"gtc", TimeInForce::GoodTillCancelled},
+    {"ioc", TimeInForce::ImmediateOrCancel},
+    {"fok", TimeInForce::FillOrKill}};
+template <class E, std::size_t N>
+E pick(std::string_view field, std::string_view value,
+       const std::pair<std::string_view, E> (&names)[N]) {
+  std::string list;
+  for (const auto& [name, e] : names) {
+    if (name == value) return e;
+    list += (list.empty() ? "" : ", ") + std::string(name);
+  }
+  throw Error(400, "invalid_value", std::string(field) + " must be one of: " + list);
+}
+
+std::uint64_t field_id(const Fields& f, std::string_view name) {
+  const std::int64_t v = f.integer(name);
+  if (v < 0) throw Error(400, "invalid_value", std::string(name) + " must be 0 or more");
+  return static_cast<std::uint64_t>(v);
+}
+std::string_view need(const std::map<std::string_view, std::string_view>& q,
+                      std::string_view name) {
+  const auto it = q.find(name);
+  if (it == q.end())
+    throw Error(400, "missing_field", "missing query parameter: " + std::string(name));
+  return it->second;
+}
+std::uint64_t query_id(const std::map<std::string_view, std::string_view>& q,
+                       std::string_view name) {
+  const auto v = parse_uint(need(q, name));
+  if (!v)
+    throw Error(400, "invalid_value",
+                std::string(name) + " must be an integer from 0 to 9007199254740991");
+  return *v;
+}
+OrderId path_id(std::string_view text) {
+  const auto v = parse_uint(text);
+  if (!v)
+    throw Error(400, "invalid_value", "the order id must be an integer from 0 to 9007199254740991");
+  return *v;
+}
+
+Response reply(int status, std::string body) {
+  return {status, {{"Content-Type", "application/json"}}, std::move(body)};
+}
+Response error(const Error& e) {
+  return reply(e.status, Object().str("error", e.code).str("message", e.what()).done());
+}
+
+std::string price(const Instrument& ins, PriceTicks p) {
+  return quote(gateway::to_decimal(p, ins.tick));
+}
+template <class It>
+std::string levels(const Instrument& ins, It first, It last, std::size_t depth) {
+  std::vector<std::string> out;
+  for (; first != last && out.size() < depth; ++first)
+    out.push_back(Object().raw("price", price(ins, first->first)).num("quantity", first->second).done());
+  return array(out);
+}
+template <class Prints>
+std::string tape(const Instrument& ins, const Prints& trades) {
+  std::vector<std::string> out;
+  for (const md::TradePrint& t : trades)
+    out.push_back(Object()
+                      .raw("price", price(ins, t.price))
+                      .num("quantity", t.quantity)
+                      .str("aggressor_side", side_name(t.aggressor_side))
+                      .done());
+  return array(out);
+}
+std::string report(const Instrument& ins, const engine::ExecutionReport& r) {
+  Object o;
+  o.str("kind", kind_name(r.kind))
+      .num("account", r.account)
+      .num("client_id", r.client_id)
+      .num("order_id", r.order_id);
+  if (r.price != 0) o.raw("price", price(ins, r.price));  // 0: the report carries no price
+  o.num("quantity", r.quantity).num("remaining", r.remaining);
+  if (r.reason != RejectReason{}) o.str("reason", reason_name(r.reason));
+  return o.done();
+}
+}  // namespace
+
+// ---- ReadModel
+
+ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_trades)
+    : committed_(s.sequence) {
+  std::vector<Order> resting = s.book.orders(Side::Buy);
+  const std::vector<Order> asks = s.book.orders(Side::Sell);
+  resting.insert(resting.end(), asks.begin(), asks.end());
+  for (const Order& o : resting) accounts_.emplace(o.id, o.account);
+  for (const auto& [account, risk] : s.risk.accounts) positions_.emplace(account, risk.position);
+  // The log does not hold market data sequences. A diff covers at least one command, so none sent
+  // before the restart is past the log's last command: from there, a client never sees the
+  // sequence go down, which would make it drop new diffs as old ones.
+  publisher_ = md::Publisher(resting, last_trades, s.sequence);
+  view_ = publisher_.snapshot();
+}
+
+void ReadModel::on_report(const engine::ExecutionReport& r) {
+  const std::lock_guard lock(mu_);
+  if (const auto it = waiting_.find(r.sequence); it != waiting_.end()) it->second.push_back(r);
+}
+
+void ReadModel::on_batch(const std::vector<Event>& events) {
+  for (const Event& e : events) publisher_.apply(e);
+  std::optional<md::Diff> diff = publisher_.flush();  // one diff per batch: between commands
+  {
+    const std::lock_guard lock(mu_);
+    for (const Event& e : events) {
+      if (const auto* a = std::get_if<OrderAccepted>(&e)) {
+        accounts_.emplace(a->order.id, a->order.account);
+      } else if (const auto* t = std::get_if<Trade>(&e)) {
+        const Quantity bought = t->aggressor_side == Side::Buy ? t->quantity : -t->quantity;
+        positions_[accounts_.at(t->aggressor_id)] += bought;
+        positions_[accounts_.at(t->resting_id)] -= bought;
+        if (t->aggressor_remaining == 0) accounts_.erase(t->aggressor_id);
+        if (t->resting_remaining == 0) accounts_.erase(t->resting_id);
+      } else if (const auto* c = std::get_if<OrderCancelled>(&e)) {
+        accounts_.erase(c->order_id);
+      } else if (const auto* x = std::get_if<OrderExpired>(&e)) {
+        accounts_.erase(x->order_id);
+      }
+    }
+    if (diff) {
+      view_.state.apply(*diff);  // a client that applies every diff equals the publisher (T16)
+      view_.sequence = diff->sequence;
+      diffs_.push_back(std::move(*diff));
+      if (diffs_.size() > kDiffBuffer) diffs_.pop_front();
+    }
+    if (!events.empty())
+      committed_ = std::visit([](const auto& x) { return x.header.sequence; }, events.back());
+  }
+  done_.notify_all();
+}
+
+void ReadModel::expect(Sequence s) {
+  const std::lock_guard lock(mu_);
+  waiting_[s];
+}
+
+void ReadModel::forget(Sequence s) {
+  const std::lock_guard lock(mu_);
+  waiting_.erase(s);
+}
+
+std::optional<std::vector<engine::ExecutionReport>> ReadModel::wait(
+    Sequence s, std::chrono::milliseconds timeout) {
+  std::unique_lock lock(mu_);
+  const bool done = done_.wait_for(lock, timeout, [&] { return committed_ >= s; });
+  auto node = waiting_.extract(s);
+  if (!done || node.empty()) return std::nullopt;
+  return std::move(node.mapped());
+}
+
+md::Snapshot ReadModel::snapshot() const {
+  const std::lock_guard lock(mu_);
+  return view_;
+}
+
+Quantity ReadModel::position(AccountId a) const {
+  const std::lock_guard lock(mu_);
+  const auto it = positions_.find(a);
+  return it == positions_.end() ? 0 : it->second;
+}
+
+Sequence ReadModel::committed() const {
+  const std::lock_guard lock(mu_);
+  return committed_;
+}
+
+Sequence ReadModel::market_data_sequence() const {
+  const std::lock_guard lock(mu_);
+  return view_.sequence;
+}
+
+std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
+  const std::lock_guard lock(mu_);
+  if (s == view_.sequence) return std::vector<md::Diff>{};
+  // The buffer is empty until the first diff after a start.
+  if (s > view_.sequence || diffs_.empty() || s + 1 < diffs_.front().sequence) return std::nullopt;
+  const auto skip = static_cast<std::ptrdiff_t>(s + 1 - diffs_.front().sequence);
+  return std::vector<md::Diff>(std::next(diffs_.begin(), skip), diffs_.end());
+}
+
+// ---- Api
+
+Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
+         lob::metrics::Metrics& metrics, const engine::Stats& stats,
+         std::chrono::milliseconds report_timeout)
+    : instrument_(std::move(instrument)),
+      ring_(ring),
+      model_(model),
+      metrics_(metrics),
+      stats_(stats),
+      timeout_(report_timeout),
+      gateway_(instrument_, ring) {}
+
+Response Api::handle(const Request& r) {
+  struct Route {
+    std::string_view method, resource;
+    Response (Api::*run)(const Request&, std::string_view);
+  };
+  static constexpr Route kRoutes[] = {
+      {"POST", "/orders", &Api::new_order},   {"PATCH", "/orders/{}", &Api::amend},
+      {"DELETE", "/orders/{}", &Api::cancel}, {"GET", "/book/{}", &Api::book},
+      {"GET", "/trades", &Api::trades},       {"GET", "/position", &Api::position},
+      {"GET", "/metrics", &Api::metrics},     {"GET", "/health", &Api::health},
+      {"POST", "/replay", &Api::replay},      {"GET", "/benchmarks", &Api::benchmarks},
+  };
+  try {
+    if (r.body.size() > kMaxBody) throw Error(413, "body_too_large", "the body is over 4096 bytes");
+    // "/orders/12" is the resource "/orders/{}" with the argument "12".
+    std::string resource(r.path);
+    std::string_view arg;
+    for (const std::string_view prefix : {"/orders/", "/book/"}) {
+      if (r.path.size() > prefix.size() && r.path.starts_with(prefix) &&
+          r.path.find('/', prefix.size()) == std::string_view::npos) {
+        resource = std::string(prefix) + "{}";
+        arg = r.path.substr(prefix.size());
+      }
+    }
+    std::string allow;
+    for (const Route& x : kRoutes) {
+      if (x.resource != resource) continue;
+      if (x.method == r.method) {
+        if ((r.method == "GET" || r.method == "DELETE") && !r.body.empty())
+          throw Error(400, "invalid_json", "this route takes no body");
+        return (this->*x.run)(r, arg);
+      }
+      allow += (allow.empty() ? "" : ", ") + std::string(x.method);
+    }
+    if (allow.empty()) throw Error(404, "not_found", "no such route");
+    Response res = error(Error(405, "method_not_allowed",
+                               "the route does not take this method; see the Allow header"));
+    res.headers.emplace_back("Allow", allow);
+    return res;
+  } catch (const Error& e) {
+    return error(e);
+  } catch (const std::exception&) {
+    // Never the exception's text: it could carry request bytes (contract: Errors, rule 3).
+    return error(Error(500, "internal_error", "internal error"));
+  }
+}
+
+// Gateway, then wait for the reports. The producer lock makes the gateway's single producer
+// (design-doc/02 5) hold with many client threads; expect() runs before the push, so the
+// matching thread cannot report the command before the API is waiting for it.
+template <class C>
+Response Api::command(const C& c) {
+  Sequence seq = 0;
+  {
+    const std::lock_guard lock(producer_);
+    seq = gateway_.next_sequence();
+    model_.expect(seq);
+    if (const auto why = gateway_.submit(c)) {
+      model_.forget(seq);
+      const bool overload = *why == RejectReason::Overload;
+      metrics_.on_gateway_reject(*why, gateway::now_ns());
+      throw Error(overload ? 503 : 400, reason_name(*why),
+                  "rejected by the gateway; no sequence was used");
+    }
+  }
+  const auto reports = model_.wait(seq, timeout_);
+  if (!reports)
+    return reply(504, Object()
+                          .str("error", "report_timeout")
+                          .str("message", "the command is in the ring; its report did not arrive "
+                                          "in time")
+                          .num("sequence", seq)
+                          .done());
+  std::vector<std::string> mine;
+  RejectReason rejected{};
+  for (const engine::ExecutionReport& x : *reports) {
+    if (x.account != c.account) continue;  // a counterparty's report is for its owner only
+    if (x.kind == engine::ReportKind::Rejected && rejected == RejectReason{}) rejected = x.reason;
+    mine.push_back(report(instrument_, x));
+  }
+  Object o;
+  int status = 200;
+  if (rejected != RejectReason{}) {
+    status = rejected == RejectReason::UnknownOrder ? 404 : 422;
+    o.str("error", reason_name(rejected)).str("message", "rejected by the core; see reports");
+  }
+  return reply(status, o.num("sequence", seq).raw("reports", array(mine)).done());
+}
+
+Response Api::new_order(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  const Fields f = parse(
+      r.body, {"symbol", "account", "client_id", "side", "type", "tif", "price", "quantity"});
+  // Braced initialisation runs in order, so the first bad field is the one reported.
+  gateway::NewOrderRequest c{f.text("symbol"),
+                             field_id(f, "account"),
+                             field_id(f, "client_id"),
+                             pick("side", f.text("side"), kSides),
+                             pick("type", f.text("type"), kTypes),
+                             pick("tif", f.text("tif"), kTifs),
+                             {},
+                             f.integer("quantity")};
+  if (c.type == OrderType::Limit) c.price = f.text("price");
+  else if (f.has("price")) throw Error(400, "invalid_value", "a market order takes no price");
+  return command(c);
+}
+
+Response Api::amend(const Request& r, std::string_view id) {
+  parse_query(r.query, {});
+  const Fields f = parse(r.body, {"symbol", "account", "price", "quantity"});
+  return command(gateway::AmendRequest{f.text("symbol"), field_id(f, "account"), path_id(id),
+                                       f.text("price"), f.integer("quantity")});
+}
+
+Response Api::cancel(const Request& r, std::string_view id) {
+  const auto q = parse_query(r.query, {"symbol", "account"});
+  return command(gateway::CancelRequest{need(q, "symbol"), query_id(q, "account"), path_id(id)});
+}
+
+Response Api::book(const Request& r, std::string_view symbol) {
+  const auto q = parse_query(r.query, {"depth"});
+  if (symbol != instrument_.symbol) throw Error(404, "unknown_symbol", "no such symbol");
+  std::uint64_t depth = 10;
+  if (q.contains("depth")) {
+    const auto d = parse_uint(q.at("depth"));
+    if (!d || *d < 1 || *d > 1000) throw Error(400, "invalid_value", "depth must be from 1 to 1000");
+    depth = *d;
+  }
+  const md::Snapshot s = model_.snapshot();
+  return reply(200, Object()
+                        .str("symbol", symbol)
+                        .num("sequence", s.sequence)
+                        .raw("bids", levels(instrument_, s.state.bids.rbegin(),
+                                            s.state.bids.rend(), depth))
+                        .raw("asks", levels(instrument_, s.state.asks.begin(),
+                                            s.state.asks.end(), depth))
+                        .done());
+}
+
+Response Api::trades(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  const md::Snapshot s = model_.snapshot();
+  return reply(200, Object()
+                        .str("symbol", instrument_.symbol)
+                        .num("sequence", s.sequence)
+                        .raw("trades", tape(instrument_, s.state.tape))
+                        .done());
+}
+
+Response Api::position(const Request& r, std::string_view) {
+  const AccountId a = query_id(parse_query(r.query, {"account"}), "account");
+  return reply(200, Object().num("account", a).num("position", model_.position(a)).done());
+}
+
+Response Api::metrics(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  return {200,
+          {{"Content-Type", "text/plain; version=0.0.4; charset=utf-8"}},
+          metrics_.render(ring_.size(), ring_.capacity(), stats_, gateway::now_ns())};
+}
+
+Response Api::health(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  return reply(
+      200,
+      Object().str("status", "ok").str("version", kVersion).str("symbol", instrument_.symbol).done());
+}
+
+Response Api::replay(const Request&, std::string_view) {
+  throw Error(501, "not_implemented", "replay arrives with T17 part 2");
+}
+
+Response Api::benchmarks(const Request&, std::string_view) {
+  throw Error(501, "not_implemented", "benchmarks arrive with T17 part 2");
+}
+
+// ---- WebSocket messages
+
+std::string ws_snapshot(const Instrument& ins, const md::Snapshot& s) {
+  constexpr auto all = std::numeric_limits<std::size_t>::max();
+  return Object()
+      .str("type", "snapshot")
+      .str("symbol", ins.symbol)
+      .num("sequence", s.sequence)
+      .raw("bids", levels(ins, s.state.bids.rbegin(), s.state.bids.rend(), all))
+      .raw("asks", levels(ins, s.state.asks.begin(), s.state.asks.end(), all))
+      .raw("trades", tape(ins, s.state.tape))
+      .done();
+}
+
+std::string ws_diff(const Instrument& ins, const md::Diff& d) {
+  std::vector<std::string> changed;
+  for (const md::LevelUpdate& u : d.levels)
+    changed.push_back(Object()
+                          .str("side", side_name(u.side))
+                          .raw("price", price(ins, u.price))
+                          .num("quantity", u.quantity)
+                          .done());
+  return Object()
+      .str("type", "diff")
+      .str("symbol", ins.symbol)
+      .num("sequence", d.sequence)
+      .raw("levels", array(changed))
+      .raw("trades", tape(ins, d.trades))
+      .done();
+}
+
+void parse_ws_request(std::string_view message) {
+  if (parse(message, {"type"}).text("type") != "resnapshot")
+    throw Error(400, "invalid_value", "type must be resnapshot");
+}
+}  // namespace lob::api

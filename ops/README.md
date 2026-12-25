@@ -53,3 +53,7 @@ The tests use a stand-in core with real HTTP (`tests/core_stand_in.py`).
 - Its text is marked as written by a model. The audit log keeps the text of the person too.
 - At most `LOB_OPS_LLM_DAILY_CALLS` calls for each UTC day (default 20, 0 is never). The count is in the queue file, so a restart does not reset it. A failed call counts.
 - 20 seconds for the whole call, no retry. After a timeout, a refusal, a wrong answer or the daily limit, the template writes the text. There is no second model after a refusal, because the template is free.
+
+## Health check (T28)
+
+`python -m lob_ops.health --metrics FILE [--disk PATH] [--backup-age SECONDS]` reads the core's metrics snapshot (`$LOB_METRICS_FILE` of `lob_core`, or `$LOB_CORE_METRICS` here). It prints one JSON line with `stale`, `overload`, `disk` and `backup`, and exits 1 if any is raised. The thresholds and their meaning are in the module docstring and in design-doc/02 section 10.

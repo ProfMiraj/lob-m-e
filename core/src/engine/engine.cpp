@@ -1,5 +1,6 @@
 // Matching thread (T15). Loop, batching, ack and shutdown policy: design-doc/02 6.2.
 #include "engine/engine.hpp"
+#include <array>
 #include <chrono>
 #include <stdexcept>
 #include <string>
@@ -22,12 +23,13 @@ constexpr std::uint64_t kConfigVersion = 1;
 }  // namespace
 
 Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
-               const std::filesystem::path& log_file, ReportSink sink, State state,
-               std::filesystem::path snapshot_file)
+               const std::filesystem::path& log_file, ReportSink sink, EventSink events,
+               State state, std::filesystem::path snapshot_file)
     : instrument_(std::move(instrument)),
       ring_(ring),
       log_(log_file, instrument_.symbol),
       sink_(std::move(sink)),
+      event_sink_(std::move(events)),
       state_(std::move(state)),
       snapshot_file_(std::move(snapshot_file)) {
   if (log_.committed() != state_.record)
@@ -37,6 +39,8 @@ Engine::Engine(Instrument instrument, gateway::CommandRing& ring,
   for (const Side side : {Side::Buy, Side::Sell})
     for (const Order& o : state_.book.orders(side))
       owners_.emplace(o.id, Owner{o.account, o.client_id});
+  stats_.last_sequence = state_.sequence;
+  stats_.resting_orders = state_.book.size();
   thread_ = std::thread([this] { run(); });
 }
 
@@ -63,17 +67,30 @@ void Engine::run() {
 
 // Group commit (design-doc/02 6.1): up to kMaxBatch commands, one commit, then their reports.
 std::size_t Engine::batch() {
+  std::array<TimestampNs, kMaxBatch> received;
   std::size_t n = 0;
   for (; n < kMaxBatch; ++n) {
     const auto c = ring_.try_pop();
     if (!c) break;
+    received[n] = std::visit([](const auto& x) { return x.ingress_ns; }, *c);
+    if (n == 0) stats_.batch_receipt_ns.store(received[0], std::memory_order_relaxed);
     process(*c);
   }
   if (n == 0) return 0;
   const std::uint64_t before = log_.committed();
+  // The only two clock reads of a batch. The second one ends the latency of all its commands: from
+  // here their reports may leave. It has to be the clock that stamped them.
+  const TimestampNs commit_start = gateway::now_ns();
   log_.commit();
+  const TimestampNs committed = gateway::now_ns();
   for (const ExecutionReport& r : pending_) sink_(r);
   pending_.clear();
+  for (std::size_t i = 0; i < n; ++i) stats_.receipt_to_report.record(committed - received[i]);
+  stats_.log_commit.record(committed - commit_start);
+  stats_.last_sequence.store(state_.sequence, std::memory_order_relaxed);
+  stats_.resting_orders.store(state_.book.size(), std::memory_order_relaxed);
+  if (event_sink_) event_sink_(batch_events_);
+  batch_events_.clear();
   // At each multiple of kSnapshotEvery, so restarts do not put it off; after the reports, so they
   // do not wait for it. A failed write is fail-stop, as for the log.
   if (!snapshot_file_.empty() && log_.committed() / kSnapshotEvery != before / kSnapshotEvery)
@@ -82,6 +99,7 @@ std::size_t Engine::batch() {
 #else
     snapshot::write(snapshot_file_, state_, log_, kConfigVersion);
 #endif
+  stats_.batch_receipt_ns.store(0, std::memory_order_relaxed);
   return n;
 }
 
@@ -96,6 +114,7 @@ void Engine::process(const Command& c) {
       },
       c);
   state_.record = log_.append(events_);
+  if (event_sink_) batch_events_.insert(batch_events_.end(), events_.begin(), events_.end());
   for (const Event& e : events_) report(e);
 }
 

@@ -35,6 +35,8 @@ struct AmendRequest {
 };
 // shortcut: fixed 4096 slots; size it from the T18 benchmark.
 using CommandRing = SpscRing<Command, 4096>;
+// Wall clock, ns since the Unix epoch: the clock of every command's ingress stamp.
+TimestampNs now_ns();
 
 class Gateway {
  public:
@@ -45,6 +47,8 @@ class Gateway {
   [[nodiscard]] std::optional<RejectReason> submit(const NewOrderRequest& request);
   [[nodiscard]] std::optional<RejectReason> submit(const CancelRequest& request);
   [[nodiscard]] std::optional<RejectReason> submit(const AmendRequest& request);
+  // The sequence the next successful submit takes (the API waits for that command's reports).
+  Sequence next_sequence() const { return next_sequence_; }
 
  private:
   std::optional<RejectReason> push(const Command& command);
