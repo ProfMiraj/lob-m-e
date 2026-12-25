@@ -3,13 +3,17 @@
 // snapshot and the event log, and checks it. The gateway opens only after recover() returns.
 #include <cstdint>
 #include <filesystem>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 #include "log/snapshot.hpp"
 namespace lob::recovery {
 struct Recovered {
   snapshot::State state;             // after the log's last record; empty for a new log
   std::vector<Trade> last_trades;    // the log's last trades, oldest first, at most md::kTapeLength
+  // Of every new order in the log, accepted or rejected: the gateway refuses them (T14).
+  std::set<std::pair<AccountId, ClientOrderId>> client_ids;
   std::uint64_t records{0};          // records in the log
   Sequence last_sequence{0};         // the gateway resumes at the next one
   std::uint64_t snapshot_record{0};  // the state started from this record's snapshot; 0: from none

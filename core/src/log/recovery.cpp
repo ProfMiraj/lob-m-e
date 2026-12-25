@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include "lob/market_data.hpp"
 #include "log/replay.hpp"
 namespace lob::recovery {
@@ -55,12 +56,32 @@ Recovered recover(const fs::path& log, const fs::path& snapshot_file) {
 
   eventlog::Scan scan{};         // a missing log holds no records
   std::uint64_t whole = s.record;  // the last record that ends a command
+  // The client id of each new order, from its first event. A new order takes the next order id
+  // (T15), so its reject is one with an id above the last; other rejects carry an id already
+  // issued, or are UnknownOrder. The snapshot holds no client ids, so records before it count too.
+  OrderId last_id = 0;
+  std::pair<AccountId, ClientOrderId> newest{};
+  std::uint64_t newest_record = 0;
+  const auto new_order = [&](OrderId id, AccountId account, ClientOrderId client_id,
+                             std::uint64_t record) {
+    last_id = id;
+    newest = {account, client_id};
+    newest_record = record;
+    out.client_ids.insert(newest);
+  };
   if (fs::exists(log))
     scan = eventlog::scan(log, [&](const eventlog::Record& r) {
+      if (const auto* a = std::get_if<OrderAccepted>(&r.event)) {
+        new_order(a->order.id, a->order.account, a->order.client_id, r.number);
+      } else if (const auto* x = std::get_if<OrderRejected>(&r.event);
+                 x && x->reason != RejectReason::UnknownOrder && x->order_id > last_id) {
+        new_order(x->order_id, x->account, x->client_id, r.number);
+      }
       if (r.number <= out.snapshot_record) return;
       s.apply(r);
       if (s.between_commands()) whole = r.number;
     });
+  if (newest_record > whole) out.client_ids.erase(newest);  // the cut below removes that order
   const std::string at = "event log " + log.string() + " ";
   if (scan.status == eventlog::Status::Corrupt || scan.status == eventlog::Status::OutOfOrder)
     throw std::runtime_error(at + "is damaged after record " + std::to_string(scan.records) +

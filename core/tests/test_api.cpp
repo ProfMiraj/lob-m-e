@@ -41,19 +41,21 @@ Instrument demo() {
 }
 
 // Recovery, ring, read model, API and engine, wired as lob_core wires them: a second Venue of the
-// same name is a restart on the first one's log. Destroyed in reverse: the engine drains into the
-// model before the model goes.
+// same name is a restart on the first one's log, from its snapshot if there is one. Destroyed in
+// reverse: the engine drains into the model before the model goes.
 struct Venue {
-  fs::path log;
-  recovery::Recovered recovered = recovery::recover(log, {});
+  fs::path log, snap;
+  recovery::Recovered recovered = recovery::recover(log, snap);
   std::unique_ptr<gateway::CommandRing> ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model{recovered.state, recovered.last_trades};
-  api::Api api{demo(), *ring, model};
+  api::Api api{demo(), *ring, model,
+               {recovered.last_sequence + 1, std::move(recovered.client_ids)}};
   engine::Engine engine{demo(), *ring, log,
                         [this](const engine::ExecutionReport& r) { model.on_report(r); },
                         [this](const std::vector<Event>& e) { model.on_batch(e); },
                         std::move(recovered.state)};
-  explicit Venue(const std::string& name) : log(tmp.path / name / "DEMO.log") {}
+  explicit Venue(const std::string& name)
+      : log(tmp.path / name / "DEMO.log"), snap(tmp.path / name / "DEMO.snap") {}
   api::Response send(std::string_view method, std::string_view path, std::string_view body = {},
                      std::string_view query = {}) {
     return api.handle({method, path, query, body});
@@ -294,7 +296,7 @@ void body_limit() {
 void overload_and_timeout() {
   auto ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model;
-  api::Api a(demo(), *ring, model, std::chrono::milliseconds(20));
+  api::Api a(demo(), *ring, model, {}, std::chrono::milliseconds(20));
   const api::Response late = a.handle({"POST", "/orders", {}, order_body(1, 1)});
   CHECK(late.status == 504);
   CHECK(late.body == R"({"error":"report_timeout","message":"the command is in the ring; its)"
@@ -360,22 +362,16 @@ void diff_buffer() {
   CHECK(m.snapshot().state.bids.size() == n);
 }
 
-// Pushes c as the gateway would and returns its reports. shortcut: goes around the Gateway, which
-// cannot start past sequence 1 yet; send the requests through the API when it can (T17 part 2).
-std::vector<engine::ExecutionReport> run(Venue& v, const Command& c) {
-  const Sequence s = std::visit([](const auto& x) { return x.sequence; }, c);
-  v.model.expect(s);
-  CHECK(v.ring->try_push(c));
-  const auto reports = v.model.wait(s, api::kReportTimeout);
-  CHECK(reports);
-  return *reports;
-}
-
 // After a restart (T12) the API shows the market as it was, and the orders that rested before it
 // trade, change and go like any other: the first fill of one must not end the process.
 void restart_keeps_the_market() {
-  const auto limit = [](Sequence s, AccountId a, Side side, PriceTicks price, Quantity q) {
-    return NewOrder{s, 0, s, a, side, OrderType::Limit, TimeInForce::GoodTillCancelled, price, q};
+  ClientOrderId client = 0;
+  const auto post = [&](Venue& v, AccountId a, std::string_view side, std::string_view price,
+                        int quantity) {
+    std::string body = order_body(a, ++client, side);
+    replace_all(body, "100.00", price);
+    replace_all(body, R"("quantity":1)", R"("quantity":)" + std::to_string(quantity));
+    return v.send("POST", "/orders", body);
   };
   const auto get = [](Venue& v, std::string_view path, std::string_view query = {}) {
     const api::Response r = v.send("GET", path, {}, query);
@@ -385,11 +381,11 @@ void restart_keeps_the_market() {
   md::Client before;  // a client that keeps its state across the restart
   {
     Venue v("restart");
-    run(v, limit(1, 2, Side::Sell, 10'005, 5));  // order 1
-    run(v, limit(2, 7, Side::Buy, 10'010, 2));   // order 2 takes 2 lots of order 1
-    run(v, limit(3, 7, Side::Buy, 10'000, 3));   // order 3
-    run(v, limit(4, 7, Side::Buy, 9'999, 4));    // order 4
-    CHECK(run(v, limit(5, 7, Side::Buy, 2'000'000, 1))[0].reason == RejectReason::PriceCollar);
+    CHECK(post(v, 2, "sell", "100.05", 5).status == 200);  // order 1
+    CHECK(post(v, 7, "buy", "100.10", 2).status == 200);   // order 2 takes 2 lots of order 1
+    CHECK(post(v, 7, "buy", "100.00", 3).status == 200);   // order 3
+    CHECK(post(v, 7, "buy", "99.99", 4).status == 200);    // order 4
+    CHECK(is_error(post(v, 7, "buy", "20000.00", 1), 422, "price_collar"));
     before.apply(v.model.snapshot());
     CHECK(before.sequence() == 4);  // the reject changed no market data
   }
@@ -410,14 +406,16 @@ void restart_keeps_the_market() {
   after.apply(v.model.snapshot());
 
   // Order 3 fills, order 4 is amended, order 1 is cancelled.
-  const auto fill = run(v, limit(6, 9, Side::Sell, 10'000, 3));
-  CHECK(fill.size() == 3 && fill[2].kind == engine::ReportKind::Fill);
-  CHECK(fill[2].order_id == 3 && fill[2].account == 7 && fill[2].remaining == 0);
-  const auto amend = run(v, AmendOrder{7, 0, 7, 4, 9'998, 5});
-  CHECK(amend.size() == 1 && amend[0].kind == engine::ReportKind::Amended);
-  const auto cancel = run(v, CancelOrder{8, 0, 2, 1});
-  CHECK(cancel.size() == 1 && cancel[0].kind == engine::ReportKind::Cancelled);
-  CHECK(cancel[0].quantity == 3);
+  CHECK(post(v, 9, "sell", "100.00", 3).body.ends_with(
+      R"({"kind":"fill","account":9,"client_id":6,"order_id":6,"price":"100.00","quantity":3,)"
+      R"("remaining":0}]})"));
+  CHECK(v.send("PATCH", "/orders/4",
+               R"({"symbol":"DEMO","account":7,"price":"99.98","quantity":5})").body ==
+        R"({"sequence":7,"reports":[{"kind":"amended","account":7,"client_id":4,"order_id":4,)"
+        R"("price":"99.98","quantity":5,"remaining":5}]})");
+  CHECK(v.send("DELETE", "/orders/1", {}, "symbol=DEMO&account=2").body ==
+        R"({"sequence":8,"reports":[{"kind":"cancelled","account":2,"client_id":1,"order_id":1,)"
+        R"("quantity":3,"remaining":0}]})");
   CHECK(get(v, "/book/DEMO") == R"({"symbol":"DEMO","sequence":8,"bids":[)"
                                 R"({"price":"99.98","quantity":5}],"asks":[]})");
   CHECK(get(v, "/position", "account=7") == R"({"account":7,"position":5})");
@@ -429,6 +427,62 @@ void restart_keeps_the_market() {
   CHECK(after.state() == v.model.snapshot().state);
   // The client from before the restart sees a gap, so it asks for a snapshot.
   CHECK(!before.apply(diffs->front()) && before.stale());
+}
+
+// The first order after a restart goes through the routes like any other (#12 follow-up): the
+// sequence goes on, and the client_id of any order in the log stays used, accepted or rejected,
+// from a full replay and from a snapshot, which holds no client ids.
+void orders_go_on_after_a_restart() {
+  const auto post = [](Venue& v, AccountId a, ClientOrderId c, std::string_view price = "100.00") {
+    std::string body = order_body(a, c);
+    replace_all(body, "100.00", price);
+    return v.send("POST", "/orders", body);
+  };
+  const auto cancel = [](Venue& v, AccountId a, OrderId id) {
+    return v.send("DELETE", "/orders/" + std::to_string(id), {},
+                  "symbol=DEMO&account=" + std::to_string(a));
+  };
+  const auto took = [](const api::Response& r, Sequence s) {
+    return r.status == 200 && r.body.starts_with(R"({"sequence":)" + std::to_string(s) + ",");
+  };
+  {
+    Venue v("resume");
+    CHECK(took(post(v, 1, 1), 1));                                     // order 1
+    CHECK(is_error(post(v, 1, 2, "20000.00"), 422, "price_collar"));   // order 2: rejected
+    // Rejects of cancels use no client_id. The second names the id that the next new order takes.
+    CHECK(is_error(cancel(v, 3, 2), 422, "already_terminal"));
+    CHECK(is_error(cancel(v, 3, 3), 404, "unknown_order"));
+    CHECK(took(post(v, 1, 3), 5));                                     // order 3
+  }
+  const auto restarted = [&](std::uint64_t from_record, Sequence last) {
+    auto v = std::make_unique<Venue>("resume");
+    CHECK(v->recovered.snapshot_record == from_record);
+    const std::string n = std::to_string(last);
+    CHECK(v->send("GET", "/metrics").body.starts_with(R"({"submitted_sequence":)" + n +
+                                                      R"(,"committed_sequence":)" + n + ","));
+    for (const ClientOrderId used : {1, 2, 3})
+      CHECK(is_error(post(*v, 1, used), 400, "duplicate_client_order_id"));
+    return v;
+  };
+  {
+    const auto v = restarted(0, 5);
+    CHECK(took(post(*v, 3, 0), 6));  // order 4: the two rejects left account 3's client_id 0 free
+    CHECK(took(cancel(*v, 1, 1), 7));
+  }
+  {
+    const fs::path log = tmp.path / "resume" / "DEMO.log";
+    const auto r = recovery::recover(log, {});
+    snapshot::write(tmp.path / "resume" / "DEMO.snap", r.state, eventlog::Writer(log, "DEMO"), 1);
+  }
+  {
+    const auto v = restarted(7, 7);  // every order is from before the snapshot
+    CHECK(is_error(post(*v, 3, 0), 400, "duplicate_client_order_id"));
+    CHECK(took(post(*v, 3, 1), 8));  // order 5
+    CHECK(took(cancel(*v, 3, 4), 9));
+  }
+  const auto v = restarted(7, 9);  // order 5 is from after the snapshot
+  CHECK(is_error(post(*v, 3, 1), 400, "duplicate_client_order_id"));
+  CHECK(took(post(*v, 3, 2), 10));
 }
 
 // A restart after any command of a seeded stream (every event kind) changes nothing a reader sees:
@@ -488,6 +542,7 @@ int main() {
   concurrent_clients();
   diff_buffer();
   restart_keeps_the_market();
+  orders_go_on_after_a_restart();
   restart_after_any_command();
   ws_requests();
   return 0;

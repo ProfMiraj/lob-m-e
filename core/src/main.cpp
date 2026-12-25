@@ -39,8 +39,9 @@ int main() {
         [&model](const std::vector<lob::Event>& e) { model.on_batch(e); },
         std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
-    // The only producer; part 2 serves api.handle, and starts the gateway at last_sequence + 1.
-    lob::api::Api api(ins, *ring, model);
+    // The only producer. It goes on where the log ends.
+    lob::api::Api api(ins, *ring, model,
+                      {recovered.last_sequence + 1, std::move(recovered.client_ids)});
     if (!recovered.snapshot_refused.empty())
       std::cerr << "lob-m-e core: " << recovered.snapshot_refused
                 << "; replayed the whole log instead" << std::endl;

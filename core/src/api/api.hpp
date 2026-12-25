@@ -77,9 +77,9 @@ class ReadModel {
 
 class Api {
  public:
-  // Owns the instrument's gateway: no other producer may push to `ring`.
+  // Owns the instrument's gateway, which goes on at `start`: no other producer may push to `ring`.
   Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
-      std::chrono::milliseconds report_timeout = kReportTimeout);
+      gateway::Start start = {}, std::chrono::milliseconds report_timeout = kReportTimeout);
   // Any thread. Every failure is a JSON error response (contract: Errors).
   Response handle(const Request& r);
 

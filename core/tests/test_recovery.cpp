@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -29,6 +30,7 @@
 #include <vector>
 #include "check.hpp"
 #include "engine/engine.hpp"
+#include "gateway/price_convert.hpp"
 #include "lob/market_data.hpp"
 #include "lob/state_hash.hpp"
 #include "log/recovery.hpp"
@@ -63,6 +65,19 @@ Bytes bytes(const fs::path& f) {
 void put(const fs::path& f, const Bytes& b, std::size_t n) {
   std::ofstream(f, std::ios::binary | std::ios::trunc)
       .write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(n));
+}
+// The client ids of the log's new orders. An oracle of its own: seeded_workload.hpp gives each new
+// order its command's sequence as client id, and no other event carries its own sequence there.
+std::set<std::pair<AccountId, ClientOrderId>> client_ids(const fs::path& log) {
+  std::set<std::pair<AccountId, ClientOrderId>> out;
+  eventlog::scan(log, [&](const eventlog::Record& r) {
+    if (const auto* a = std::get_if<OrderAccepted>(&r.event); a)
+      out.emplace(a->order.account, a->order.client_id);
+    if (const auto* x = std::get_if<OrderRejected>(&r.event);
+        x && x->client_id == x->header.sequence)
+      out.emplace(x->account, x->client_id);
+  });
+  return out;
 }
 bool refuses(const fs::path& log, const fs::path& snap) {
   try {
@@ -124,6 +139,8 @@ void torn_tail_is_cut_to_the_last_whole_command(const TempDir& tmp) {
     CHECK(got.records == want.record && got.state.record == want.record);
     CHECK(got.last_sequence == want.sequence && got.state_hash == want.hash);
     CHECK(got.cut_bytes == n - want.bytes && fs::file_size(log) == want.bytes);
+    // The client may send an order that the cut removed again, with the same client id.
+    CHECK(got.client_ids == client_ids(log));
   }
   CHECK(inside_command && last == kCommands - 1);
 }
@@ -144,6 +161,10 @@ void snapshot_or_full_replay_give_one_state(const TempDir& tmp) {
   CHECK(kept > 0 && with.last_trades == without.last_trades);
   CHECK(with.last_trades == std::vector<Trade>(run.trades.end() - static_cast<std::ptrdiff_t>(kept),
                                                run.trades.end()));
+  // So do the client ids, of the orders before the snapshot and after it, rejected ones included.
+  const auto used = client_ids(run.log);
+  CHECK(with.client_ids == used && without.client_ids == used);
+  CHECK(used.size() == with.state.last_id);  // one for each new order
 
   Bytes b = bytes(run.snap);
   b[b.size() / 2] ^= 1;
@@ -243,33 +264,42 @@ int load(std::uint64_t seed) {
   const fs::path log = eventlog::default_dir() / "DEMO.log";
   const fs::path snap = snapshot::default_dir() / "DEMO.snap";
   auto rec = recovery::recover(log, snap);
-  OrderId ids = rec.state.last_id;
+  OrderId ids = rec.state.last_id;  // also the last client id: each new order takes the next
+  const Instrument ins = demo();
   auto ring = std::make_unique<gateway::CommandRing>();
   engine::Engine eng(
-      demo(), *ring, log,
+      ins, *ring, log,
       [](const ExecutionReport& r) {
         std::printf("%" PRIu64 " %" PRIu64 " %d %" PRId64 "\n", r.sequence, r.order_id,
                     static_cast<int>(r.kind), r.remaining);
       },
       {}, std::move(rec.state), snap);
+  gateway::Gateway gw(ins, *ring, {rec.last_sequence + 1, std::move(rec.client_ids)});
   std::mt19937_64 rng(seed);
   const auto pick = [&](std::uint64_t n) { return rng() % n; };
-  // shortcut: stamps the sequence itself; use the Gateway once it can start past sequence 1.
-  for (Sequence seq = rec.last_sequence + 1;; ++seq) {
-    const TimestampNs at = kT0 + static_cast<TimestampNs>(seq);
-    const auto price = static_cast<PriceTicks>(9'995 + pick(11));
+  const auto submit = [&](const auto& request) {
+    for (;;) {
+      const auto why = gw.submit(request);
+      if (!why) return;
+      CHECK(*why == RejectReason::Overload);  // the engine is behind: send it again
+      std::this_thread::yield();
+    }
+  };
+  for (;;) {
+    const std::string price =
+        gateway::to_decimal(static_cast<PriceTicks>(9'995 + pick(11)), ins.tick);
     const auto lots = static_cast<Quantity>(1 + pick(9));
     const OrderId id = 1 + ids - pick(std::min<OrderId>(ids, 64) + 1);  // a recent one, or unknown
     const auto roll = pick(10);
-    Command c = CancelOrder{seq, at, 0, id};
     if (roll < 6) {
       ++ids;
-      c = NewOrder{seq, at, ids, 1 + pick(4), pick(2) ? kBuy : kSell, OrderType::Limit, kGtc,
-                   price, lots};
+      submit(gateway::NewOrderRequest{ins.symbol, 1 + pick(4), ids, pick(2) ? kBuy : kSell,
+                                      OrderType::Limit, kGtc, price, lots});
     } else if (roll < 8) {
-      c = AmendOrder{seq, at, 0, id, price, lots};
+      submit(gateway::AmendRequest{ins.symbol, 0, id, price, lots});
+    } else {
+      submit(gateway::CancelRequest{ins.symbol, 0, id});
     }
-    while (!ring->try_push(c)) std::this_thread::yield();  // full: the engine is behind
   }
 }
 

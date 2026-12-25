@@ -159,7 +159,8 @@ Code `core/src/log/recovery.{hpp,cpp}` (namespace `lob::recovery`, in library `l
 - **What survives a crash.** Every acknowledged command. A command that was logged but not yet acknowledged can survive too, so a client without an answer does not know the result of its order.
 - **Snapshot schedule.** The matching thread writes `<symbol>.snap` after the commit that takes the log past a multiple of 10,000 records, after that batch's reports. The thread waits for the write. A failed write ends the process, as a failed log write does. The number is not tuned.
 - **Recovery time.** `lob_core` measures it from the start of recovery until the matching thread runs, and prints it as `recovery_us`. A start reads the whole log three times (steps 2 and 5, and the `Writer`), so the time grows with the log. The snapshot saves only the matching work.
-- **Not built here:** the gateway cannot start past sequence 1 yet, which it must when T17 feeds a recovered engine (6.1). It also forgets the client order ids it saw before the restart (section 4, step 4). No lock stops a second process on the same log.
+- **The gateway goes on where the log ends.** Its next sequence is the log's last sequence + 1. It knows the client order id of every new order in the log, accepted or rejected, so it refuses a second use after a restart too (section 4, step 4). The ids come from step 2: that scan reads every record from 1 in any case, also the records that the snapshot covers. The snapshot holds no client order ids. So the ids cost no extra read. They cost memory: one set entry for each new order since record 1, for as long as the process runs. The id of an order that step 4 cuts off is free again.
+- **Not built here:** no lock stops a second process on the same log.
 
 ## 7. API and frontend wiring
 

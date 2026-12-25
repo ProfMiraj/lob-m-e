@@ -16,8 +16,11 @@ std::optional<RejectReason> price_ticks(std::string_view text, TickSize tick, Pr
 }
 }  // namespace
 
-Gateway::Gateway(Instrument instrument, CommandRing& ring)
-    : instrument_(std::move(instrument)), ring_(ring) {
+Gateway::Gateway(Instrument instrument, CommandRing& ring, Start start)
+    : instrument_(std::move(instrument)),
+      ring_(ring),
+      next_sequence_(start.next_sequence),
+      seen_(std::move(start.client_ids)) {
   check_tick(instrument_.tick);
 }
 

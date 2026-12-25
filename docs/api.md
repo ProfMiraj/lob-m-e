@@ -495,10 +495,9 @@ routes then show the state after the last command in the log. `restart_keeps_the
 - **Diffs** from before the restart are gone, so each client starts again with a `snapshot`.
 - A command can be in the log although its client got no answer (for example 504, or a lost
   connection). The routes show its effect.
-
-Not built yet (part 2): the gateway starts at sequence 1 again and does not know the client ids that
-it saw before the restart, and `submitted_sequence` starts at 0. So a core that recovered records
-cannot take an order command yet. No client can send one before part 2 adds the server.
+- **Order commands** go on with the log's last sequence + 1. A `client_id` that the account used
+  before the restart stays used, also by an order that the core rejected
+  (`orders_go_on_after_a_restart`).
 
 ## Not built yet
 

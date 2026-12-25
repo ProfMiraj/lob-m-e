@@ -230,12 +230,12 @@ std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
 
 // ---- Api
 
-Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
+Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model, gateway::Start start,
          std::chrono::milliseconds report_timeout)
     : instrument_(std::move(instrument)),
       model_(model),
       timeout_(report_timeout),
-      gateway_(instrument_, ring) {}
+      gateway_(instrument_, ring, std::move(start)) {}
 
 Response Api::handle(const Request& r) {
   struct Route {
