@@ -649,8 +649,9 @@ that it makes, not for files that are already there.
   need our own temporary file, rename, fsync and lock.
 - **`http.server` of the standard library, with our own limits.** A web framework would be the first
   dependency of the ops layer. The price is one thread for each connection, and 32 connections for all people
-  together, the ones who trade and the ones who approve. How many orders a second this carries is not measured yet:
-  that is #86 (T39).
+  together, the ones who trade and the ones who approve. The [report](benchmarks/2026-12-25-order-path.md)
+  has the cost of this way for one command, and one load in the containers: 20 people with an open trade page and one
+  person with 10 orders a second. The highest number of orders a second is not measured.
 - **The audit log stays a separate file that only grows.** The MCP read tools write to it too. It is
   written before the queue, so it can hold a step that a crash then stopped, but no change happens without
   its line.

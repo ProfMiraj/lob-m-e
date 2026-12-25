@@ -1,6 +1,6 @@
 # Benchmark reports
 
-Published: [Book A baseline, 2026-12-24](2026-12-24-book-a-baseline.md) (T19) and [Book A against Book B, 2026-12-24](2026-12-24-book-a-vs-book-b.md) (T21). Each report comes with workload, hardware, compiler, flags, percentiles and reproduction command. Oracle VM figures are operability evidence only.
+Published: [Book A baseline, 2026-12-24](2026-12-24-book-a-baseline.md) (T19), [Book A against Book B, 2026-12-24](2026-12-24-book-a-vs-book-b.md) (T21) and [the way of an order through the ops service, 2026-12-25](2026-12-25-order-path.md) (T39). Each report comes with workload, hardware, compiler, flags, percentiles and reproduction command. Oracle VM figures are operability evidence only.
 
 The [analysis report, 2026-12-25](2026-12-25-analysis-report.md) (T33) puts the values of the result files into words, each one with the name of its field. It draws no conclusion of its own. How to write it again: `research/README.md`.
 

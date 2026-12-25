@@ -319,7 +319,7 @@ Built in T28:
   - `lob_receipt_to_report_seconds`: one value per command, a core reject included. It starts at the command's own `ingress_ns`, which the gateway stamps at the start of `Gateway::submit`. It ends at the clock read after the commit of its batch. From that moment the reports of the batch may leave. So it includes the wait in the ring, the matching, the wait for the rest of the batch, the log write and the `fsync`.
   - `lob_log_commit_seconds`: one value per batch, the write and the `fsync` of `commit()`.
   - Why one read is enough for a value per command: no report leaves before the commit of its batch, so all commands of a batch become reportable at the same moment. Only their starts differ, and each command carries its own.
-  - Not measured: the network, Caddy, the Python service on the way of each order of a page (T37), the parsing and the wait for the API's producer lock, all before `Gateway::submit`; the work of the report sink, which includes the wait of a report for the sink's work on the earlier reports of its batch; the way back to the client; requests that the gateway refuses, an Overload included.
+  - Not measured: the network, Caddy, the Python service on the way of each order of a page (T37; `docs/benchmarks/2026-12-25-order-path.md` has its cost, measured one time), the parsing and the wait for the API's producer lock, all before `Gateway::submit`; the work of the report sink, which includes the wait of a report for the sink's work on the earlier reports of its batch; the way back to the client; requests that the gateway refuses, an Overload included.
   - The clock is the wall clock, because the ingress stamp is one. If the clock is stepped, the values that span the step are wrong. A negative value counts as 0.
   - Error of a quantile (`core/src/metrics/histogram.hpp`): each power of two has 32 buckets, and the top of the bucket is reported. So a quantile is never below the exact nearest-rank value, and at most 1/32 (3.2 %) above it. Below 64 ns it is exact. `_sum` and `_count` are exact.
   - The quantiles cover all values since the start of the process, not a recent window. A quantile of no values is `NaN`. For a recent mean, divide the growth of `_sum` by the growth of `_count`.
@@ -351,7 +351,7 @@ Built in T28:
 - Load/benchmark: seeded mixes, latency percentiles, throughput, overload behaviour.
 - Frontend: snapshot/diff gap handling, stale state, formatting.
 - Ops: retrieval evaluation set, MCP allowlist/audit, HITL approval cannot bypass backend checks.
-- The way of an order, with the real ops service and the real core: the whole stack (`test_stack.py`, T35), attacks on the order routes (`test_attacks.py`, T39), and a part that is killed or stands still while orders flow (`test_failures.py`, T39). `ctest` runs all three. The cost of this way has a script, `research/order_path_cost.py`.
+- The way of an order, with the real ops service and the real core: the whole stack (`test_stack.py`, T35), attacks on the order routes (`test_attacks.py`, T39), and a part that is killed or stands still while orders flow (`test_failures.py`, T39). `ctest` runs all three. The cost of this way: `research/order_path_cost.py` measures it, and `docs/benchmarks/2026-12-25-order-path.md` is the report.
 - CI: build, tests, ASan/UBSan, TSan where applicable, lint/format, container build.
 
 ## 12. Repository structure proposal

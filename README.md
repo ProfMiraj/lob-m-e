@@ -62,7 +62,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
 | The Kafka copy catches up from the log after an outage (tested with synthetic records) | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
-| The containers start healthy, and a backup restores on an Arm runner. An order with a token goes through Caddy and the ops service and rests in the book. An order without a token gets 401, and other spellings of the order routes do not reach the core | CI workflow `compose` |
+| The containers start healthy, and a backup restores on an Arm runner. An order with a token goes through Caddy and the ops service and rests in the book. An order without a token gets 401, and other spellings of the order routes do not reach the core. With 20 open trade pages and one person with 10 orders a second, the ops service answers each request, and each read in less than 3 seconds | CI workflow `compose`, [report](docs/benchmarks/2026-12-25-order-path.md) |
 
 **Limits of crash recovery.** The drill kills the process, not the machine, and no
 test cuts the power of a real disk. `lob_core` refuses to start on a damaged log,

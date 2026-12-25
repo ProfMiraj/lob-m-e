@@ -1,0 +1,571 @@
+{
+ "schema": "order-path/1",
+ "method": {
+  "runs": 5,
+  "pairs": 1000,
+  "warm_up_pairs": 30,
+  "people": 3,
+  "most_commands_per_s": 40,
+  "connection": "a new one for each request, on both ways",
+  "cpu": "Apple M2",
+  "cores": 8,
+  "os": "macOS-15.5-arm64-arm-64bit",
+  "python": "3.11.10",
+  "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+  "build_type": "Release",
+  "git_sha": "6c8db647078c29ac2bc100ebd94610d1827f0157",
+  "changed_files": false
+ },
+ "runs": [
+  {
+   "started_at": "2026-12-25T21:29:10+00:00",
+   "load_average": [
+    3.498046875,
+    3.474609375,
+    3.28955078125
+   ],
+   "results": [
+    {
+     "other_open_orders": 0,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 491292,
+      "p90_ns": 689792,
+      "p99_ns": 1753583,
+      "max_ns": 12497458
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 991833,
+      "p90_ns": 1315250,
+      "p99_ns": 2368708,
+      "max_ns": 5318333
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 489000,
+      "p90_ns": 708750,
+      "p99_ns": 1553417,
+      "max_ns": 4652624
+     }
+    },
+    {
+     "other_open_orders": 0,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 456459,
+      "p90_ns": 672000,
+      "p99_ns": 1125459,
+      "max_ns": 6150458
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1213000,
+      "p90_ns": 1575542,
+      "p99_ns": 2656250,
+      "max_ns": 14040542
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 750042,
+      "p90_ns": 990083,
+      "p99_ns": 2197583,
+      "max_ns": 13155250
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 492083,
+      "p90_ns": 696625,
+      "p99_ns": 1946084,
+      "max_ns": 71536708
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1006250,
+      "p90_ns": 1360958,
+      "p99_ns": 5473917,
+      "max_ns": 17332834
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 502084,
+      "p90_ns": 767625,
+      "p99_ns": 4613750,
+      "max_ns": 16332251
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 464334,
+      "p90_ns": 681084,
+      "p99_ns": 1757166,
+      "max_ns": 26470792
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 3646917,
+      "p90_ns": 4149625,
+      "p99_ns": 9823666,
+      "max_ns": 29247125
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 3170126,
+      "p90_ns": 3537709,
+      "p99_ns": 7640791,
+      "max_ns": 25553459
+     }
+    }
+   ]
+  },
+  {
+   "started_at": "2026-12-25T21:34:08+00:00",
+   "load_average": [
+    1.36767578125,
+    2.234375,
+    2.7548828125
+   ],
+   "results": [
+    {
+     "other_open_orders": 0,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 459250,
+      "p90_ns": 616167,
+      "p99_ns": 1015083,
+      "max_ns": 9083125
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 944209,
+      "p90_ns": 1236708,
+      "p99_ns": 2032000,
+      "max_ns": 3465875
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 485167,
+      "p90_ns": 685833,
+      "p99_ns": 1421208,
+      "max_ns": 2757709
+     }
+    },
+    {
+     "other_open_orders": 0,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 448000,
+      "p90_ns": 601125,
+      "p99_ns": 1086166,
+      "max_ns": 15153750
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1195250,
+      "p90_ns": 1480625,
+      "p99_ns": 2389583,
+      "max_ns": 9916333
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 744250,
+      "p90_ns": 942875,
+      "p99_ns": 1738375,
+      "max_ns": 9532875
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 499250,
+      "p90_ns": 718875,
+      "p99_ns": 1861792,
+      "max_ns": 89571250
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1025584,
+      "p90_ns": 1377667,
+      "p99_ns": 4275375,
+      "max_ns": 23884333
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 509916,
+      "p90_ns": 770083,
+      "p99_ns": 3836792,
+      "max_ns": 23337500
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 471333,
+      "p90_ns": 705542,
+      "p99_ns": 1876500,
+      "max_ns": 8297459
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 3673500,
+      "p90_ns": 4175500,
+      "p99_ns": 7817959,
+      "max_ns": 22127083
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 3181167,
+      "p90_ns": 3582875,
+      "p99_ns": 7134874,
+      "max_ns": 21160042
+     }
+    }
+   ]
+  },
+  {
+   "started_at": "2026-12-25T21:39:05+00:00",
+   "load_average": [
+    2.77978515625,
+    2.31201171875,
+    2.61279296875
+   ],
+   "results": [
+    {
+     "other_open_orders": 0,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 477375,
+      "p90_ns": 725958,
+      "p99_ns": 1845458,
+      "max_ns": 13560500
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 984625,
+      "p90_ns": 1412834,
+      "p99_ns": 3499958,
+      "max_ns": 25192166
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 493208,
+      "p90_ns": 777209,
+      "p99_ns": 2625750,
+      "max_ns": 24798541
+     }
+    },
+    {
+     "other_open_orders": 0,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 456291,
+      "p90_ns": 694584,
+      "p99_ns": 2840333,
+      "max_ns": 40735333
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1207167,
+      "p90_ns": 1620833,
+      "p99_ns": 4078542,
+      "max_ns": 38214833
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 747917,
+      "p90_ns": 1029042,
+      "p99_ns": 3338708,
+      "max_ns": 37626791
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 462292,
+      "p90_ns": 676791,
+      "p99_ns": 1543167,
+      "max_ns": 11557125
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 955125,
+      "p90_ns": 1285833,
+      "p99_ns": 2382750,
+      "max_ns": 174404416
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 485209,
+      "p90_ns": 700500,
+      "p99_ns": 1775750,
+      "max_ns": 173647791
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 451083,
+      "p90_ns": 674250,
+      "p99_ns": 1283375,
+      "max_ns": 7803458
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 3628875,
+      "p90_ns": 4080875,
+      "p99_ns": 6650791,
+      "max_ns": 40010292
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 3155792,
+      "p90_ns": 3503542,
+      "p99_ns": 5789834,
+      "max_ns": 39319667
+     }
+    }
+   ]
+  },
+  {
+   "started_at": "2026-12-25T21:44:02+00:00",
+   "load_average": [
+    2.263671875,
+    2.029296875,
+    2.37744140625
+   ],
+   "results": [
+    {
+     "other_open_orders": 0,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 469583,
+      "p90_ns": 563959,
+      "p99_ns": 939584,
+      "max_ns": 2477417
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 939208,
+      "p90_ns": 1134084,
+      "p99_ns": 1723166,
+      "max_ns": 4352916
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 471126,
+      "p90_ns": 646333,
+      "p99_ns": 1205958,
+      "max_ns": 3874499
+     }
+    },
+    {
+     "other_open_orders": 0,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 452209,
+      "p90_ns": 551917,
+      "p99_ns": 832375,
+      "max_ns": 1052708
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1195416,
+      "p90_ns": 1364250,
+      "p99_ns": 2070708,
+      "max_ns": 15820750
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 734917,
+      "p90_ns": 902875,
+      "p99_ns": 1544625,
+      "max_ns": 15188958
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 459042,
+      "p90_ns": 601083,
+      "p99_ns": 1007500,
+      "max_ns": 14879667
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 950542,
+      "p90_ns": 1195333,
+      "p99_ns": 1878833,
+      "max_ns": 15266292
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 489542,
+      "p90_ns": 669624,
+      "p99_ns": 1351584,
+      "max_ns": 14958542
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 448834,
+      "p90_ns": 582667,
+      "p99_ns": 1010667,
+      "max_ns": 9255500
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 3604125,
+      "p90_ns": 3897084,
+      "p99_ns": 5284083,
+      "max_ns": 32567166
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 3137000,
+      "p90_ns": 3403459,
+      "p99_ns": 4608208,
+      "max_ns": 32158166
+     }
+    }
+   ]
+  },
+  {
+   "started_at": "2026-12-25T21:48:59+00:00",
+   "load_average": [
+    1.38427734375,
+    1.517578125,
+    2.01953125
+   ],
+   "results": [
+    {
+     "other_open_orders": 0,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 447000,
+      "p90_ns": 541125,
+      "p99_ns": 858250,
+      "max_ns": 15743875
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 917542,
+      "p90_ns": 1083250,
+      "p99_ns": 1500583,
+      "max_ns": 7849792
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 469041,
+      "p90_ns": 578250,
+      "p99_ns": 1045041,
+      "max_ns": 7416959
+     }
+    },
+    {
+     "other_open_orders": 0,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 438167,
+      "p90_ns": 518042,
+      "p99_ns": 902834,
+      "max_ns": 9788500
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 1175625,
+      "p90_ns": 1295666,
+      "p99_ns": 1748625,
+      "max_ns": 2838708
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 732792,
+      "p90_ns": 842458,
+      "p99_ns": 1299166,
+      "max_ns": 2372333
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "new order",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 446500,
+      "p90_ns": 552750,
+      "p99_ns": 1012042,
+      "max_ns": 2946084
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 925167,
+      "p90_ns": 1148875,
+      "p99_ns": 1787625,
+      "max_ns": 10477584
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 479126,
+      "p90_ns": 637708,
+      "p99_ns": 1285959,
+      "max_ns": 9927043
+     }
+    },
+    {
+     "other_open_orders": 900,
+     "command": "cancel",
+     "direct": {
+      "count": 1000,
+      "p50_ns": 442375,
+      "p90_ns": 536083,
+      "p99_ns": 932584,
+      "max_ns": 19817334
+     },
+     "service": {
+      "count": 1000,
+      "p50_ns": 3564750,
+      "p90_ns": 3815416,
+      "p99_ns": 5276000,
+      "max_ns": 16850625
+     },
+     "difference": {
+      "count": 1000,
+      "p50_ns": 3119875,
+      "p90_ns": 3338084,
+      "p99_ns": 4831834,
+      "max_ns": 16126750
+     }
+    }
+   ]
+  }
+ ]
+}
