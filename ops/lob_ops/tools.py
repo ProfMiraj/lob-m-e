@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -190,10 +191,43 @@ def _audit(record: dict) -> None:
     if len(line) > AUDIT_MAX_BYTES:  # still over: keep the short fields only
         small = {k: v for k, v in record.items() if len(json.dumps(v, default=str)) <= 64}
         line = json.dumps({**small, "truncated_bytes": len(line)}, sort_keys=True, default=str)
-    with audit_path().open("a", encoding="utf-8") as f:
-        f.write(line + "\n")
-        f.flush()
+    _append((line + "\n").encode())
+
+
+_AUDIT_LOCK = threading.Lock()
+
+
+def _append(data: bytes) -> None:
+    """One write call for each line, so two threads, or the service and the MCP server, never mix their lines."""
+    with _AUDIT_LOCK, audit_path().open("a+b", buffering=0) as f:
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":  # a crash cut the last line: do not join this one to it
+                data = b"\n" + data
+        if f.write(data) != len(data):
+            raise OSError("the audit line was not written completely")
         os.fsync(f.fileno())
+
+
+def read_audit(limit: int) -> list[dict]:
+    """The last `limit` records, newest first. Reads only the end of the file."""
+    try:
+        with audit_path().open("rb") as f:
+            start = max(0, f.seek(0, os.SEEK_END) - limit * (AUDIT_MAX_BYTES + 1) - 1)
+            f.seek(start)
+            lines = f.read().split(b"\n")
+    except FileNotFoundError:
+        return []
+    if start:
+        lines = lines[1:]  # the window starts inside this line
+    return [_record(line) for line in reversed([x for x in lines if x][-limit:])]
+
+
+def _record(line: bytes) -> dict:
+    try:
+        return json.loads(line)
+    except ValueError:  # a line that a crash cut: show it, a gap in the log must be visible
+        return {"unreadable": line[:200].decode("utf-8", "replace")}
 
 
 def call(backend: Backend, tool: str, args: dict | None = None, actor: str = "unknown") -> Any:

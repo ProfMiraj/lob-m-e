@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -166,3 +167,34 @@ def test_cap_replaces_only_oversized_fields(audit):
         tools.call(FakeBackend(), "nope", {}, actor="a" * 5_000_000)
     rec = audit()[-1]
     assert rec["actor"]["truncated_bytes"] > 5_000_000 and len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+
+
+def test_threads_never_mix_audit_lines(audit):
+    backend, actor = FakeBackend(), "a" * 9000  # longer than one buffer of a text file
+
+    def work():
+        for _ in range(20):
+            tools.call(backend, "replay_status", {}, actor)
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(audit()) == 160  # audit() parses each line
+
+
+def test_a_cut_audit_line_does_not_swallow_the_next_one(audit, tmp_path):
+    (tmp_path / "audit.log").write_bytes(b'{"event": "cut by a cra')
+    tools.call(FakeBackend(), "replay_status", {}, "tester")
+    records = tools.read_audit(10)
+    assert records[0]["tool"] == "replay_status" and records[1] == {"unreadable": '{"event": "cut by a cra'}
+
+
+def test_read_audit_gives_the_last_records_newest_first(audit, monkeypatch):
+    assert tools.read_audit(5) == []  # no log yet
+    for i in range(10, 40):
+        tools._audit({"n": i})
+    assert [r["n"] for r in tools.read_audit(3)] == [39, 38, 37]
+    monkeypatch.setattr(tools, "AUDIT_MAX_BYTES", len('{"n": 39}'))  # each line is at the cap: the window is exact
+    assert [r["n"] for r in tools.read_audit(5)] == [39, 38, 37, 36, 35]
