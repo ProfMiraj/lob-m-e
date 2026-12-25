@@ -93,6 +93,19 @@ def api(core, audit):
 
 # Who
 
+def test_me_is_the_person_of_the_token_and_the_account(core, audit):
+    server = start(core, f"alice:{ALICE}:2,bob:{BOB}:0,carol:{CAROL}")
+    api = Client(server)
+    for who, account in (("alice", 2), ("bob", 0), ("carol", None)):
+        assert api("GET", "/ops-api/me", who=who)[:2] == (200, {"actor": who, "account": account})
+    for headers in ({}, {"Authorization": "Bearer " + "x" * 40}):
+        status, answer, _ = api("GET", "/ops-api/me", who=None, headers=headers)
+        assert (status, answer["error"]) == (401, "unauthorized")
+    assert api("GET", "/ops-api/me?account=2")[0] == 400 and api("POST", "/ops-api/me", {})[0] == 405
+    server.shutdown()
+    server.server_close()
+
+
 def test_health_is_open_and_every_other_route_needs_a_token(api, audit):
     assert api("GET", "/ops-api/health", who=None)[:2] == (200, {"status": "ok"})
     pid = api.propose()["id"]
@@ -111,7 +124,8 @@ def test_closed_when_no_token_is_configured(core, audit):
         api = Client(server)
         assert api("GET", "/ops-api/health", who=None)[0] == 200
         for who in (None, "alice"):
-            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit"), ("DELETE", "/ops-api/proposals")):
+            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit"), ("DELETE", "/ops-api/proposals"),
+                                 ("GET", "/ops-api/me")):
                 status, answer, _ = api(method, path, who=who)
                 assert (status, answer["error"]) == (503, "auth_not_configured")
         server.shutdown()

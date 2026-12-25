@@ -182,6 +182,9 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {"status": "ok"}
         actor = self._actor()
         queue = self.server.queue
+        if path == "/ops-api/me":
+            self._check(query, "GET")
+            return 200, {"actor": actor, "account": self.server.people[actor][1]}
         if path == "/ops-api/audit":
             self._check("", "GET")
             return 200, {"records": tools.read_audit(self._limit(query))}
