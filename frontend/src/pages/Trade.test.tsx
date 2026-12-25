@@ -1,0 +1,317 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { NEVER, fakeBackend, panel, rows, wait } from '../fakes';
+
+// The examples of docs/api.md.
+const ORDER = { order_id: 4, client_id: 3, side: 'buy', price: '100.00', quantity: 3, remaining: 3 };
+const accepted = { kind: 'accepted', account: 7, client_id: 3, order_id: 4, price: '100.00', quantity: 3, remaining: 3 };
+const ACCEPTED = [200, { sequence: 4, reports: [accepted] }] as [number, unknown];
+const COLLAR = [422, {
+  error: 'price_collar', message: 'rejected by the core; see reports', sequence: 5,
+  reports: [{ kind: 'rejected', account: 7, client_id: 4, order_id: 5, quantity: 0, remaining: 0, reason: 'price_collar' }],
+}] as [number, unknown];
+const TICK = [400, { error: 'invalid_tick', message: 'rejected by the gateway; no sequence was used' }] as [number, unknown];
+const OVERLOAD = [503, { error: 'overload', message: 'the ring is full' }] as [number, unknown];
+const LIMITED = [429, { error: 'rate_limited', message: 'too many order commands' }] as [number, unknown];
+const TIMEOUT = [504, { error: 'report_timeout', message: 'no report within 2 seconds', sequence: 6 }] as [number, unknown];
+
+const NEW = 'POST /api/orders';
+const ORDERS = 'GET /api/orders?account=7';
+const REJECTS = 'Rejects and unknown results';
+const FILLS = "Fills of this page's commands";
+const WORKING = 'Working orders';
+let backend: ReturnType<typeof fakeBackend>;
+
+const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
+const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+const press = async (name: string) => {
+  fireEvent.click(screen.getByRole('button', { name }));
+  await wait();
+};
+const last = () => screen.getByRole('status', { name: 'Last command' });
+const setOrders = (...orders: unknown[]) => { backend.routes[ORDERS] = [200, { account: 7, orders }]; };
+const sendOrder = async (price = '100.00', quantity = '3') => {
+  type('Price', price);
+  type('Quantity', quantity);
+  await press('Send order');
+};
+const useAccount = async () => {
+  type('Account', '7');
+  await press('Use account');
+};
+
+beforeEach(async () => {
+  vi.resetModules(); // the state of the page lives in a module, so each test needs a new one
+  const { default: App } = await import('../App');
+  vi.useFakeTimers();
+  backend = fakeBackend({});
+  setOrders();
+  window.history.pushState(null, '', '/trade');
+  render(<App />);
+  await wait();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('T24 clause 1: reject reasons word for word from the backend', () => {
+  it.each([
+    ['the core', COLLAR, 'price_collar', 'rejected by the core; see reports', '5'],
+    ['the gateway', TICK, 'invalid_tick', 'rejected by the gateway; no sequence was used', ''],
+    ['a later version, with a reason this page does not know', [422, { error: 'new_Reason-1', message: 'Some  text.', sequence: 8, reports: [] }] as [number, unknown], 'new_Reason-1', 'Some  text.', '8'],
+  ])('from %s', async (_, reply, reason, message, sequence) => {
+    await useAccount();
+    backend.routes[NEW] = reply;
+    await sendOrder('20000.00', '1');
+    expect(rows(REJECTS)).toHaveLength(1);
+    expect(rows(REJECTS)[0].slice(1)).toEqual(['REJECTED', reason, message, sequence]);
+    expect(last().textContent).toContain(`REJECTED · ${reason} · ${message}`);
+    // No style may change the case of the backend's words.
+    expect(getComputedStyle([...panel(REJECTS).querySelectorAll('tbody td')][2]).textTransform).not.toBe('uppercase');
+  });
+
+  it('shows the reason of a cancel by self-trade prevention, which is not a reject', async () => {
+    await useAccount();
+    backend.routes[NEW] = [200, { sequence: 9, reports: [
+      accepted, { ...accepted, kind: 'cancelled', remaining: 0, reason: 'self_trade_prevention' }] }];
+    await sendOrder();
+    expect(rows(REJECTS)[0].slice(1)).toEqual(['cancelled', 'self_trade_prevention', '', '9']);
+    expect(last().textContent).toContain('accepted, cancelled (self_trade_prevention)');
+  });
+
+  it('keeps earlier rejects, newest first', async () => {
+    await useAccount();
+    backend.routes[NEW] = COLLAR;
+    await sendOrder();
+    backend.routes[NEW] = TICK;
+    await sendOrder();
+    expect(rows(REJECTS).map((r) => r[2])).toEqual(['invalid_tick', 'price_collar']);
+  });
+});
+
+describe('/trade: order entry', () => {
+  it('sends the price as the text that was typed, and the quantity as an integer', async () => {
+    await useAccount();
+    backend.routes[NEW] = ACCEPTED;
+    const clientId = field('Client id').value;
+    await sendOrder('100.100000000000000001', '5');
+    expect(backend.sent('POST')).toHaveLength(1);
+    expect(backend.sent('POST')[0].body).toBe(
+      `{"symbol":"DEMO","account":7,"client_id":${clientId},"side":"buy","type":"limit","tif":"gtc","price":"100.100000000000000001","quantity":5}`);
+  });
+
+  it('sends no price with a market order', async () => {
+    await useAccount();
+    backend.routes[NEW] = ACCEPTED;
+    type('Side', 'sell');
+    type('Type', 'market');
+    type('Time in force', 'ioc');
+    expect(field('Price').disabled).toBe(true);
+    type('Quantity', '1');
+    await press('Send order');
+    const body = JSON.parse(backend.sent('POST')[0].body!);
+    expect(body).toMatchObject({ side: 'sell', type: 'market', tif: 'ioc', quantity: 1 });
+    expect(body).not.toHaveProperty('price');
+  });
+
+  it('needs an account, a price and a whole number of lots before it sends', async () => {
+    expect((screen.getByRole('button', { name: 'Send order' }) as HTMLButtonElement).disabled).toBe(true);
+    await useAccount();
+    await sendOrder('', '3');
+    await sendOrder('100.00', '1.5');
+    await sendOrder('100.00', '');
+    expect(backend.sent('POST')).toHaveLength(0);
+  });
+
+  it('takes a new client id after an answer, and sends one command at a time', async () => {
+    await useAccount();
+    const first = field('Client id').value;
+    let answer = (_: [number, unknown]) => {};
+    backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
+    await sendOrder();
+    expect(last().textContent).toMatch(/^SENDING/);
+    fireEvent.submit(field('Price').form!);
+    await wait();
+    expect(backend.sent('POST')).toHaveLength(1);
+    answer(ACCEPTED);
+    await wait();
+    expect(last().textContent).toContain('accepted · ORDER 4 · SEQUENCE 4');
+    expect(Number(field('Client id').value)).toBeGreaterThan(Number(first));
+  });
+
+  it('lists the fills as the core reports them', async () => {
+    await useAccount();
+    expect(rows(FILLS)[0]).toEqual(['NO FILLS']);
+    backend.routes[NEW] = [200, { sequence: 2, reports: [
+      { ...accepted, order_id: 2 }, { kind: 'fill', account: 7, client_id: 1, order_id: 2, price: '100.05', quantity: 2, remaining: 1 }] }];
+    await sendOrder('100.10', '3');
+    expect(rows(FILLS)[0]).toEqual(['2', '2', '100.05', '2', '1']);
+  });
+});
+
+describe('/trade: working orders are what GET /orders says', () => {
+  it('asks for no orders before an account is set', () => {
+    expect(rows(WORKING)).toEqual([['NO DATA · SET AN ACCOUNT']]);
+    expect(backend.sent('GET /api/orders')).toHaveLength(0);
+  });
+
+  it('reads them after each command, and never adds an order by itself', async () => {
+    await useAccount();
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+    backend.routes[NEW] = ACCEPTED;
+    await sendOrder(); // accepted, but the core lists no order: another order took it at once
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+    setOrders({ ...ORDER, remaining: 1 });
+    await sendOrder();
+    expect(rows(WORKING)[0].slice(0, 6)).toEqual(['4', '3', 'BUY', '100.00', '3', '1']);
+  });
+
+  it('reads them every 2 seconds, and stops when the page closes', async () => {
+    await useAccount();
+    setOrders(ORDER);
+    await wait(2000);
+    expect(rows(WORKING)[0][0]).toBe('4');
+    const count = backend.sent(ORDERS).length;
+    fireEvent.keyDown(window, { key: '2' });
+    await wait(20000);
+    expect(backend.sent(ORDERS)).toHaveLength(count);
+  });
+
+  it('marks the last known orders as not current when a read fails', async () => {
+    setOrders(ORDER);
+    await useAccount();
+    expect(screen.queryByText(/NOT CURRENT/)).toBeNull();
+    delete backend.routes[ORDERS];
+    await wait(2000);
+    expect(screen.getByText('ACCOUNT 7 · LAST KNOWN ORDERS, NOT CURRENT · NO ANSWER')).toBeTruthy();
+    expect(panel(WORKING).querySelector('tbody tr')!.className).toBe('stale');
+    setOrders();
+    await wait(2000);
+    expect(screen.queryByText(/NOT CURRENT/)).toBeNull();
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+  });
+
+  it('drops an answer that was asked for before a command', async () => {
+    await useAccount();
+    let late = (_: [number, unknown]) => {};
+    backend.routes[ORDERS] = new Promise((resolve) => { late = resolve; });
+    await wait(2000); // this read hangs
+    setOrders();
+    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = ACCEPTED;
+    backend.routes[NEW] = ACCEPTED;
+    await sendOrder();
+    late([200, { account: 7, orders: [ORDER] }]);
+    await wait();
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+  });
+
+  it('forgets the orders of the account before', async () => {
+    setOrders(ORDER);
+    await useAccount();
+    backend.routes['GET /api/orders?account=8'] = NEVER;
+    type('Account', '8');
+    await press('Use account');
+    expect(rows(WORKING)).toEqual([['NO DATA · LOADING']]);
+  });
+});
+
+describe('/trade: cancel and amend', () => {
+  beforeEach(async () => {
+    setOrders(ORDER);
+    await useAccount();
+  });
+
+  it('cancels the order of the row', async () => {
+    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = [200, { sequence: 7, reports: [{ ...accepted, kind: 'cancelled', remaining: 0 }] }];
+    setOrders();
+    await press('Cancel order 4');
+    expect(backend.sent('DELETE')).toHaveLength(1);
+    expect(backend.sent('DELETE')[0].body).toBeUndefined();
+    expect(last().textContent).toContain('cancelled · ORDER 4 · SEQUENCE 7');
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+  });
+
+  it('amends the price, as text, and the total quantity', async () => {
+    backend.routes['PATCH /api/orders/4'] = [200, { sequence: 6, reports: [{ ...accepted, kind: 'amended' }] }];
+    await press('Amend order 4');
+    expect(field('New price of order 4').value).toBe('100.00');
+    expect(field('New total quantity of order 4').value).toBe('3');
+    type('New price of order 4', '100.010');
+    await press('Send amend of order 4');
+    expect(backend.sent('PATCH')[0].body).toBe('{"symbol":"DEMO","account":7,"price":"100.010","quantity":3}');
+    expect(screen.queryByLabelText('New price of order 4')).toBeNull();
+  });
+
+  it('shows why a cancel was refused, word for word', async () => {
+    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = [422, { error: 'already_terminal', message: 'rejected by the core; see reports', sequence: 8, reports: [] }];
+    await press('Cancel order 4');
+    expect(rows(REJECTS)[0]).toEqual(['CANCEL order 4', 'REJECTED', 'already_terminal', 'rejected by the core; see reports', '8']);
+  });
+});
+
+describe('/trade: a command that the core did not take can be sent again', () => {
+  it.each([['overload', OVERLOAD], ['rate_limited', LIMITED]])('%s: the same command with the same client id', async (reason, reply) => {
+    await useAccount();
+    backend.routes[NEW] = reply;
+    const clientId = field('Client id').value;
+    await sendOrder();
+    expect(rows(REJECTS)[0].slice(1, 3)).toEqual(['NOT TAKEN', reason]);
+    expect(field('Client id').value).toBe(clientId);
+    backend.routes[NEW] = ACCEPTED;
+    await press('Send again');
+    const [first, second] = backend.sent('POST').map((c) => c.body);
+    expect(second).toBe(first);
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+  });
+});
+
+describe('/trade: a result that is not known', () => {
+  it.each([
+    ['504 report_timeout', TIMEOUT, 'report_timeout'],
+    ['500 internal_error', [500, { error: 'internal_error', message: 'internal error' }] as [number, unknown], 'internal_error'],
+    ['502 from the proxy', [502, 'bad gateway'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 502'],
+    ['503 that is not overload', [503, 'unavailable'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 503'],
+    ['200 without reports', [200, '<!doctype html>'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 200'],
+    ['no answer', NEVER, 'NO ANSWER'],
+  ])('%s: says so, offers no retry, keeps the client id and reads the orders', async (_, reply, reason) => {
+    await useAccount();
+    backend.routes[NEW] = reply;
+    const clientId = field('Client id').value;
+    setOrders(ORDER);
+    await sendOrder();
+    await wait(10000);
+    expect(last().textContent).toContain('RESULT NOT KNOWN');
+    expect(last().className).toMatch(/warn/);
+    expect(rows(REJECTS)[0].slice(1, 3)).toEqual(['RESULT NOT KNOWN', reason]);
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    expect(field('Client id').value).toBe(clientId); // so a second send cannot make a second order
+    expect(rows(WORKING)[0][0]).toBe('4');
+  });
+
+  it('has a button for a new client id, for an order that is new on purpose', async () => {
+    await useAccount();
+    backend.routes[NEW] = TIMEOUT;
+    const clientId = field('Client id').value;
+    await sendOrder();
+    await press('New id');
+    expect(Number(field('Client id').value)).toBeGreaterThan(Number(clientId));
+  });
+
+  it('is still there after the user leaves the page, also when the answer comes in between', async () => {
+    await useAccount();
+    let answer = (_: [number, unknown]) => {};
+    backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
+    await sendOrder();
+    fireEvent.keyDown(window, { key: '2' });
+    answer(TIMEOUT);
+    await wait();
+    setOrders(ORDER);
+    fireEvent.keyDown(window, { key: '3' });
+    await wait();
+    expect(last().textContent).toContain('RESULT NOT KNOWN');
+    expect(field('Account').value).toBe('7');
+    expect(rows(WORKING)[0][0]).toBe('4');
+  });
+});

@@ -1,14 +1,175 @@
+import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import Panel from '../Panel';
+import { problem } from '../api';
+import { Choice, Field, INTEGER } from '../form';
+import { desk, type Order, type Result } from '../trade';
+
+const LABEL = { done: '', rejected: 'REJECTED', retry: 'NOT TAKEN', unknown: 'RESULT NOT KNOWN' };
+const kinds = (r: Result) => r.reports.map((p) => (p.reason ? `${p.kind} (${p.reason})` : p.kind)).join(', ');
+
+// What the user needs to know after the backend's own words.
+function advice({ outcome, answer, command }: Result): string {
+  if (outcome === 'retry') return ' · Nothing reached the core. The same command is safe to send again.';
+  if (outcome !== 'unknown') return '';
+  const state = answer.status === 504 && answer.body?.error === 'report_timeout'
+    ? 'The core has the command, but its report did not arrive in time.' : 'The command may have reached the core.';
+  const id = command.method === 'POST' ? ' The client id stays, so the core refuses a second copy of this order.' : '';
+  return ` · ${state} Read the working orders before you do anything else.${id}`;
+}
+
+function LastCommand({ result, pending }: { result?: Result; pending?: string }) {
+  let text = 'NO COMMAND SENT';
+  if (pending) text = `SENDING · ${pending}`;
+  else if (result) {
+    const { command, outcome, reports, answer } = result;
+    text = `${command.text} · ` + (outcome === 'done'
+      ? `${kinds(result)} · ORDER ${reports[0].order_id} · SEQUENCE ${answer.body?.sequence}`
+      : `${LABEL[outcome]} · ${problem(answer)}${advice(result)}`);
+  }
+  const warn = !pending && result && result.outcome !== 'done';
+  return <p role="status" aria-label="Last command" className={warn ? 'warn' : pending || !result ? 'stale' : undefined}>{text}</p>;
+}
+
+// Command, result, reason, message, sequence. The reason and the message are the backend's, unchanged.
+function rejectRows(r: Result): (string | number | undefined)[][] {
+  const { error, message, sequence } = (r.answer.body ?? {}) as { error?: string; message?: string; sequence?: number };
+  if (r.outcome !== 'done') return [[r.command.text, LABEL[r.outcome], error ?? problem(r.answer), message, sequence]];
+  return r.reports.filter((p) => p.reason).map((p) => [r.command.text, p.kind, p.reason, '', sequence]);
+}
 
 export default function Trade() {
+  const { symbol, account, clientId, orders, current, cause, pending, results } = useSyncExternalStore(desk.subscribe, desk.getView);
+  const [type, setType] = useState('limit');
+  const [amending, setAmending] = useState<number>();
+  const blocked = pending !== undefined || account === undefined;
+  const retry = results[0]?.outcome === 'retry' ? results[0].command : undefined;
+
+  const use = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    desk.use(String(form.get('symbol')), Number(form.get('account')));
+  };
+
+  const order = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (blocked) return;
+    const { side, tif, price, quantity } = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+    desk.send({
+      text: `NEW ${side} ${quantity} ${type}${type === 'limit' ? ` ${price}` : ''}, account ${account}, client id ${clientId}`,
+      method: 'POST',
+      path: '/api/orders',
+      // The price goes out as the text that was typed: a number could change it.
+      json: { symbol, account, client_id: Number(clientId), side, type, tif, ...(type === 'limit' && { price }), quantity: Number(quantity) },
+    });
+  };
+
+  const cancel = (id: number) => desk.send({
+    text: `CANCEL order ${id}`,
+    method: 'DELETE',
+    path: `/api/orders/${id}?symbol=${encodeURIComponent(symbol)}&account=${account}`,
+  });
+
+  const amend = (e: FormEvent<HTMLFormElement>, id: number) => {
+    e.preventDefault();
+    if (blocked) return;
+    const { price, quantity } = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+    setAmending(undefined);
+    desk.send({
+      text: `AMEND order ${id} to ${quantity} at ${price}`,
+      method: 'PATCH',
+      path: `/api/orders/${id}`,
+      json: { symbol, account, price, quantity: Number(quantity) },
+    });
+  };
+
+  const working = (o: Order) => {
+    const id = o.order_id;
+    const form = `amend-${id}`;
+    const open = amending === id;
+    return (
+      <tr key={id} className={current ? undefined : 'stale'}>
+        <td>{id}</td>
+        <td>{o.client_id}</td>
+        <td className={current ? (o.side === 'buy' ? 'bid' : 'ask') : undefined}>{o.side.toUpperCase()}</td>
+        <td>{open ? <input form={form} name="price" aria-label={`New price of order ${id}`} defaultValue={o.price} required autoFocus inputMode="decimal" size={10} /> : o.price}</td>
+        <td>{open ? <input form={form} name="quantity" aria-label={`New total quantity of order ${id}`} defaultValue={o.quantity} required {...INTEGER} size={8} /> : o.quantity}</td>
+        <td>{o.remaining}</td>
+        <td className="acts">
+          {open && (
+            <form id={form} onSubmit={(e) => amend(e, id)}>
+              <button className="act" disabled={blocked} aria-label={`Send amend of order ${id}`}>Send</button>
+            </form>
+          )}
+          <button type="button" className="act" disabled={blocked} onClick={() => setAmending(open ? undefined : id)}
+            aria-label={open ? `Close amend of order ${id}` : `Amend order ${id}`}>{open ? 'Close' : 'Amend'}</button>
+          <button type="button" className="act" disabled={blocked} onClick={() => cancel(id)} aria-label={`Cancel order ${id}`}>Cancel</button>
+        </td>
+      </tr>
+    );
+  };
+
+  const fills = results.flatMap((r) => r.reports.filter((p) => p.kind === 'fill').map((p, i) => (
+    <tr key={`${r.n}-${i}`}>
+      <td>{r.answer.body?.sequence as number}</td><td>{p.order_id}</td><td>{p.price}</td><td>{p.quantity}</td><td>{p.remaining}</td>
+    </tr>
+  )));
+  const rejects = results.flatMap((r) => rejectRows(r).map((cells, i) => (
+    <tr key={`${r.n}-${i}`} className={r.outcome === 'unknown' ? 'warn' : undefined}>
+      {cells.map((c, j) => <td key={j} className={j === 3 ? 'text' : undefined}>{c}</td>)}
+    </tr>
+  )));
+
   return (
     <section>
       <h1>Trade</h1>
+      <div className="bar">
+        <LastCommand result={results[0]} pending={pending?.text} />
+        {retry && !pending && <button type="button" className="act" onClick={() => desk.send(retry)}>Send again</button>}
+      </div>
+      {orders && (
+        <p className={current ? 'feed' : 'feed warn'}>
+          ACCOUNT {account} · {current ? 'ORDERS CURRENT, READ EVERY 2 SECONDS' : `LAST KNOWN ORDERS, NOT CURRENT · ${cause}`}
+        </p>
+      )}
       <div className="grid">
-        <Panel title="Order entry" cols={['Field', 'Value']} pending="T24 order-entry simulator" />
-        <Panel title="Working orders" cols={['Order', 'Side', 'Price', 'Qty', 'Filled', 'State']} pending="T24" />
-        <Panel title="Fills" cols={['Time', 'Order', 'Price', 'Qty']} pending="T24" />
-        <Panel title="Rejects" cols={['Time', 'Order', 'Reason']} pending="T24" />
+        <form onSubmit={use}>
+          <Panel title="Who trades" cols={['Field', 'Value']}>
+            <Field label="Symbol" name="symbol" defaultValue={symbol} />
+            <Field label="Account" name="account" defaultValue={account} {...INTEGER} />
+            <tr><td /><td><button className="act" disabled={pending !== undefined}>Use account</button></td></tr>
+          </Panel>
+        </form>
+        <form onSubmit={order}>
+          <Panel title="Order entry" cols={['Field', 'Value']}>
+            <Choice label="Side" name="side" options={['buy', 'sell']} />
+            <Choice label="Type" options={['limit', 'market']} value={type} onChange={(e) => setType(e.target.value)} />
+            <Choice label="Time in force" name="tif" options={['gtc', 'ioc', 'fok']} />
+            <Field label="Price" name="price" inputMode="decimal" disabled={type === 'market'} />
+            <Field label="Quantity" name="quantity" {...INTEGER} />
+            <Field label="Client id" value={clientId} onChange={(e) => desk.setClientId(e.target.value)} {...INTEGER} />
+            <tr>
+              <td />
+              <td className="acts">
+                <button className="act" disabled={blocked}>Send order</button>
+                <button type="button" className="act" disabled={pending !== undefined} onClick={desk.newClientId}>New id</button>
+              </td>
+            </tr>
+          </Panel>
+        </form>
+        <Panel title="Working orders" wide cols={['Order', 'Client id', 'Side', 'Price', 'Total qty', 'Remaining', 'Actions']} pending={cause}>
+          {orders?.length === 0 ? <tr><td colSpan={7} className="stale">NO WORKING ORDERS</td></tr> : orders?.map(working)}
+        </Panel>
+        <Panel title="Fills of this page's commands" wide cols={['Sequence', 'Order', 'Price', 'Qty', 'Remaining']}>
+          {fills.length > 0 ? fills : <tr><td colSpan={5} className="stale">NO FILLS</td></tr>}
+          <tr>
+            <td colSpan={5} className="text stale">
+              A later order can fill a resting order. The core does not report that fill here yet: read Remaining in the working orders.
+            </td>
+          </tr>
+        </Panel>
+        <Panel title="Rejects and unknown results" wide cols={['Command', 'Result', 'Reason', 'Message', 'Sequence']}>
+          {rejects.length > 0 ? rejects : <tr><td colSpan={5} className="stale">NONE</td></tr>}
+        </Panel>
       </div>
     </section>
   );

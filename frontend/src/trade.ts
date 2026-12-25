@@ -1,0 +1,100 @@
+import { problem, refused, request, type Answer } from './api';
+
+// State of the /trade page (T24). Contract: docs/api.md. It lives outside the page, like the feed, so the answer
+// to a command is not lost when the user leaves the page before it comes.
+export type Order = {
+  order_id: number; client_id: number; side: 'buy' | 'sell'; price: string; quantity: number; remaining: number;
+};
+type Report = { kind: string; order_id: number; price?: string; quantity: number; remaining: number; reason?: string };
+export type Command = { text: string; method: 'POST' | 'PATCH' | 'DELETE'; path: string; json?: unknown };
+// retry: nothing reached the core, so the same command can go again. unknown: the core may run it, now or later.
+type Outcome = 'done' | 'rejected' | 'retry' | 'unknown';
+export type Result = { n: number; command: Command; outcome: Outcome; answer: Answer; reports: Report[] };
+
+type View = {
+  symbol: string;
+  account?: number;
+  clientId: string; // of the next new order
+  orders?: Order[];
+  current: boolean; // false: the orders can have changed since they were read
+  cause: string; // why there are no current orders
+  pending?: Command;
+  results: Result[]; // newest first
+};
+
+const READ_MS = 2000;
+const READ_TIMEOUT_MS = 3000;
+const KEPT = 100; // results
+
+function outcome({ status, body }: Answer, reports: Report[]): Outcome {
+  if (status === 200 && reports.length > 0) return 'done';
+  if ((status === 503 && body?.error === 'overload') || (status === 429 && body?.error === 'rate_limited')) return 'retry';
+  return refused({ status, body }) ? 'rejected' : 'unknown';
+}
+
+class Desk {
+  private listeners = new Set<() => void>();
+  private reads = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private view: View = {
+    symbol: 'DEMO', clientId: String(Date.now()), current: false, cause: 'SET AN ACCOUNT', results: [],
+  };
+
+  // For useSyncExternalStore: the orders are read while the page is open.
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    if (this.listeners.size === 1) this.read();
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size > 0) return;
+      this.stop();
+      this.set({ current: false });
+    };
+  };
+  getView = () => this.view;
+
+  use(symbol: string, account: number) {
+    this.set({ symbol, account, orders: undefined, current: false, cause: problem() });
+    this.read();
+  }
+
+  setClientId = (clientId: string) => this.set({ clientId });
+  newClientId = () => this.setClientId(String(Math.max(Date.now(), Number(this.view.clientId) + 1)));
+
+  async send(command: Command) {
+    if (this.view.pending) return;
+    this.stop();
+    this.set({ pending: command, current: false, cause: problem() });
+    const answer = await request(command.method, command.path, { json: command.json });
+    const reports = Array.isArray(answer.body?.reports) ? (answer.body.reports as Report[]) : [];
+    const result = { n: (this.view.results[0]?.n ?? 0) + 1, command, outcome: outcome(answer, reports), answer, reports };
+    this.set({ pending: undefined, results: [result, ...this.view.results].slice(0, KEPT) });
+    // After any other outcome the id stays: a second send is then refused as a duplicate, never a second order.
+    if (command.method === 'POST' && (result.outcome === 'done' || result.outcome === 'rejected')) this.newClientId();
+    this.read();
+  }
+
+  // Drops the read that is open, so an answer from before a command never passes for the state after it.
+  private stop() {
+    clearTimeout(this.timer);
+    this.reads++;
+  }
+
+  private async read() {
+    this.stop();
+    const n = this.reads;
+    if (this.view.account === undefined || this.view.pending || this.listeners.size === 0) return;
+    const answer = await request('GET', `/api/orders?account=${this.view.account}`, { timeout: READ_TIMEOUT_MS });
+    if (n !== this.reads) return;
+    const orders = answer.status === 200 ? answer.body?.orders : undefined;
+    this.set(Array.isArray(orders) ? { orders, current: true } : { current: false, cause: problem(answer) });
+    this.timer = setTimeout(() => this.read(), READ_MS);
+  }
+
+  private set(change: Partial<View>) {
+    this.view = { ...this.view, ...change };
+    this.listeners.forEach((listener) => listener());
+  }
+}
+
+export const desk = new Desk();

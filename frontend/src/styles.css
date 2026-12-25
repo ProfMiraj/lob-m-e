@@ -70,6 +70,14 @@ button.act, .panel button.act {
 button.act:hover { border-color: var(--info); }
 button.act:disabled, .panel button.act:disabled { color: var(--stale); border-color: var(--line); cursor: default; }
 
+.grid > form { display: contents; }
+.bar p { margin: 0; }
+.panel input, .panel select {
+  font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); padding: 1px 4px; max-width: 100%;
+}
+.panel input:disabled { color: var(--stale); background: var(--panel); }
+.acts, .acts form { display: flex; gap: 4px; }
+
 /* /benchmarks (T24): the file and the book, then right-aligned figures. */
 .figures { grid-column: 1 / -1; }
 .figures th:nth-child(n+3), .figures td:nth-child(n+3) { text-align: right; }
