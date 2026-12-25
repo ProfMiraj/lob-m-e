@@ -337,10 +337,16 @@ def main() -> None:
         listen = re.fullmatch(r"(.+):([0-9]{1,5})", env.get("LOB_OPS_LISTEN", "127.0.0.1:8000"))
         if not listen or int(listen[2]) > 65535:  # no error shows a value: it can be a token, in the wrong variable
             raise ValueError("LOB_OPS_LISTEN must be host:port")
-        core_url = env.get("LOB_CORE_URL", "http://core:8080")
-        gateway = CoreGateway(core_url, env.get("LOB_OPS_SYMBOL", "DEMO"))
+        core_url, symbol = env.get("LOB_CORE_URL", "http://core:8080"), env.get("LOB_OPS_SYMBOL", "DEMO")
+        if not symbol.strip():
+            raise ValueError("LOB_OPS_SYMBOL must name an instrument")
+        gateway = CoreGateway(core_url, symbol)
         if not env.get("LOB_OPS_DB"):
             raise ValueError("LOB_OPS_DB must name the file of the approval queue")
+        try:
+            tools._append(b"")  # each step of a line, without a line
+        except OSError as e:
+            raise ValueError(f"LOB_OPS_AUDIT_LOG must name a file that the service can write: {e.strerror}") from None
         store = Store(env["LOB_OPS_DB"])
         queue = hitl.Queue(tools.HttpBackend(core_url), gateway, retrieval.Index(retrieval.load_corpus()),
                            drafter.from_env(store), store)
