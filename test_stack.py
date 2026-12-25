@@ -102,6 +102,18 @@ class Feed:
             self.read()
 
 
+def check_the_checks(env, port):
+    """An old Python, an empty PATH and a port that is taken: one answer names all of them, and nothing starts."""
+    with tempfile.TemporaryDirectory() as empty, socket.create_server(("127.0.0.1", port)):
+        run = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.version_info = (3, 9); import run; run.main()"],
+                             cwd=ROOT, env={**env, "PATH": empty}, capture_output=True, text=True, timeout=30)
+    assert run.returncode == 1 and run.stdout == "", run
+    assert re.findall(r"^(Python 3.11 or later is needed|\w+ is missing|The core needs 127.0.0.1:\d+)", run.stderr, re.M) == [
+        "Python 3.11 or later is needed", "cmake is missing", "node is missing", "npm is missing",
+        f"The core needs 127.0.0.1:{port}"], run.stderr
+    print("ok 0: run.py names each missing tool and the port that is taken")
+
+
 def test(lob_core, folder):
     core, ops, pages = free_ports(3)
     # No setting of the caller, and no key: a test never calls the language model.
@@ -109,6 +121,7 @@ def test(lob_core, folder):
     env |= {"LOB_LISTEN": f"127.0.0.1:{core}", "LOB_OPS_LISTEN": f"127.0.0.1:{ops}", "LOB_PAGES_LISTEN": f"127.0.0.1:{pages}",
             "LOB_LOG_DIR": f"{folder}/log", "LOB_SNAPSHOT_DIR": f"{folder}/snapshots",
             "LOB_OPS_DB": f"{folder}/queue.sqlite3", "LOB_OPS_AUDIT_LOG": f"{folder}/audit.log"}
+    check_the_checks(env, core)
     stack = Stack(env, lob_core)
     try:
         if lob_core:
