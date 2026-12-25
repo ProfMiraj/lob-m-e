@@ -269,9 +269,9 @@ def test_a_bad_setting_stops_the_start_without_its_value(service):
                          ({"LOB_OPS_LISTEN": "127.0.0.1:65536"}, "LOB_OPS_LISTEN must be host:port"),
                          ({"LOB_OPS_LISTEN": ":0"}, "LOB_OPS_LISTEN must be host:port"),  # no host would mean every address
                          ({"LOB_OPS_LLM_DAILY_CALLS": secret}, "LOB_OPS_LLM_DAILY_CALLS must be"),
-                         ({}, "database is locked")]:  # the last: a second service on the same queue
-        if "LOB_OPS_LLM_DAILY_CALLS" in change:  # the queue opens before this check
-            change = {**change, "LOB_OPS_DB": ":memory:"}
+                         ({"LOB_OPS_LISTEN": service.url[7:].removesuffix("/ops-api")}, "Address already in use"),
+                         ({"LOB_OPS_DB": service.env["LOB_OPS_DB"]}, "database is locked")]:  # a second service
+        change = {"LOB_OPS_DB": ":memory:", **change}
         run = subprocess.run([sys.executable, "-m", "lob_ops.service"], cwd=OPS, env={**service.env, **change},
                              capture_output=True, text=True, timeout=20)
         assert run.returncode == 1 and text in run.stderr and run.stderr.count("\n") == 1  # one line, no traceback

@@ -272,11 +272,11 @@ class Server(socketserver.ThreadingTCPServer):
     request_queue_size = 32
 
     def __init__(self, address: tuple[str, int], queue: hitl.Queue, people: dict[str, bytes]):
-        super().__init__(address, Handler)
         self.queue, self.people = queue, people
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._counts: Counter[str] = Counter()
         self._counts_lock, self._logged_at = threading.Lock(), time.monotonic()
+        super().__init__(address, Handler)  # last: it calls server_close if the address is in use
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._slots.acquire(blocking=False):  # refuse at once: a queue of strangers would only grow
