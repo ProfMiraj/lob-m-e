@@ -71,11 +71,18 @@ def test_the_connection_goes_to_the_address_of_the_url(monkeypatch, url, address
     "http://my core:8080", "http://core ", "http://core:8080 ", "http://co\tre", "http://co\nre", "http://co\r\nre", "http://core\x00",
     "http://core\x7f", "http://core\u00a0", "http://core/a b", "http://core/a\tb", "http://core/a\nb", "http://core/\x1b",
     "http://core/\x85", "http://core/\u2003", "http://core/ \n",
+    "http://a..b:8080", "http://.core", "http://core..", "http://" + "a" * 64, "http://a." + "b" * 64 + ".c",  # no name can look so
 ])
-def test_a_core_url_with_white_space_or_a_control_character_is_refused(url):
+def test_a_core_url_with_white_space_a_control_character_or_a_wrong_host_is_refused(url):
     with pytest.raises(ValueError) as e:
         check_url(url)
-    assert str(e.value) == "the core URL must be http(s)://host[:port]"  # and not the value
+    assert type(e.value) is ValueError and str(e.value) == "the core URL must be http(s)://host[:port]"  # and not the value
+
+
+@pytest.mark.parametrize("host", ["core", "core.", "my_core", "a" * 63, "core.example.com", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"])
+def test_a_host_that_a_connection_can_use_is_accepted(host):
+    check_url(f"http://{host}")
+    check_url(f"http://{host}:8080/")
 
 
 @pytest.mark.parametrize("end", ["\n", "\r\n", "/\n"])

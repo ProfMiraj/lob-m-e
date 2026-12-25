@@ -428,6 +428,7 @@ def test_a_bad_setting_stops_the_start_without_its_value(service, tmp_path):
                          ({"LOB_OPS_SYMBOL": ""}, "LOB_OPS_SYMBOL must name"), ({"LOB_OPS_SYMBOL": " \t "}, "LOB_OPS_SYMBOL must name"),
                          ({"LOB_CORE_URL": f"http://{secret} core:8080"}, "core URL must be"),
                          ({"LOB_CORE_URL": f"http://core/{secret} x"}, "core URL must be"),
+                         ({"LOB_CORE_URL": f"http://{secret}..core"}, "core URL must be"),
                          ({"LOB_OPS_DB": both, "LOB_OPS_AUDIT_LOG": both}, two), ({"LOB_OPS_DB": log}, two),
                          ({"LOB_OPS_DB": str(link)}, two), ({"LOB_OPS_DB": queue, "LOB_OPS_AUDIT_LOG": queue}, two),
                          ({"LOB_OPS_AUDIT_LOG": ""}, "LOB_OPS_AUDIT_LOG must name a file that the service can write"),

@@ -60,7 +60,8 @@ def check_url(url: str) -> None:
     """Stops the start, not the first request. The error does not show the value: it can hold a password."""
     try:
         parts = urllib.parse.urlsplit(url)
-        good = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+        # encode: a connection does this first, and it raises UnicodeError, a ValueError, for a host such as a..b.
+        good = parts.scheme in ("http", "https") and (parts.hostname or "").encode("idna") and parts.port != 0
         # In the value itself: urlsplit removes a tab and a line end. One line end after it can come from a file.
         good = good and not _BLANK_OR_CONTROL.search(url.lstrip().rstrip("\r\n"))
     except ValueError:

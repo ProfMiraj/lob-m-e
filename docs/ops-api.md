@@ -610,7 +610,7 @@ DELETE /api/orders/2?symbol=DEMO
 | `LOB_OPS_DB` | The file of the queue. Required. |
 | `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. It must be another file than the queue. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. The host is required: `:8000` stops the start. For every IPv4 address, write `0.0.0.0:8000`. |
-| `LOB_CORE_URL` | The core, default `http://core:8080`. White space or a control character in it stops the start. A line end after it does not. |
+| `LOB_CORE_URL` | The core, default `http://core:8080`. White space, a control character or a host name in a wrong form (`a..b`, or a part of more than 63 characters) stops the start. A line end after the URL does not. |
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every approved cancel, default `DEMO`. The order routes do not use it: there, the request names the instrument. The core has one instrument for each process, and an action names only the order id. An empty value, or one of only white space, stops the start. But the start does not ask the core: with an instrument that the core does not have, the service starts, and each approved cancel is `rejected` with `invalid_instrument`. |
 
