@@ -94,7 +94,8 @@ values above. The decision rule and the limits are in the
 
 | Missing today | Issue |
 |---|---|
-| A login for the orders of the pages, and a limit for each client. The ops service has order routes with a login and an owner check ([docs/ops-api.md](docs/ops-api.md)), but no page uses them yet. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
+| A login for the orders of the pages, and a limit for each person. The ops service has order routes with a login, an owner check and a limit of 10 order commands in any second for each person ([docs/ops-api.md](docs/ops-api.md)), but no page uses them yet. So any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
+| A limit for each person on open orders and on connections. Also on the order routes, one person can fill the list of open orders, or hold all connections of the ops service | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
 | In CI: a page in a browser, the page server of `run.py`, `/ws/` through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |

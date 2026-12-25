@@ -313,7 +313,7 @@ Then show the verdict table in [the report that compares Book A and Book B](benc
 
 > "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
 
-> "Still to come: a machine in the cloud, a login for orders and a limit for each client. Today any client can send an order for any account, so this is a demo and not a venue."
+> "Still to come: a machine in the cloud, and pages that send their orders with a login. The Python service has the login, the owner check and a limit for each person, but the pages do not use them yet. Today any client can send an order for any account, so this is a demo and not a venue."
 
 At the end, press Ctrl-C in the terminals C, D and E. The engine writes a line with `"event":"stopped"` and its last sequence.
 
