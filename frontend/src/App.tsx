@@ -1,4 +1,5 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { FEED_TEXT, feed } from './feed';
 import Overview from './pages/Overview';
 import Book from './pages/Book';
 import Trade from './pages/Trade';
@@ -33,6 +34,12 @@ function onNavClick(e: MouseEvent, path: string) {
   go(path);
 }
 
+// Its own component, so a price update does not re-render the current page.
+function FeedStatus() {
+  const status = useSyncExternalStore(feed.subscribe, () => feed.getView().status);
+  return <span role="status" className={status === 'live' ? undefined : 'stale'}>{FEED_TEXT[status]}</span>;
+}
+
 export default function App() {
   const [path, setPath] = useState(window.location.pathname);
   useEffect(() => {
@@ -63,7 +70,7 @@ export default function App() {
             </a>
           ))}
         </nav>
-        <span className="stale">FEED NOT CONNECTED</span>
+        <FeedStatus />
       </header>
       <main><current.Page /></main>
       <footer className="statusbar">

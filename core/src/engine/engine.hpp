@@ -9,8 +9,8 @@
 #include <unordered_map>
 #include <vector>
 #include "gateway/gateway.hpp"
-#include "lob/risk.hpp"
 #include "log/event_log.hpp"
+#include "log/snapshot.hpp"
 namespace lob::engine {
 // What an order's owner is told, derived from one event. A Trade gives two, aggressor first.
 enum class ReportKind : std::uint8_t { Accepted, Rejected, Fill, Cancelled, Amended, Expired };
@@ -33,11 +33,12 @@ using ReportSink = std::function<void(const ExecutionReport&)>;
 
 class Engine {
  public:
-  // Opens the event log at log_file and starts the matching thread. Throws what
-  // eventlog::Writer throws, and std::runtime_error if the log already holds records: resuming
-  // order ids and sequences from a log is recovery (T12).
+  // Opens the event log at log_file and starts the matching thread from state: the default for a
+  // new log, recovery::recover's for one that holds records (T12). With a snapshot_file, the
+  // thread replaces it as the log grows (design-doc/02 6.4). Throws what eventlog::Writer throws,
+  // and std::runtime_error if state does not cover the whole log.
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
-         ReportSink sink);
+         ReportSink sink, snapshot::State state = {}, std::filesystem::path snapshot_file = {});
   ~Engine() { stop(); }
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
@@ -47,7 +48,7 @@ class Engine {
   void stop();
   // The last order id issued (ids are 1, 2, 3...: one per NewOrder, rejected ones included).
   // Read it only after stop().
-  OrderId last_id() const { return last_id_; }
+  OrderId last_id() const { return state_.last_id; }
 
  private:
   struct Owner {
@@ -63,9 +64,8 @@ class Engine {
   gateway::CommandRing& ring_;
   eventlog::Writer log_;
   ReportSink sink_;
-  MapBook book_;
-  RiskState risk_;
-  OrderId last_id_{0};
+  snapshot::State state_;  // book, risk state, last order id, and the log record they stand at
+  std::filesystem::path snapshot_file_;
   std::unordered_map<OrderId, Owner> owners_;  // orders still open: events name only their id
   std::vector<Event> events_;                  // of the command being processed
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit

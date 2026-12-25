@@ -1,12 +1,15 @@
-// T04 acceptance: the matching loop (lob::match over Book A). Scenario tests, with the invariant
-// checker (T07) and the T04 checks run after every command.
+// T04 acceptance: the matching loop (lob::match). Scenario tests, with the invariant checker (T07)
+// and the T04 checks run after every command. T20: every scenario runs on Book A and on Book B.
 #include <cstdio>
 #include <variant>
 #include <vector>
+#include "books.hpp"
 #include "check.hpp"
 #include "lob/invariants.hpp"
 #include "lob/matching.hpp"
 using namespace lob;
+// The checker runs after every command here: without the switch it would check nothing.
+static_assert(kInvariants, "core test targets build with LOB_INVARIANTS=1");
 namespace {
 constexpr auto kBuy = Side::Buy;
 constexpr auto kSell = Side::Sell;
@@ -35,8 +38,9 @@ const OrderCancelled* cancelled(const std::vector<Event>& es) {
 // Submits commands in sequence order (order id = sequence, so ids follow arrival) and checks,
 // after each one: the general invariants (lob/invariants.hpp, T07), then every T04 clause on this
 // command's events.
+template <class B>
 struct Venue {
-  MapBook book;
+  B book = test::make_book<B>();
   InvariantChecker invariants;
   Sequence seq = 0;
 
@@ -55,6 +59,8 @@ struct Venue {
     const OrderId id = c.sequence;
     const bool buy = c.side == kBuy;
     CHECK(std::holds_alternative<OrderAccepted>(out.front()));
+    // Ties the checker's conservation (traded + cancelled + resting) to the command's quantity.
+    CHECK(std::get<OrderAccepted>(out.front()).order.quantity == c.quantity);
     const Trade* last = nullptr;
     Quantity filled = 0;
     for (const Event& e : out) {
@@ -88,8 +94,9 @@ struct Venue {
 };
 
 // Clause 1, price-time priority, and the resting price: a buy sweeping several ask levels.
+template <class B>
 void price_time_priority() {
-  Venue v;
+  Venue<B> v;
   v.submit(kSell, kLimit, kGtc, 101, 2);  // id 1
   v.submit(kSell, kLimit, kGtc, 102, 4);  // id 2
   v.submit(kSell, kLimit, kGtc, 101, 3);  // id 3: same price as id 1, later
@@ -113,8 +120,9 @@ void price_time_priority() {
 
 // Clause 2, no over-fill and quantity conserved, through partial fills: a GTC remainder rests,
 // an IOC remainder is cancelled, and a filled resting order leaves the book.
+template <class B>
 void partial_fills_conserve_quantity() {
-  Venue v;
+  Venue<B> v;
   v.submit(kSell, kLimit, kGtc, 100, 3);           // id 1
   auto es = v.submit(kBuy, kLimit, kGtc, 101, 5);  // id 2: 3 fill, 2 rest at 101
   CHECK(fills(es) == (std::vector<Fill>{{1, 100, 3}}) && !v.book.find(1));
@@ -132,8 +140,9 @@ void partial_fills_conserve_quantity() {
 }
 
 // Clause 3: a market order's remainder is cancelled, whatever its time in force; it never rests.
+template <class B>
 void market_remainder_never_rests() {
-  Venue v;
+  Venue<B> v;
   auto es = v.submit(kBuy, kMarket, kGtc, 0, 10);  // id 1: empty book
   CHECK(es.size() == 2 && cancelled(es) && cancelled(es)->remaining == 10 && v.book.size() == 0);
 
@@ -148,11 +157,16 @@ void market_remainder_never_rests() {
   CHECK(fills(es) == (std::vector<Fill>{{5, 90, 3}}) && !cancelled(es));
   CHECK(v.book.find(5)->remaining == 1 && !v.book.find(6));
 }
+template <class B>
+void all_scenarios() {
+  price_time_priority<B>();
+  partial_fills_conserve_quantity<B>();
+  market_remainder_never_rests<B>();
+}
 }  // namespace
 
 int main() {
-  price_time_priority();
-  partial_fills_conserve_quantity();
-  market_remainder_never_rests();
+  all_scenarios<MapBook>();
+  all_scenarios<ArrayBook>();
   return 0;
 }
