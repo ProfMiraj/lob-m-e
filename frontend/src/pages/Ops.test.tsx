@@ -117,7 +117,7 @@ describe('/ops: the login', () => {
     expect(line.isConnected).toBe(true); // the line is there before its text, so the change is announced
   });
 
-  it('the token goes out in the Authorization header to /ops-api only: not in storage, a URL, a cookie, the page or a log line', async () => {
+  it('the token goes out in the Authorization header to /ops-api and the orders only: not in storage, a URL, a cookie, the page or a log line', async () => {
     const store = vi.spyOn(Storage.prototype, 'setItem');
     await signIn();
     backend.routes[DECIDE] = [409, { error: 'refused', message: 'no' }];
@@ -126,7 +126,7 @@ describe('/ops: the login', () => {
     for (const key of ['1', '2', '3', '4', '5', '7', '6']) await visit(key);
     const withToken = backend.calls.filter((c) => c.headers?.Authorization === `Bearer ${TOKEN}`);
     expect(withToken.length).toBeGreaterThan(3);
-    expect(withToken.filter((c) => !c.route.includes(' /ops-api/'))).toEqual([]);
+    expect(withToken.filter((c) => !/ \/(ops-api\/|api\/orders$)/.test(c.route))).toEqual([]);
     expect(JSON.stringify(backend.calls.map(({ route, body }) => [route, body]))).not.toContain(TOKEN);
     expect(store).not.toHaveBeenCalled();
     expect(document.cookie).toBe('');

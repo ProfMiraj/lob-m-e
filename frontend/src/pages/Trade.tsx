@@ -1,34 +1,42 @@
-import { useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import Panel from '../Panel';
+import SignIn, { SignedIn } from '../SignIn';
 import { cell, problem } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
+import { session } from '../session';
 import { DUPLICATE, desk, notKnown, type Order, type Result } from '../trade';
 
 const LABEL = { done: '', rejected: 'REJECTED', retry: 'NOT TAKEN', unknown: 'RESULT NOT KNOWN' };
 const kinds = (r: Result) => r.reports.map((p) => (p.reason ? `${p.kind} (${p.reason})` : p.kind)).join(', ');
 
-// What the user needs to know after the backend's own words. here: the page still has the account and the symbol of
-// this command. If not, it offers no "Send again", because that would act for an account that is not on the screen.
-function advice({ outcome, answer, command, symbol, account }: Result, here: boolean, clientId: string): string {
-  const whose = `It was for account ${account}, symbol ${symbol}.`;
-  if (outcome === 'retry') return ` · Nothing reached the core. ${here ? 'The same command is safe to send again.' : whose}`;
+const MAYBE = 'The command may have reached the core.';
+// For a new order with an unknown result. The working orders alone do not show what happened to it.
+const ORDER_FACTS = 'An order that traded at once is not in the working orders. '
+  + 'If you still want the order, send it again with the same client id: the core never runs it two times.';
+
+// What the user needs to know after the backend's own words. here: the page still has the symbol of this command. If
+// not, it offers no "Send again", because that would act for a symbol that is not on the screen.
+function advice({ outcome, answer, command, symbol }: Result, here: boolean, clientId: string): string {
+  const which = `It was for symbol ${symbol}.`;
+  if (outcome === 'retry') return ` · Nothing reached the core. ${here ? 'The same command is safe to send again.' : which}`;
   if (answer.body?.error === DUPLICATE) {
     return ' · The core already knows this client id, so this command made no order. For one more order, press New id first.';
   }
   if (outcome !== 'unknown') return '';
   const state = answer.status === 504 && answer.body?.error === 'report_timeout'
-    ? 'The command is in the queue of the core, but its report did not arrive in time.' : 'The command may have reached the core.';
-  const id = here && command.clientId === clientId ? ' The client id stays, so the core refuses a second copy of this order.'
-    : ' The form has another client id or account now, so Send order makes a new order.';
-  const read = here ? 'Read the working orders' : `${whose} Read the working orders of that account`;
-  return ` · ${state} ${read} before you do anything else.${command.clientId === undefined ? '' : id}`;
+    ? 'The command is in the queue of the core, but its report did not arrive in time.' : MAYBE;
+  const facts = command.clientId === undefined ? 'Read the working orders before you do anything else.' : ORDER_FACTS;
+  const otherId = command.clientId === undefined || command.clientId === clientId ? ''
+    : ' The form has another client id now, so Send order makes a new order.';
+  return ` · ${state} ${here ? '' : `${which} `}${facts}${otherId}`;
 }
 
-// open: the client ids of other orders of this account whose result is not known.
+// pending: the words for a command that is on its way. open: the client ids of other orders of this account whose result
+// is not known.
 type Last = { result?: Result; pending?: string; here: boolean; clientId: string; open: string[] };
 function LastCommand({ result, pending, here, clientId, open }: Last) {
   let text = 'NO COMMAND SENT';
-  if (pending) text = `SENDING · ${pending}`;
+  if (pending) text = pending;
   else if (result) {
     const { command, outcome, reports, answer } = result;
     text = `${command.text} · ` + (outcome === 'done'
@@ -41,7 +49,7 @@ function LastCommand({ result, pending, here, clientId, open }: Last) {
       {text}
       {open.length > 0 && (
         <span className="warn">
-          {` · RESULT NOT KNOWN for client id ${open.join(', ')} of this account. Read the working orders before you send a new order.`}
+          {` · RESULT NOT KNOWN for client id ${open.join(', ')} of this account. ${MAYBE} ${ORDER_FACTS}`}
         </span>
       )}
     </p>
@@ -56,20 +64,36 @@ function rejectRows(r: Result): (string | number | undefined)[][] {
 }
 
 export default function Trade() {
-  const { symbol, account, clientId, orders, more, current, cause, pending, results } = useSyncExternalStore(desk.subscribe, desk.getView);
+  const { person, cause: loggedOut } = useSyncExternalStore(session.subscribe, session.getView);
+  const view = useSyncExternalStore(desk.subscribe, desk.getView);
+  const { symbol, clientId, orders, more, current, pending } = view;
   const [type, setType] = useState('limit');
   const [amending, setAmending] = useState<number>();
+  const page = useRef<HTMLElement>(null);
+  const account = person?.account ?? undefined;
+  // Another person can have used this tab before. Nobody sees or repeats a command of somebody else.
+  const results = view.results.filter((r) => r.account === account);
+  const sending = pending && (pending.account === account ? `SENDING · ${pending.text}` : 'SENDING');
+  let { cause } = view;
+  if (!person) cause = loggedOut;
+  else if (account === undefined) cause = 'YOUR TOKEN HAS NO ACCOUNT, SO YOU CANNOT TRADE';
   const busy = pending !== undefined;
   const newest = results[0] as Result | undefined;
-  const here = newest?.account === account && newest?.symbol === symbol;
+  const here = newest?.symbol === symbol;
   const retry = newest?.outcome === 'retry' && here ? newest.command : undefined;
   // The text of the newest command says it for that command, but not while another one is on its way.
-  const open = notKnown(results).filter((r) => r.account === account && (busy || r !== newest)).flatMap((r) => r.command.clientId ?? []);
+  const open = notKnown(results).filter((r) => busy || r !== newest).flatMap((r) => r.command.clientId ?? []);
+
+  // Each login, and each end of one, starts with empty forms. The fields stay, and so does the keyboard focus.
+  useLayoutEffect(() => {
+    setType('limit');
+    setAmending(undefined);
+    page.current!.querySelectorAll('form').forEach((form) => form.reset());
+  }, [person]);
 
   const use = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    desk.use(String(form.get('symbol')), Number(form.get('account')));
+    desk.use(String(new FormData(e.currentTarget).get('symbol')));
   };
 
   const order = (e: FormEvent<HTMLFormElement>) => {
@@ -81,14 +105,14 @@ export default function Trade() {
       path: '/api/orders',
       clientId,
       // The price goes out as the text that was typed: a number could change it.
-      json: { symbol, account, client_id: Number(clientId), side, type, tif, ...(type === 'limit' && { price }), quantity: Number(quantity) },
+      json: { symbol, client_id: Number(clientId), side, type, tif, ...(type === 'limit' && { price }), quantity: Number(quantity) },
     });
   };
 
   const cancel = (id: number) => desk.send({
     text: `CANCEL order ${id}`,
     method: 'DELETE',
-    path: `/api/orders/${id}?symbol=${encodeURIComponent(symbol)}&account=${account}`,
+    path: `/api/orders/${id}?symbol=${encodeURIComponent(symbol)}`,
   });
 
   const amend = (e: FormEvent<HTMLFormElement>, id: number) => {
@@ -99,7 +123,7 @@ export default function Trade() {
       text: `AMEND order ${id} to ${quantity} at ${price}`,
       method: 'PATCH',
       path: `/api/orders/${id}`,
-      json: { symbol, account, price, quantity: Number(quantity) },
+      json: { symbol, price, quantity: Number(quantity) },
     });
   };
 
@@ -141,10 +165,12 @@ export default function Trade() {
   )));
 
   return (
-    <section>
+    <section ref={page}>
       <h1>Trade</h1>
       <div className="bar">
-        <LastCommand result={newest} pending={pending?.text} here={here} clientId={clientId} open={open} />
+        <SignedIn />
+        {person && <Act busy={busy} onClick={session.logOut}>Log out</Act>}
+        <LastCommand result={newest} pending={sending} here={here} clientId={clientId} open={open} />
         {retry && !pending && <Act onClick={() => desk.send(retry)}>Send again</Act>}
       </div>
       {orders && (
@@ -153,11 +179,11 @@ export default function Trade() {
         </p>
       )}
       <div className="grid">
+        <SignIn />
         <form onSubmit={use}>
-          <Panel title="Who trades" cols={['Field', 'Value']}>
+          <Panel title="Market" cols={['Field', 'Value']}>
             <Field label="Symbol" name="symbol" defaultValue={symbol} />
-            <Field label="Account" name="account" defaultValue={account} {...INTEGER} />
-            <tr><td /><td><Act type="submit" busy={busy}>Use account</Act></td></tr>
+            <tr><td /><td><Act type="submit" busy={busy}>Use symbol</Act></td></tr>
           </Panel>
         </form>
         <form onSubmit={order}>
@@ -187,16 +213,20 @@ export default function Trade() {
             </>
           )}
         </Panel>
-        <Panel title="Fills of this page's commands" wide cols={['Sequence', 'Order', 'Price', 'Qty', 'Remaining']}>
-          {fills.length > 0 ? fills : <tr><td colSpan={5} className="stale">NO FILLS</td></tr>}
-          <tr>
-            <td colSpan={5} className="text stale">
-              A later order can fill a resting order. The core does not report that fill here yet: read Remaining in the working orders.
-            </td>
-          </tr>
+        <Panel title="Fills of this page's commands" wide cols={['Sequence', 'Order', 'Price', 'Qty', 'Remaining']} pending={cause}>
+          {person && (
+            <>
+              {fills.length > 0 ? fills : <tr><td colSpan={5} className="stale">NO FILLS</td></tr>}
+              <tr>
+                <td colSpan={5} className="text stale">
+                  A later order can fill a resting order. The core does not report that fill here yet: read Remaining in the working orders.
+                </td>
+              </tr>
+            </>
+          )}
         </Panel>
-        <Panel title="Rejects and unknown results" wide cols={['Command', 'Result', 'Reason', 'Message', 'Sequence']}>
-          {rejects.length > 0 ? rejects : <tr><td colSpan={5} className="stale">NONE</td></tr>}
+        <Panel title="Rejects and unknown results" wide cols={['Command', 'Result', 'Reason', 'Message', 'Sequence']} pending={cause}>
+          {person && (rejects.length > 0 ? rejects : <tr><td colSpan={5} className="stale">NONE</td></tr>)}
         </Panel>
       </div>
     </section>

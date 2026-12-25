@@ -36,7 +36,7 @@ it('asks for a token, in a field that never goes into a URL, and says how long t
   expect(alert()).toBeUndefined(); // no token was refused yet
   expect(field().type).toBe('password');
   expect(field().name).toBe('');
-  expect(panel('Sign in').textContent).toContain('The token stays in the memory of this tab. It is gone after Log out and after a reload.');
+  expect(panel('Sign in').textContent).toContain('The token stays in the memory of this tab. It is gone after Log out, after the service refuses it, and after a reload.');
 });
 
 it('leaves when somebody is logged in', async () => {

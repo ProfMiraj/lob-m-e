@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { fakeBackend, panel, wait } from './fakes';
+import { ALICE, DENIED, fakeBackend, me, panel, wait } from './fakes';
 
 // A control that has the focus can leave the page after a step. The browser then gives the focus to the body: the
 // keyboard starts again at the top of the page.
-const ORDERS = 'GET /api/orders?account=7';
+const ORDERS = 'GET /api/orders';
 const order = (order_id: number) => ({ order_id, client_id: order_id, side: 'buy', price: '100.00', quantity: 3, remaining: 3 });
 const accepted = { kind: 'accepted', order_id: 9, price: '100.00', quantity: 3, remaining: 3 };
 const PROPOSAL = {
@@ -15,7 +15,7 @@ const PROPOSAL = {
 let backend: ReturnType<typeof fakeBackend>;
 const button = (name: string) => screen.getByRole('button', { name });
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const setOrders = (...ids: number[]) => { backend.routes[ORDERS] = [200, { account: 7, orders: ids.map(order) }]; };
+const setOrders = (...ids: number[]) => { backend.routes[ORDERS] = [200, { orders: ids.map(order) }]; };
 // As a key does it: the control has the focus when it is pressed.
 const press = async (name: string) => {
   button(name).focus();
@@ -45,9 +45,27 @@ afterEach(() => {
 describe('/trade: the focus', () => {
   beforeEach(async () => {
     setOrders(1, 2);
+    backend.routes['GET /ops-api/me'] = me;
     await open('/trade');
-    type('Account', '7');
-    await press('Use account');
+    type('Token', ALICE);
+    await press('Use token');
+  });
+
+  it('goes to the page after a sign-in', () => {
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('stays in the price when the login ends, so a digit opens no page', async () => {
+    const price = screen.getByLabelText('Price') as HTMLInputElement;
+    price.focus();
+    type('Price', '10');
+    backend.routes[ORDERS] = DENIED;
+    await wait(2000);
+    expect(screen.getByLabelText('Token')).toBeTruthy();
+    expect(price.value).toBe('');
+    expect(document.activeElement).toBe(price);
+    await digit('2');
+    expect(window.location.pathname).toBe('/trade');
   });
 
   it('stays on Send order', async () => {
@@ -59,7 +77,7 @@ describe('/trade: the focus', () => {
   });
 
   it('goes to the panel when the row of the cancelled order leaves', async () => {
-    backend.routes['DELETE /api/orders/1?symbol=DEMO&account=7'] = () => {
+    backend.routes['DELETE /api/orders/1?symbol=DEMO'] = () => {
       setOrders(2);
       return [200, { sequence: 5, reports: [{ ...accepted, kind: 'cancelled' }] }];
     };
