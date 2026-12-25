@@ -79,8 +79,31 @@ describe('/trade: the focus', () => {
     await digit('2');
     expect(window.location.pathname).toBe('/trade');
     button('Cancel order 2').focus(); // the user went on
+    panel('Working orders').focus();
     await digit('2');
     expect(window.location.pathname).toBe('/book');
+  });
+
+  it('the digits open pages again 2 seconds after an amend was sent with Enter', async () => {
+    backend.routes['PATCH /api/orders/1'] = [200, { sequence: 5, reports: [{ ...accepted, kind: 'amended' }] }];
+    await press('Amend order 1');
+    fireEvent.submit(document.getElementById('amend-1')!); // the focus is still in the field
+    await wait();
+    expect(document.activeElement).toBe(panel('Working orders'));
+    await wait(1900);
+    await digit('2');
+    expect(window.location.pathname).toBe('/trade');
+    await wait(100);
+    await digit('2');
+    expect(window.location.pathname).toBe('/book');
+  });
+
+  it('does not move while its control is still there, also after the user left it', async () => {
+    screen.getByLabelText('Price').focus();
+    (document.activeElement as HTMLElement).blur(); // a click on an empty place
+    setOrders(2);
+    await wait(2000); // the rows change
+    expect(document.activeElement).toBe(document.body);
   });
 });
 
