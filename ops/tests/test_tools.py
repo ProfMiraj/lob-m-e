@@ -248,3 +248,11 @@ def test_read_audit_gives_the_last_records_newest_first(audit, monkeypatch):
     assert [r["n"] for r in tools.read_audit(3)] == [39, 38, 37]
     monkeypatch.setattr(tools, "AUDIT_MAX_BYTES", len('{"n": 39}'))  # each line is at the cap: the window is exact
     assert [r["n"] for r in tools.read_audit(5)] == [39, 38, 37, 36, 35]
+
+
+def test_read_audit_gives_the_longest_lines_whole(audit):
+    longest = [json.dumps({"n": i, "x": "a" * (tools.AUDIT_MAX_BYTES - 17)}) for i in range(3)]
+    assert {len(line) for line in longest} == {tools.AUDIT_MAX_BYTES}
+    for line in longest:
+        tools._append((line + "\n").encode())
+    assert [r.get("n") for r in tools.read_audit(2)] == [2, 1]

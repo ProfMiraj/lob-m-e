@@ -87,10 +87,12 @@ def test_the_whole_call_has_one_deadline(monkeypatch, caplog):
     monkeypatch.setattr(drafter, "TIMEOUT", 0.2)
     dripped = threading.Event()
     client = FakeClient()
-    client.messages.create = lambda **request: dripped.wait(5) and GOOD
+    threads = []
+    client.messages.create = lambda **request: threads.append(threading.current_thread()) or dripped.wait(5) and GOOD
     start = time.monotonic()
     assert model(client).write(GIVEN, EVIDENCE) == hitl.TemplateDrafter().write(GIVEN, EVIDENCE)
     assert time.monotonic() - start < 2 and "template" in caplog.text
+    assert threads[0].daemon  # else a stop of the service waits for this answer
     dripped.set()
 
 
