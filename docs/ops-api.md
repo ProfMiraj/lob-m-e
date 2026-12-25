@@ -103,9 +103,10 @@ POST /ops-api/proposals
 ```
 
 The service adds the evidence line to the summary. If the model-backed drafter is on, a model writes
-`title` and `summary` from the given ones and the evidence, and the summary says so. `low_confidence` is true when the search did not
-find a good section, or when there was no `query`: a person must then check the documents by hand.
-`digest` is the SHA-256 of the action. It changes when the action changes.
+`title` and `summary` from the given ones and the evidence, and the summary says so. The answer can then
+take about 30 seconds. `low_confidence` is true when the search did not find a good section, or when
+there was no `query`: a person must then check the documents by hand. `digest` is the SHA-256 of the
+action. It changes when the action changes.
 
 ```request
 POST /ops-api/proposals
@@ -338,7 +339,8 @@ If the service stops, the state after the next start depends on the step:
 | after step 2, before step 4 stored the result | `executed`, result `unknown`, reason `interrupted` | maybe |
 | after step 4 stored the result | `executed`, with the result | yes |
 
-In the last two cases, the start writes the audit line `executed` if it is not there. The service
+In the last two cases, the start writes the audit line `executed` if the queue does not know that it is
+there. So a stop at the end of step 4 can leave the line two times, but never zero times. The service
 never sends the action again by itself. A person looks at the order in the core and decides.
 
 If the audit log fails after the send, the caller still gets the result, and the line is written at
@@ -350,7 +352,7 @@ the next execute or start. Until the log works again, no other action runs.
 |---|---|
 | `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. Make a token with `openssl rand -hex 32`. |
 | `LOB_OPS_DB` | The file of the queue. Required. |
-| `LOB_OPS_AUDIT_LOG` | The audit log. |
+| `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. |
 | `LOB_CORE_URL` | The core, default `http://core:8080`. |
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day. See [ops/README.md](../ops/README.md). |
@@ -375,5 +377,8 @@ the next execute or start. Until the log works again, no other action runs.
 - A token is as strong as the place where it is kept. There is no login page, no expiry and no lock after
   wrong tokens: a token of 32 random characters cannot be guessed.
 - Wrong tokens are not logged, because an open route must not let a stranger fill the disk.
+- A restored backup brings back an older queue. An approval in it is still good until 15 minutes after it
+  was given, also if its action was sent after the backup.
+- No test cuts the power of a disk. The tests stop and kill the process.
 - One person with two tokens can approve their own proposal. The person who hands out the tokens must
   prevent that.

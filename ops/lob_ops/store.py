@@ -17,7 +17,7 @@ class Store:
         self._db = sqlite3.connect(path, timeout=1, isolation_level=None, check_same_thread=False)
         # The lock is held until close: a second service on the same file cannot start and run an action twice.
         self._db.execute("PRAGMA locking_mode=EXCLUSIVE")
-        self._db.execute("PRAGMA synchronous=EXTRA")  # a commit also survives a power loss
+        self._db.execute("PRAGMA synchronous=EXTRA")  # SQLite's setting for a power loss; no test cuts the power
         self._db.execute("BEGIN EXCLUSIVE")
         self._db.execute("CREATE TABLE IF NOT EXISTS proposals (n INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         self._db.execute("CREATE TABLE IF NOT EXISTS model_calls (day TEXT PRIMARY KEY, n INTEGER NOT NULL)")
