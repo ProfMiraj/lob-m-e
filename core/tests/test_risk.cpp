@@ -47,8 +47,11 @@ struct Core {
   }
   // From the owner of the order, which must rest.
   std::vector<Event> amend(OrderId id, PriceTicks p, Quantity q) {
+    return amend(book.find(id)->account, id, p, q);
+  }
+  std::vector<Event> amend(AccountId a, OrderId id, PriceTicks p, Quantity q) {
     ++seq;
-    return run(AmendOrder{seq, kT0, book.find(id)->account, id, p, q});
+    return run(AmendOrder{seq, kT0, a, id, p, q});
   }
   std::vector<Event> cancel(OrderId id) {
     ++seq;
@@ -217,12 +220,37 @@ void stp_cancel_newest() {
   CHECK(es.size() == 2 && std::holds_alternative<OrderAmended>(es[0]));
   CHECK(stp_cancelled(es[1], 13, 2) && !c.book.find(13) && c.book.orders(kSell) == asks);
 }
+// T40: an amend of an order of another account is UnknownOrder, also when a risk check would refuse
+// it. The event has no field of the order. The owner gets the reason of the risk check.
+template <class B>
+void amend_of_another_account_comes_before_the_risk_checks() {
+  Core<B> c;
+  c.ins.limits = {10, 15, 1000, kNoLimit};
+  CHECK(c.accepted(2, kBuy, kLimit, kGtc, 95, 8));  // id 1
+  CHECK(c.accepted(2, kBuy, kLimit, kGtc, 95, 7));  // id 2: 15 lots open, the limit
+  const auto both = [&](R why, PriceTicks p, Quantity q) {
+    const auto before = c.state();
+    const std::vector<Event> es = c.amend(3, 1, p, q);
+    const std::vector<Event> want{
+        OrderRejected{{kEventSchemaVersion, c.seq, kT0}, 1, 0, 3, R::UnknownOrder}};
+    CHECK(es == want && c.state() == before);
+    CHECK(c.amend_rejected(why, 1, p, q));
+  };
+  both(R::InvalidQuantity, 95, 0);
+  both(R::PriceCollar, 89, 8);
+  both(R::RiskLimit, 95, 11);   // order quantity > 10
+  both(R::RiskLimit, 101, 10);  // notional 1010 > 1000
+  both(R::RiskLimit, 95, 9);    // position: 15 open + 1 > 15
+  c.risk.halted = true;
+  both(R::MarketHalted, 95, 7);
+}
 template <class B>
 void all_scenarios() {
   rejects_change_nothing<B>();
   orders_at_the_limits_pass<B>();
   rate_limit_per_second<B>();
   position_counts_open_orders<B>();
+  amend_of_another_account_comes_before_the_risk_checks<B>();
   stp_cancel_newest<B>();
 }
 }  // namespace

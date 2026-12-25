@@ -17,6 +17,7 @@
 #include <vector>
 #include "check.hpp"
 #include "engine/engine.hpp"
+#include "lob/state_hash.hpp"
 #include "log/replay.hpp"
 using namespace lob;
 using engine::Engine;
@@ -118,6 +119,46 @@ void order_trade_report_end_to_end() {
   CHECK(threw);
 }
 
+// T40: the reject of a cancel or an amend of an order of another account goes to the account that
+// asked, in the report and in the log, without its lots or any other field. The order's owner gets
+// no report. The log then replays to the state of the live core.
+void refused_strangers_learn_nothing() {
+  const fs::path file = tmp.path / "owner" / "VOD.log";
+  auto ring = std::make_unique<gateway::CommandRing>();
+  gateway::Gateway gw(vod(), *ring);
+  std::vector<ExecutionReport> got;
+  Engine eng(vod(), *ring, file, [&](const ExecutionReport& r) { got.push_back(r); });
+  send(gw, order(1, 11, Side::Sell, "100.00", 10));               // seq 1, id 1
+  send(gw, gateway::CancelRequest{"VOD", 3, 1});                  // seq 2
+  send(gw, gateway::AmendRequest{"VOD", 3, 1, "100.01", 8});      // seq 3
+  send(gw, gateway::AmendRequest{"VOD", 3, 1, "20000.00", 8});    // seq 4: over the band
+  send(gw, gateway::AmendRequest{"VOD", 1, 1, "20000.00", 8});    // seq 5: the owner sees his lots
+  send(gw, gateway::AmendRequest{"VOD", 1, 1, "100.00", 9});      // seq 6
+  while (eng.stats().last_sequence < 6) std::this_thread::yield();
+  const auto live = eng.live_hash();
+  eng.stop();
+  const std::vector<ExecutionReport> want{
+      {K::Accepted, 1, 1, 11, 1, 10000, 10, 10, {}},
+      {K::Rejected, 2, 3, 0, 1, 0, 0, 0, R::UnknownOrder},
+      {K::Rejected, 3, 3, 0, 1, 0, 0, 0, R::UnknownOrder},
+      {K::Rejected, 4, 3, 0, 1, 0, 0, 0, R::UnknownOrder},
+      {K::Rejected, 5, 1, 11, 1, 0, 0, 10, R::PriceCollar},
+      {K::Amended, 6, 1, 11, 1, 10000, 9, 9, {}},
+  };
+  CHECK(got == want);
+  std::size_t refused = 0;
+  eventlog::scan(file, [&](const eventlog::Record& r) {
+    const auto* x = std::get_if<OrderRejected>(&r.event);
+    if (!x || x->header.sequence == 5) return;
+    CHECK(*x == (OrderRejected{x->header, 1, 0, 3, R::UnknownOrder}));
+    ++refused;
+  });
+  CHECK(refused == 3);
+  const replay::Result again = replay::run(file);
+  CHECK(live && live->record == again.records && again.records == 6);
+  CHECK(live->hash == state_hash(again.state.book, again.state.risk, again.state.last_id, {}));
+}
+
 // Clause 2: stop() drains. Commands queued before stop() are all matched, logged, committed and
 // reported before the thread exits; the ring is left empty. A second stop() is a no-op.
 void stop_drains_the_ring() {
@@ -208,6 +249,7 @@ void live_hash_between_batches() {
 
 int main() {
   order_trade_report_end_to_end();
+  refused_strangers_learn_nothing();
   stop_drains_the_ring();
   simulator_stream();
   live_hash_between_batches();

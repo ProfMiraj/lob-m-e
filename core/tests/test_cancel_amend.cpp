@@ -1,5 +1,6 @@
 // T05 acceptance: cancel and amend (lob::cancel_order, lob::amend_order). Scenario tests asserting
 // fill sequence, with book checks after every command. T20: every scenario runs on Book A and B.
+// T40: only the account of a resting order can cancel or amend it.
 #include <map>
 #include <variant>
 #include <vector>
@@ -58,15 +59,19 @@ struct Venue {
     const Order* o = book.find(id);
     return o ? o->account : 1;
   }
-  std::vector<Event> cancel(OrderId id) {
-    const CancelOrder c{++seq, stamp(), owner(id), id};
+  std::vector<Event> cancel(OrderId id) { return cancel(owner(id), id); }
+  std::vector<Event> cancel(AccountId a, OrderId id) {
+    const CancelOrder c{++seq, stamp(), a, id};
     std::vector<Event> out;
     cancel_order(book, c, last_id, out);
     check(c.sequence, out);
     return out;
   }
   std::vector<Event> amend(OrderId id, PriceTicks p, Quantity q) {
-    const AmendOrder c{++seq, stamp(), owner(id), id, p, q};
+    return amend(owner(id), id, p, q);
+  }
+  std::vector<Event> amend(AccountId a, OrderId id, PriceTicks p, Quantity q) {
+    const AmendOrder c{++seq, stamp(), a, id, p, q};
     std::vector<Event> out;
     amend_order(book, c, last_id, out);
     check(c.sequence, out);
@@ -206,10 +211,48 @@ void amended_crossing_order_matches() {
   CHECK(v.book.find(bid)->remaining == 2 && v.book.best(kSell) == std::nullopt);
   CHECK(rejected(v.cancel(d)) && rejected(v.cancel(d))->reason == RejectReason::AlreadyTerminal);
 }
+// T40: a cancel or an amend of a resting order of another account changes nothing. Its one event is
+// the one for an id that was never issued: the account that asked, and no field of the order. A
+// finished order is AlreadyTerminal for every account.
+template <class B>
+void order_of_another_account_is_unknown() {
+  Venue<B> v;
+  const OrderId a = v.add(kSell, 100, 5);
+  const OrderId bid = v.add(kBuy, 99, 5);
+  v.add(kBuy, 100, 2);  // fills 2 of a
+  const AccountId owner = v.owner(a), other = v.owner(bid);
+  CHECK(owner != other);
+  const auto asks = v.book.orders(kSell), bids = v.book.orders(kBuy);
+  const auto unknown = [&](const std::vector<Event>& es, AccountId asked, OrderId id) {
+    const EventHeader h{kEventSchemaVersion, v.seq, v.stamp()};
+    const std::vector<Event> want{OrderRejected{h, id, 0, asked, RejectReason::UnknownOrder}};
+    return es == want && v.book.orders(kSell) == asks && v.book.orders(kBuy) == bids;
+  };
+  for (const OrderId id : {a, OrderId{99}}) {
+    CHECK(unknown(v.cancel(other, id), other, id));
+    CHECK(unknown(v.cancel(0, id), 0, id));
+    CHECK(unknown(v.amend(other, id, 100, 4), other, id));  // in place
+    CHECK(unknown(v.amend(other, id, 99, 6), other, id));   // would trade
+    CHECK(unknown(v.amend(other, id, 100, 2), other, id));  // 2 lots are filled already
+  }
+  // The owner still can.
+  CHECK(std::holds_alternative<OrderAmended>(v.amend(owner, a, 100, 4).front()));
+  CHECK(std::holds_alternative<OrderCancelled>(v.cancel(owner, a).front()) && !v.book.find(a));
+  const auto left = v.book.orders(kBuy);
+  for (const AccountId asked : {owner, other}) {
+    for (const auto& es : {v.cancel(asked, a), v.amend(asked, a, 100, 9)}) {
+      const auto* r = rejected(es);
+      CHECK(r && r->order_id == a && r->account == asked && r->client_id == 0 &&
+            r->reason == RejectReason::AlreadyTerminal);
+    }
+  }
+  CHECK(v.book.orders(kBuy) == left && v.book.orders(kSell).empty());
+}
 template <class B>
 void all_scenarios() {
   queue_position_by_fill_order<B>();
   unknown_or_terminal_rejected<B>();
+  order_of_another_account_is_unknown<B>();
   amended_crossing_order_matches<B>();
 }
 }  // namespace
