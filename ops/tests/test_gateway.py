@@ -63,7 +63,9 @@ def error(code, **more):
     ((200, b'{"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 8}]}'), "unknown", "http_200"),
     ((200, b'{"sequence": 2, "reports": 5}'), "unknown", "http_200"),
     ((500, b'{"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1}]}'), "unknown", "http_500"),
-    ((503, error("starting")), "unknown", "starting"),  # only overload says that nothing reached the core
+    ((503, error("too_many_connections")), "rejected", "too_many_connections"),
+    ((503, error("starting")), "rejected", "starting"),  # each 503 with a code: the command changed nothing
+    ((503, b"<html>no core here</html>"), "unknown", "http_503"),
     ((422, b'{"error": 5}'), "unknown", "http_422"),
     # A reject whose report shows the cancel says two things: no person may read "nothing changed".
     ((404, error("unknown_order", reports=[{"kind": "cancelled", "order_id": 1}])), "unknown", "unknown_order"),

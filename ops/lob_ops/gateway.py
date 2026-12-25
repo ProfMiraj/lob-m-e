@@ -52,7 +52,7 @@ def _result(status: int, body: bytes, order_id: int) -> dict:
     reason = answer.get("error")
     if not isinstance(reason, str) or not reason:
         return {"status": "unknown", "reason": f"http_{status}", "message": UNKNOWN, **more}
-    # 503 overload is the one 5xx answer with which the core says that it did not take the command.
-    if not cancelled and (400 <= status < 500 or (status, reason) == (503, "overload")):
+    # docs/api.md: a 4xx or a 503 with an error changed nothing, and will not do so later.
+    if not cancelled and (400 <= status < 500 or status == 503):
         return {"status": "rejected", "reason": reason, "message": str(answer.get("message", "")), **more}
     return {"status": "unknown", "reason": reason, "message": UNKNOWN, **more}
