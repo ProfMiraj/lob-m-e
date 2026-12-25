@@ -6,10 +6,12 @@ export type Order = {
   order_id: number; client_id: number; side: 'buy' | 'sell'; price: string; quantity: number; remaining: number;
 };
 type Report = { kind: string; order_id: number; price?: string; quantity: number; remaining: number; reason?: string };
-export type Command = { text: string; method: 'POST' | 'PATCH' | 'DELETE'; path: string; json?: unknown };
+// clientId: of a new order. The gateway knows the order by its account and this id.
+export type Command = { text: string; method: 'POST' | 'PATCH' | 'DELETE'; path: string; json?: unknown; clientId?: string };
 // retry: nothing reached the core, so the same command can go again. unknown: the core may run it, now or later.
 type Outcome = 'done' | 'rejected' | 'retry' | 'unknown';
-export type Result = { n: number; command: Command; outcome: Outcome; answer: Answer; reports: Report[] };
+export type Result = { n: number; command: Command; account?: number; outcome: Outcome; answer: Answer; reports: Report[] };
+export const DUPLICATE = 'duplicate_client_order_id';
 
 type View = {
   symbol: string;
@@ -36,8 +38,9 @@ class Desk {
   private listeners = new Set<() => void>();
   private reads = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  private lastId = Date.now(); // not read from the form, where any text can stand
   private view: View = {
-    symbol: 'DEMO', clientId: String(Date.now()), current: false, cause: 'SET AN ACCOUNT', results: [],
+    symbol: 'DEMO', clientId: String(this.lastId), current: false, cause: 'SET AN ACCOUNT', results: [],
   };
 
   // For useSyncExternalStore: the orders are read while the page is open.
@@ -59,7 +62,10 @@ class Desk {
   }
 
   setClientId = (clientId: string) => this.set({ clientId });
-  newClientId = () => this.setClientId(String(Math.max(Date.now(), Number(this.view.clientId) + 1)));
+  newClientId = () => {
+    this.lastId = Math.max(Date.now(), this.lastId + 1);
+    this.setClientId(String(this.lastId));
+  };
 
   async send(command: Command) {
     if (this.view.pending) return;
@@ -67,10 +73,16 @@ class Desk {
     this.set({ pending: command, current: false, cause: problem() });
     const answer = await request(command.method, command.path, { json: command.json });
     const reports = Array.isArray(answer.body?.reports) ? (answer.body.reports as Report[]) : [];
-    const result = { n: (this.view.results[0]?.n ?? 0) + 1, command, outcome: outcome(answer, reports), answer, reports };
-    this.set({ pending: undefined, results: [result, ...this.view.results].slice(0, KEPT) });
-    // After any other outcome the id stays: a second send is then refused as a duplicate, never a second order.
-    if (command.method === 'POST' && (result.outcome === 'done' || result.outcome === 'rejected')) this.newClientId();
+    const { account, results } = this.view; // no other account while a command is open
+    const result = { n: (results[0]?.n ?? 0) + 1, command, account, outcome: outcome(answer, reports), answer, reports };
+    this.set({ pending: undefined, results: [result, ...results].slice(0, KEPT) });
+    if (command.clientId !== undefined) {
+      // After any other outcome the id that was sent is the next one, also if the form got another id meanwhile:
+      // a second send is then refused as a duplicate, never a second order.
+      const used = result.outcome === 'done' || (result.outcome === 'rejected' && answer.body?.error !== DUPLICATE);
+      if (used) this.newClientId();
+      else this.setClientId(command.clientId);
+    }
     this.read();
   }
 

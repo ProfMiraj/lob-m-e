@@ -346,11 +346,78 @@ describe('/trade: a result that is not known', () => {
     expect(rows(WORKING)[0][0]).toBe('4');
   });
 
-  it('has a button for a new client id, for an order that is new on purpose', async () => {
+  // A gateway that remembers the ids: docs/api.md, "Ids". The first reply is planned, the later ones follow the rule.
+  const gateway = (...planned: [number, unknown][]) => {
+    const orders: number[] = [];
+    backend.routes[NEW] = ({ body }) => {
+      const id = JSON.parse(body!).client_id;
+      const reply = planned.shift() ?? ACCEPTED;
+      if (reply === OVERLOAD) return reply;
+      if (orders.includes(id)) return [400, { error: 'duplicate_client_order_id', message: 'rejected by the gateway; no sequence was used' }];
+      orders.push(id);
+      return reply;
+    };
+    return orders;
+  };
+  const STAYS = 'The client id stays, so the core refuses a second copy of this order.';
+
+  it('a second send is refused as a duplicate, keeps the client id, and says that no second order was made', async () => {
+    await useAccount();
+    const orders = gateway(TIMEOUT);
+    await sendOrder();
+    expect(last().textContent).toContain(STAYS);
+    await press('Send order');
+    await press('Send order');
+    expect(orders).toHaveLength(1);
+    expect(field('Client id').value).toBe(String(orders[0]));
+    expect(last().textContent).toContain(
+      'REJECTED · duplicate_client_order_id · rejected by the gateway; no sequence was used · The core already has an order with this client id. This command made no second order.');
+  });
+
+  it('puts the id that was sent back into the form: after New id and Send again, and after a change on the way', async () => {
+    await useAccount();
+    const orders = gateway(OVERLOAD, TIMEOUT);
+    await sendOrder();
+    await press('New id');
+    await press('Send again');
+    await press('Send order');
+    expect(orders).toHaveLength(1);
+    await press('New id');
+    let answer = (_: [number, unknown]) => {};
+    backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
+    const sent = field('Client id').value;
+    await press('Send order');
+    type('Client id', '55');
+    answer(TIMEOUT);
+    await wait();
+    expect(field('Client id').value).toBe(sent);
+    expect(last().textContent).toContain(STAYS);
+  });
+
+  it('does not promise a refusal when the form has another client id or account', async () => {
+    await useAccount();
+    gateway(TIMEOUT);
+    await sendOrder();
+    const other = 'The form has another client id or account now, so Send order makes a new order.';
+    await press('New id');
+    expect(last().textContent).toContain(other);
+    expect(last().textContent).not.toContain('refuses');
+    type('Client id', String(JSON.parse(backend.sent('POST')[0].body!).client_id));
+    expect(last().textContent).toContain(STAYS);
+    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
+    type('Account', '8');
+    await press('Use account');
+    expect(last().textContent).toContain(other);
+  });
+
+  it('has a button for a new client id, for an order that is new on purpose, also after a text that is no number', async () => {
     await useAccount();
     backend.routes[NEW] = TIMEOUT;
     const clientId = field('Client id').value;
     await sendOrder();
+    await press('New id');
+    expect(Number(field('Client id').value)).toBeGreaterThan(Number(clientId));
+    type('Client id', 'abc');
     await press('New id');
     expect(Number(field('Client id').value)).toBeGreaterThan(Number(clientId));
   });

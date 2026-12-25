@@ -2,29 +2,32 @@ import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import Panel from '../Panel';
 import { problem } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
-import { desk, type Order, type Result } from '../trade';
+import { DUPLICATE, desk, type Order, type Result } from '../trade';
 
 const LABEL = { done: '', rejected: 'REJECTED', retry: 'NOT TAKEN', unknown: 'RESULT NOT KNOWN' };
 const kinds = (r: Result) => r.reports.map((p) => (p.reason ? `${p.kind} (${p.reason})` : p.kind)).join(', ');
 
-// What the user needs to know after the backend's own words.
-function advice({ outcome, answer, command }: Result): string {
+// What the user needs to know after the backend's own words. sameId: the form still has the account and the client id
+// of this order.
+function advice({ outcome, answer, command }: Result, sameId: boolean): string {
   if (outcome === 'retry') return ' · Nothing reached the core. The same command is safe to send again.';
+  if (answer.body?.error === DUPLICATE) return ' · The core already has an order with this client id. This command made no second order.';
   if (outcome !== 'unknown') return '';
   const state = answer.status === 504 && answer.body?.error === 'report_timeout'
-    ? 'The core has the command, but its report did not arrive in time.' : 'The command may have reached the core.';
-  const id = command.method === 'POST' ? ' The client id stays, so the core refuses a second copy of this order.' : '';
-  return ` · ${state} Read the working orders before you do anything else.${id}`;
+    ? 'The command is in the queue of the core, but its report did not arrive in time.' : 'The command may have reached the core.';
+  const id = sameId ? ' The client id stays, so the core refuses a second copy of this order.'
+    : ' The form has another client id or account now, so Send order makes a new order.';
+  return ` · ${state} Read the working orders before you do anything else.${command.clientId === undefined ? '' : id}`;
 }
 
-function LastCommand({ result, pending }: { result?: Result; pending?: string }) {
+function LastCommand({ result, pending, sameId }: { result?: Result; pending?: string; sameId: boolean }) {
   let text = 'NO COMMAND SENT';
   if (pending) text = `SENDING · ${pending}`;
   else if (result) {
     const { command, outcome, reports, answer } = result;
     text = `${command.text} · ` + (outcome === 'done'
       ? `${kinds(result)} · ORDER ${reports[0].order_id} · SEQUENCE ${answer.body?.sequence}`
-      : `${LABEL[outcome]} · ${problem(answer)}${advice(result)}`);
+      : `${LABEL[outcome]} · ${problem(answer)}${advice(result, sameId)}`);
   }
   const warn = !pending && result && result.outcome !== 'done';
   return <p role="status" aria-label="Last command" className={warn ? 'warn' : pending || !result ? 'stale' : undefined}>{text}</p>;
@@ -42,7 +45,8 @@ export default function Trade() {
   const [type, setType] = useState('limit');
   const [amending, setAmending] = useState<number>();
   const busy = pending !== undefined;
-  const retry = results[0]?.outcome === 'retry' ? results[0].command : undefined;
+  const newest = results[0] as Result | undefined;
+  const retry = newest?.outcome === 'retry' ? newest.command : undefined;
 
   const use = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -57,6 +61,7 @@ export default function Trade() {
       text: `NEW ${side} ${quantity} ${type}${type === 'limit' ? ` ${price}` : ''}, account ${account}, client id ${clientId}`,
       method: 'POST',
       path: '/api/orders',
+      clientId,
       // The price goes out as the text that was typed: a number could change it.
       json: { symbol, account, client_id: Number(clientId), side, type, tif, ...(type === 'limit' && { price }), quantity: Number(quantity) },
     });
@@ -121,7 +126,8 @@ export default function Trade() {
     <section>
       <h1>Trade</h1>
       <div className="bar">
-        <LastCommand result={results[0]} pending={pending?.text} />
+        <LastCommand result={newest} pending={pending?.text}
+          sameId={newest?.account === account && newest?.command.clientId === clientId} />
         {retry && !pending && <Act onClick={() => desk.send(retry)}>Send again</Act>}
       </div>
       {orders && (
