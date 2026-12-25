@@ -33,7 +33,7 @@ int main() {
     auto recovered = lob::recovery::recover(log, snapshot);
     // The engine feeds the API's read model: reports back to the requests, events into market
     // data. Declared before the engine, the model outlives it.
-    lob::api::ReadModel model;
+    lob::api::ReadModel model(recovered.state, recovered.last_trades);
     lob::engine::Engine engine(
         ins, *ring, log, [&model](const lob::engine::ExecutionReport& r) { model.on_report(r); },
         [&model](const std::vector<lob::Event>& e) { model.on_batch(e); },

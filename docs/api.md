@@ -6,7 +6,7 @@ sequencing, overload reject) and the ring, like any other client's.
 
 **Status.** Part 1 (this contract and the handlers in `core/src/api/`) is built and tested in
 process. Part 2 adds the server: HTTP, WebSocket framing, the listen address and the container
-health probe. The server library is not chosen yet, so part 2 waits for that decision.
+health probe.
 
 **The examples are tests.** Every `request`, `response` and `ws-*` block in this file runs in
 `core/tests/test_api.cpp`, in document order, against a fresh engine with the `DEMO` instrument
@@ -34,7 +34,8 @@ string.
   price the same way, as a decimal string.
 - **Quantities** are integer lots.
 - **Ids.** The engine assigns order ids: 1, 2, 3 and so on, one per new order, rejected ones
-  included. The client chooses `client_id`; the pair (`account`, `client_id`) must be unique.
+  included. A restart goes on from the last id. The client chooses `client_id`; the pair
+  (`account`, `client_id`) must be unique.
 - **Accounts.** The request names its account. There is no authentication yet: in the
   production-shaped design the session gives the account (design-doc/02 section 4, step 2).
   Cancel and amend do not yet check that the order belongs to the account (decision pending, T15).
@@ -66,7 +67,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 413 | `body_too_large` | The body is over 4096 bytes. |
 | 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
-| 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T11 and T18. |
+| 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T17 part 2. |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
 | 504 | `report_timeout` | The command is in the ring and will be processed, but its report did not arrive within 2 seconds. The body has its `sequence`. A retry with the same `client_id` gets `duplicate_client_order_id`. |
 
@@ -475,6 +476,30 @@ GET /metrics
  "gateway_rejects": 2, "overload_rejects": 0}
 ```
 
+## After a restart
+
+`lob_core` recovers from its event log before it answers a request (design-doc/02 section 6.4). The
+routes then show the state after the last command in the log. `restart_keeps_the_market` and
+`restart_after_any_command` in `core/tests/test_api.cpp` prove this section.
+
+- **Orders.** An order that rested before the restart keeps its `order_id` and its place in the
+  queue. It fills, and a client can amend or cancel it, like any other order.
+- **`GET /book` and `GET /position`** give the same levels and positions as without the restart.
+- **`GET /trades`** gives the last trades in the event log (at most 100), so also trades from before
+  the restart. The snapshot file holds no trades. Recovery reads the whole log in any case, so the
+  trades cost no extra read, and it keeps only these 100.
+- **The market data `sequence`** starts at the sequence of the last command in the log. The log does
+  not hold the market data sequence. One diff covers one command or more, so this start is never
+  below a number that a client received before the restart. After a restart the number can go up by
+  more than 1. It never goes down: a client that kept a higher number would drop new diffs as old.
+- **Diffs** from before the restart are gone, so each client starts again with a `snapshot`.
+- A command can be in the log although its client got no answer (for example 504, or a lost
+  connection). The routes show its effect.
+
+Not built yet (part 2): the gateway starts at sequence 1 again and does not know the client ids that
+it saw before the restart, and `submitted_sequence` starts at 0. So a core that recovered records
+cannot take an order command yet. No client can send one before part 2 adds the server.
+
 ## Not built yet
 
 ```request
@@ -483,7 +508,7 @@ POST /replay
 
 ```response
 501 Not Implemented
-{"error": "not_implemented", "message": "replay arrives with T11"}
+{"error": "not_implemented", "message": "replay arrives with T17 part 2"}
 ```
 
 ```request
@@ -492,7 +517,7 @@ GET /benchmarks
 
 ```response
 501 Not Implemented
-{"error": "not_implemented", "message": "benchmarks arrive with T18"}
+{"error": "not_implemented", "message": "benchmarks arrive with T17 part 2"}
 ```
 
 ## Routing errors
@@ -568,6 +593,6 @@ The ops service (`ops/lob_ops/tools.py`, T30) has provisional paths. These are t
 | ops `HttpBackend` today | This contract |
 |---|---|
 | `GET /api/book?symbol=S&depth=N` | `GET /api/book/S?depth=N` |
-| `GET /api/benchmarks` | `GET /api/benchmarks` (501 until T18) |
+| `GET /api/benchmarks` | `GET /api/benchmarks` (501 until T17 part 2) |
 | `GET /api/events` | not in design-doc/02 section 7: not served |
-| `GET /api/replay` (replay status) | not served; `POST /replay` is 501 until T11 |
+| `GET /api/replay` (replay status) | not served; `POST /replay` is 501 until T17 part 2 |

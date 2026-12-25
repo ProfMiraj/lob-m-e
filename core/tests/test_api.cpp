@@ -14,9 +14,12 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 #include "api/api.hpp"
 #include "check.hpp"
+#include "log/recovery.hpp"
+#include "seeded_workload.hpp"
 using namespace lob;
 namespace fs = std::filesystem;
 namespace {
@@ -37,16 +40,19 @@ Instrument demo() {
   return {"DEMO", {1, 2}, 1, {1, 1'000'000}, {10'000, 100'000, 10'000'000'000, 1'000}};
 }
 
-// Ring, read model, API and engine, wired as lob_core wires them. Destroyed in reverse: the
-// engine drains into the model before the model goes.
+// Recovery, ring, read model, API and engine, wired as lob_core wires them: a second Venue of the
+// same name is a restart on the first one's log. Destroyed in reverse: the engine drains into the
+// model before the model goes.
 struct Venue {
   fs::path log;
+  recovery::Recovered recovered = recovery::recover(log, {});
   std::unique_ptr<gateway::CommandRing> ring = std::make_unique<gateway::CommandRing>();
-  api::ReadModel model;
+  api::ReadModel model{recovered.state, recovered.last_trades};
   api::Api api{demo(), *ring, model};
   engine::Engine engine{demo(), *ring, log,
                         [this](const engine::ExecutionReport& r) { model.on_report(r); },
-                        [this](const std::vector<Event>& e) { model.on_batch(e); }};
+                        [this](const std::vector<Event>& e) { model.on_batch(e); },
+                        std::move(recovered.state)};
   explicit Venue(const std::string& name) : log(tmp.path / name / "DEMO.log") {}
   api::Response send(std::string_view method, std::string_view path, std::string_view body = {},
                      std::string_view query = {}) {
@@ -354,6 +360,110 @@ void diff_buffer() {
   CHECK(m.snapshot().state.bids.size() == n);
 }
 
+// Pushes c as the gateway would and returns its reports. shortcut: goes around the Gateway, which
+// cannot start past sequence 1 yet; send the requests through the API when it can (T17 part 2).
+std::vector<engine::ExecutionReport> run(Venue& v, const Command& c) {
+  const Sequence s = std::visit([](const auto& x) { return x.sequence; }, c);
+  v.model.expect(s);
+  CHECK(v.ring->try_push(c));
+  const auto reports = v.model.wait(s, api::kReportTimeout);
+  CHECK(reports);
+  return *reports;
+}
+
+// After a restart (T12) the API shows the market as it was, and the orders that rested before it
+// trade, change and go like any other: the first fill of one must not end the process.
+void restart_keeps_the_market() {
+  const auto limit = [](Sequence s, AccountId a, Side side, PriceTicks price, Quantity q) {
+    return NewOrder{s, 0, s, a, side, OrderType::Limit, TimeInForce::GoodTillCancelled, price, q};
+  };
+  const auto get = [](Venue& v, std::string_view path, std::string_view query = {}) {
+    const api::Response r = v.send("GET", path, {}, query);
+    CHECK(r.status == 200);
+    return r.body;
+  };
+  md::Client before;  // a client that keeps its state across the restart
+  {
+    Venue v("restart");
+    run(v, limit(1, 2, Side::Sell, 10'005, 5));  // order 1
+    run(v, limit(2, 7, Side::Buy, 10'010, 2));   // order 2 takes 2 lots of order 1
+    run(v, limit(3, 7, Side::Buy, 10'000, 3));   // order 3
+    run(v, limit(4, 7, Side::Buy, 9'999, 4));    // order 4
+    CHECK(run(v, limit(5, 7, Side::Buy, 2'000'000, 1))[0].reason == RejectReason::PriceCollar);
+    before.apply(v.model.snapshot());
+    CHECK(before.sequence() == 4);  // the reject changed no market data
+  }
+
+  Venue v("restart");
+  // The market data sequence goes on from the log's last command, never below what a client saw.
+  CHECK(get(v, "/book/DEMO") ==
+        R"({"symbol":"DEMO","sequence":5,"bids":[{"price":"100.00","quantity":3},)"
+        R"({"price":"99.99","quantity":4}],"asks":[{"price":"100.05","quantity":3}]})");
+  CHECK(get(v, "/trades") == R"({"symbol":"DEMO","sequence":5,"trades":[)"
+                             R"({"price":"100.05","quantity":2,"aggressor_side":"buy"}]})");
+  CHECK(get(v, "/position", "account=7") == R"({"account":7,"position":2})");
+  CHECK(get(v, "/position", "account=2") == R"({"account":2,"position":-2})");
+  CHECK(v.model.committed() == 5);
+  CHECK(v.model.diffs_after(5)->empty());
+  CHECK(!v.model.diffs_after(4));  // the diffs before the restart are gone: send a snapshot
+  md::Client after;
+  after.apply(v.model.snapshot());
+
+  // Order 3 fills, order 4 is amended, order 1 is cancelled.
+  const auto fill = run(v, limit(6, 9, Side::Sell, 10'000, 3));
+  CHECK(fill.size() == 3 && fill[2].kind == engine::ReportKind::Fill);
+  CHECK(fill[2].order_id == 3 && fill[2].account == 7 && fill[2].remaining == 0);
+  const auto amend = run(v, AmendOrder{7, 0, 7, 4, 9'998, 5});
+  CHECK(amend.size() == 1 && amend[0].kind == engine::ReportKind::Amended);
+  const auto cancel = run(v, CancelOrder{8, 0, 2, 1});
+  CHECK(cancel.size() == 1 && cancel[0].kind == engine::ReportKind::Cancelled);
+  CHECK(cancel[0].quantity == 3);
+  CHECK(get(v, "/book/DEMO") == R"({"symbol":"DEMO","sequence":8,"bids":[)"
+                                R"({"price":"99.98","quantity":5}],"asks":[]})");
+  CHECK(get(v, "/position", "account=7") == R"({"account":7,"position":5})");
+  CHECK(get(v, "/position", "account=9") == R"({"account":9,"position":-3})");
+
+  const auto diffs = v.model.diffs_after(5);
+  CHECK(diffs && diffs->size() == 3);
+  for (const md::Diff& d : *diffs) CHECK(after.apply(d));
+  CHECK(after.state() == v.model.snapshot().state);
+  // The client from before the restart sees a gap, so it asks for a snapshot.
+  CHECK(!before.apply(diffs->front()) && before.stale());
+}
+
+// A restart after any command of a seeded stream (every event kind) changes nothing a reader sees:
+// the model taken up from the log equals the one that was fed every event, and goes on equal.
+void restart_after_any_command() {
+  const fs::path log = tmp.path / "seeded.log";
+  test::Engine core(log, 17);
+  core.ins.limits.max_position = test::kNoLimit;  // or the accounts reach it and stop trading
+  api::ReadModel live;
+  std::optional<api::ReadModel> resumed;  // from the log, half way
+  std::uint64_t seen = 0;
+  for (int i = 1; i <= 600; ++i) {
+    core.step();
+    core.log.commit();
+    std::vector<Event> events;
+    eventlog::scan(log, [&](const eventlog::Record& r) {
+      if (r.number > seen) events.push_back(r.event);
+    });
+    seen += events.size();
+    live.on_batch(events);
+    if (resumed) resumed->on_batch(events);
+    const recovery::Recovered r = recovery::recover(log, {});
+    if (i == 300) resumed.emplace(r.state, r.last_trades);
+    const api::ReadModel now(r.state, r.last_trades);
+    for (const api::ReadModel* m : {&now, resumed ? &*resumed : &now}) {
+      CHECK(m->snapshot().state == live.snapshot().state);
+      CHECK(m->committed() == live.committed());
+      CHECK(m->market_data_sequence() >= live.market_data_sequence());
+      for (AccountId a = 1; a <= 3; ++a) CHECK(m->position(a) == live.position(a));
+    }
+  }
+  CHECK(core.kinds.size() == std::variant_size_v<Event>);
+  CHECK(core.trades.size() > md::kTapeLength);  // so the tape was full and dropped old trades
+}
+
 // The only client message is a resnapshot request.
 void ws_requests() {
   for (const std::string_view bad :
@@ -377,6 +487,8 @@ int main() {
   overload_and_timeout();
   concurrent_clients();
   diff_buffer();
+  restart_keeps_the_market();
+  restart_after_any_command();
   ws_requests();
   return 0;
 }

@@ -128,6 +128,20 @@ std::string report(const Instrument& ins, const engine::ExecutionReport& r) {
 
 // ---- ReadModel
 
+ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_trades)
+    : committed_(s.sequence) {
+  std::vector<Order> resting = s.book.orders(Side::Buy);
+  const std::vector<Order> asks = s.book.orders(Side::Sell);
+  resting.insert(resting.end(), asks.begin(), asks.end());
+  for (const Order& o : resting) accounts_.emplace(o.id, o.account);
+  for (const auto& [account, risk] : s.risk.accounts) positions_.emplace(account, risk.position);
+  // The log does not hold market data sequences. A diff covers at least one command, so none sent
+  // before the restart is past the log's last command: from there, a client never sees the
+  // sequence go down, which would make it drop new diffs as old ones.
+  publisher_ = md::Publisher(resting, last_trades, s.sequence);
+  view_ = publisher_.snapshot();
+}
+
 void ReadModel::on_report(const engine::ExecutionReport& r) {
   const std::lock_guard lock(mu_);
   if (const auto it = waiting_.find(r.sequence); it != waiting_.end()) it->second.push_back(r);
@@ -208,7 +222,8 @@ Sequence ReadModel::market_data_sequence() const {
 std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
   const std::lock_guard lock(mu_);
   if (s == view_.sequence) return std::vector<md::Diff>{};
-  if (s > view_.sequence || s + 1 < diffs_.front().sequence) return std::nullopt;
+  // The buffer is empty until the first diff after a start.
+  if (s > view_.sequence || diffs_.empty() || s + 1 < diffs_.front().sequence) return std::nullopt;
   const auto skip = static_cast<std::ptrdiff_t>(s + 1 - diffs_.front().sequence);
   return std::vector<md::Diff>(std::next(diffs_.begin(), skip), diffs_.end());
 }
@@ -403,11 +418,11 @@ Response Api::health(const Request& r, std::string_view) {
 }
 
 Response Api::replay(const Request&, std::string_view) {
-  throw Error(501, "not_implemented", "replay arrives with T11");
+  throw Error(501, "not_implemented", "replay arrives with T17 part 2");
 }
 
 Response Api::benchmarks(const Request&, std::string_view) {
-  throw Error(501, "not_implemented", "benchmarks arrive with T18");
+  throw Error(501, "not_implemented", "benchmarks arrive with T17 part 2");
 }
 
 // ---- WebSocket messages

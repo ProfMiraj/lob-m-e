@@ -18,6 +18,7 @@
 #include "api/json.hpp"
 #include "engine/engine.hpp"
 #include "lob/market_data.hpp"
+#include "log/snapshot.hpp"
 namespace lob::api {
 inline constexpr std::size_t kMaxBody = 4096;    // bytes; a larger body is 413, never parsed
 inline constexpr std::size_t kDiffBuffer = 256;  // diffs kept for WebSocket catch-up
@@ -41,6 +42,9 @@ struct Response {
 // (its contract); API threads read a copy that the matching thread updates with each diff.
 class ReadModel {
  public:
+  // Starts from what recovery rebuilt (T12, recovery::Recovered); the defaults are a new log's.
+  // Build it before the engine takes the state.
+  explicit ReadModel(const snapshot::State& s = {}, const std::vector<Trade>& last_trades = {});
   void on_report(const engine::ExecutionReport& r);
   void on_batch(const std::vector<Event>& events);
 
