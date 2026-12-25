@@ -1,8 +1,6 @@
 // T17 part 1: the API edge (core/src/api) called in process: no sockets. "Clause 1" is issue #17's
 // first acceptance criterion (contract documented with examples): every example in docs/api.md
-// runs here against a real engine. Clause 2 (health and metrics under load) needs the server:
-// part 2. Log files live in one temp directory, removed at exit.
-#include <unistd.h>
+// runs here against a real engine. Clause 2 (health and metrics under load) is in test_server.cpp.
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
@@ -23,50 +21,15 @@
 #include "check.hpp"
 #include "log/recovery.hpp"
 #include "seeded_workload.hpp"
+#include "venue.hpp"
 using namespace lob;
+using test::demo;
+using test::order_body;
+using test::rest;
+using test::tmp;
+using test::Venue;
 namespace fs = std::filesystem;
 namespace {
-struct TempDir {
-  fs::path path = fs::temp_directory_path() / ("lob-api-" + std::to_string(::getpid()));
-  TempDir() {
-    fs::remove_all(path);
-    fs::create_directories(path);
-  }
-  ~TempDir() {
-    std::error_code ec;
-    fs::remove_all(path, ec);
-  }
-} tmp;
-
-// The instrument lob_core runs (core/src/main.cpp); docs/api.md's examples assume it.
-Instrument demo() {
-  return {"DEMO", {1, 2}, 1, {1, 1'000'000}, {10'000, 100'000, 10'000'000'000, 1'000}};
-}
-
-// Recovery, ring, read model, API, feed and engine, wired as lob_core wires them: a second Venue
-// of the same name is a restart on the first one's log, from its snapshot if there is one.
-// Destroyed in reverse: the engine drains into the feed and the feed into the model before it goes.
-struct Venue {
-  fs::path log, snap;
-  recovery::Recovered recovered = recovery::recover(log, snap);
-  std::unique_ptr<gateway::CommandRing> ring = std::make_unique<gateway::CommandRing>();
-  api::ReadModel model{recovered.state, recovered.last_trades};
-  api::Api api{demo(), *ring, model,
-               {recovered.last_sequence + 1, std::move(recovered.client_ids)},
-               api::kReportTimeout, 1'000'000};  // no limit on order commands that a test can meet
-  api::Feed feed{[this](const api::Feed::Batch& b) { model.on_batch(b.events, b.reports); }};
-  engine::Engine engine{demo(), *ring, log,
-                        [this](const engine::ExecutionReport& r) { feed.on_report(r); },
-                        [this](const std::vector<Event>& e) { feed.on_batch(e); },
-                        std::move(recovered.state)};
-  explicit Venue(const std::string& name)
-      : log(tmp.path / name / "DEMO.log"), snap(tmp.path / name / "DEMO.snap") {}
-  api::Response send(std::string_view method, std::string_view path, std::string_view body = {},
-                     std::string_view query = {}) {
-    return api.handle({method, path, query, body});
-  }
-};
-
 std::string read_file(const fs::path& p) {
   std::ifstream in(p);
   CHECK(in);
@@ -203,12 +166,6 @@ void contract_examples_hold() {
     for (const std::string& r : requests) seen = seen || r.starts_with(route);
     expect(seen, "an example for every route", std::string(route), "none");
   }
-}
-
-std::string order_body(AccountId account, ClientOrderId cid, std::string_view side = "buy") {
-  return R"({"symbol":"DEMO","account":)" + std::to_string(account) + R"(,"client_id":)" +
-         std::to_string(cid) + R"(,"side":")" + std::string(side) +
-         R"(","type":"limit","tif":"gtc","price":"100.00","quantity":1})";
 }
 
 // POST /orders answers only after the event log on disk holds the command (group commit).
@@ -429,14 +386,6 @@ void concurrent_clients() {
   Quantity sum = 0;
   for (AccountId a = 1; a <= kThreads; ++a) sum += v.model.position(a);
   CHECK(sum == 0);
-}
-
-// Command s as one batch: a buy that rests alone at price s.
-void rest(api::ReadModel& m, Sequence s) {
-  const Order o{s, s, 1, Side::Buy, OrderType::Limit, TimeInForce::GoodTillCancelled,
-                static_cast<PriceTicks>(s), 1, 1, s, 0, OrderState::Accepted};
-  m.on_batch({OrderAccepted{{kEventSchemaVersion, s, 0}, o}},
-             {{engine::ReportKind::Accepted, s, 1, s, s, o.price, 1, 1, {}}});
 }
 
 // The matching thread never waits for the read model, so for no client and no server thread: with

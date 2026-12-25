@@ -1,7 +1,7 @@
 #pragma once
-// API edge, part 1 (T17; design-doc/02 7; contract docs/api.md): every route is a function of a
-// request, with no transport. Part 2 adds the HTTP/WebSocket server around Api::handle; nothing
-// here opens a socket. Matching, book and risk never depend on this module (design-doc/02 2).
+// API edge (T17; design-doc/02 7; contract docs/api.md): every route is a function of a request,
+// with no transport. The server around Api::handle is core/src/server; nothing here opens a socket.
+// Matching, book and risk never depend on this module (design-doc/02 2).
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -141,7 +141,7 @@ class Api {
   std::uint64_t rate_limited_{0};
 };
 
-// WebSocket market data messages (contract: WebSocket market data). Part 2 frames and sends them.
+// WebSocket market data messages (contract: WebSocket market data).
 std::string ws_snapshot(const Instrument& ins, const md::Snapshot& s);
 std::string ws_diff(const Instrument& ins, const md::Diff& d);
 // A client message. Throws Error 400 unless it is {"type":"resnapshot"}.

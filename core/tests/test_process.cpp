@@ -1,0 +1,166 @@
+// T17: the real lob_core as a process, over HTTP: start, kill -9, restart, clean stop, the probe
+// and the refusals to start. test_server.cpp has the server in depth; crash-recovery-drill.sh has
+// kills under load.
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+#include "check.hpp"
+#include "client.hpp"
+#include "venue.hpp"
+extern char** environ;
+using namespace lob;
+using namespace std::chrono_literals;
+using test::Client;
+using test::field;
+using test::order_body;
+using test::request;
+using test::tmp;
+namespace {
+class Process {
+ public:
+  explicit Process(std::vector<std::string> args = {}) {
+    std::filesystem::remove(out_);
+    args.insert(args.begin(), LOB_CORE_EXE);
+    std::vector<char*> argv;
+    for (std::string& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_addopen(&files, 1, out_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(::posix_spawn(&pid_, LOB_CORE_EXE, &files, nullptr, argv.data(), environ) == 0);
+    posix_spawn_file_actions_destroy(&files);
+  }
+  ~Process() {
+    if (pid_ > 0) stop(SIGKILL);
+  }
+  // The exit code, or 128 + the signal that ended it.
+  int wait() {
+    int status = 0;
+    CHECK(::waitpid(pid_, &status, 0) == pid_);
+    pid_ = -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  }
+  int stop(int signal) {
+    CHECK(::kill(pid_, signal) == 0);
+    return wait();
+  }
+  // The port of "listening on ..., port N": the kernel chose it (LOB_LISTEN has port 0).
+  std::uint16_t port() const {
+    const std::string text = ", port ";
+    for (int i = 0; i < 600; ++i) {
+      std::stringstream all;
+      all << std::ifstream(out_).rdbuf();
+      const std::string s = all.str();
+      const auto at = s.find(text);
+      if (at != std::string::npos && s.ends_with('\n'))
+        return static_cast<std::uint16_t>(std::stoi(s.substr(at + text.size())));
+      std::this_thread::sleep_for(50ms);
+    }
+    CHECK(!"lob_core did not listen within 30 seconds");
+    return 0;
+  }
+
+ private:
+  std::filesystem::path out_ = tmp.path / "stdout";
+  pid_t pid_{-1};
+};
+int run(std::vector<std::string> args) { return Process(std::move(args)).wait(); }
+
+test::Answer ask(std::uint16_t port, const std::string& request) {
+  const auto a = Client(port).ask(request);
+  CHECK(a);
+  return *a;
+}
+
+// The follow-ups of #12 in one: an order over HTTP survives kill -9, the next lob_core takes the
+// log at once (the lock ended with the process), shows the order, refuses its client_id and goes on
+// with the next sequence.
+void a_killed_core_goes_on() {
+  Process first;
+  CHECK(ask(first.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
+  const std::string book = ask(first.port(), request("GET", "/book/DEMO")).body;
+  CHECK(first.stop(SIGKILL) == 128 + SIGKILL);
+
+  Process second;
+  const std::uint16_t port = second.port();
+  CHECK(ask(port, request("GET", "/book/DEMO")).body == book);
+  const test::Answer again = ask(port, request("POST", "/orders", order_body(1, 1)));
+  CHECK(again.status == 400 &&
+        again.body.starts_with(R"({"error":"duplicate_client_order_id")"));
+  const test::Answer next = ask(port, request("POST", "/orders", order_body(2, 1, "sell")));
+  CHECK(next.status == 200 && field(next.body, "sequence") == 2);
+  CHECK(next.body.find(R"("kind":"fill")") != std::string::npos);  // with the recovered order
+  CHECK(run({}) == 3);  // a third one, on the log of the second
+  CHECK(second.stop(SIGINT) == 0);
+}
+
+// SIGTERM with open connections, a WebSocket, and orders on their way: the process ends with 0, and
+// each order that got through has its answer and is in the log.
+void sigterm_loses_no_order() {
+  Process core;
+  const std::uint16_t port = core.port();
+  Client idle(port), ws = test::websocket(port);
+  CHECK(ws.frame()->first == 0x81);
+  std::atomic<Sequence> answered{0};
+  std::vector<std::thread> clients;
+  for (int t = 0; t < 4; ++t)
+    clients.emplace_back([&, t] {
+      Client c(port);
+      const auto account = static_cast<AccountId>(10 + t);
+      for (ClientOrderId i = 0;; ++i) {
+        const auto a = c.ask(request("POST", "/orders", order_body(account, i)));
+        if (!a) return;  // the server stopped
+        CHECK(a->status == 200 || a->status == 429);  // over the limit of the real process
+        answered += a->status == 200;
+      }
+    });
+  while (answered < 20) std::this_thread::sleep_for(1ms);
+  CHECK(core.stop(SIGTERM) == 0);
+  for (std::thread& c : clients) c.join();
+  test::ServerFrame last{};
+  while (const auto f = ws.frame()) last = *f;
+  CHECK(last.first == 0x88 && last.payload == "\x03\xE9");  // 1001: going away
+  // Two commands are in the log from the test before this one.
+  CHECK(eventlog::scan(tmp.path / "DEMO.log").last_sequence == 2 + answered);
+}
+
+void arguments_and_addresses() {
+  Process core;
+  const std::string at = "127.0.0.1:" + std::to_string(core.port()), url = "http://" + at;
+  CHECK(run({"--probe", url + "/health"}) == 0);
+  CHECK(run({"--probe", url + "/nope"}) == 1);
+  CHECK(run({"--probe", "health"}) == 1);
+  CHECK(run({"--probe"}) == 2);
+  CHECK(run({"--help"}) == 2);
+  // Another log, so the lock is free: then the address decides.
+  ::setenv("LOB_LOG_DIR", (tmp.path / "other").c_str(), 1);
+  ::setenv("LOB_LISTEN", at.c_str(), 1);
+  CHECK(run({}) == 1);  // in use
+  ::setenv("LOB_LISTEN", "localhost", 1);
+  CHECK(run({}) == 1);
+  CHECK(core.stop(SIGTERM) == 0);
+  CHECK(run({"--probe", url + "/health"}) == 1);  // nobody listens
+}
+}  // namespace
+
+int main() {
+  std::signal(SIGPIPE, SIG_IGN);  // a write after the server closed is an error here
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+  ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
+  ::setenv("LOB_LISTEN", "127.0.0.1:0", 1);
+  a_killed_core_goes_on();
+  sigterm_loses_no_order();
+  arguments_and_addresses();
+  return 0;
+}

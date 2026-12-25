@@ -1,20 +1,39 @@
 // lob_core: recovers one instrument's state from its snapshot and event log, runs its matching
 // engine until SIGINT or SIGTERM, then stops it cleanly (design-doc/02 6.2, 6.4). Requests reach
-// its ring through the API edge (T17, core/src/api); until its server (T17 part 2) listens,
-// nothing feeds it.
+// its ring through the server and the API edge (T17, core/src/server and core/src/api).
+//   lob_core                run. LOB_LISTEN: the address to listen on, 127.0.0.1:8080 without it.
+//   lob_core --probe <url>  ask a running one: exit 0 if GET <url> answers 200, else 1.
+// Exit codes of a run: 0 stopped by a signal, 1 failed or refused to start, 2 wrong arguments, 3
+// another process has the event log.
 #include <pthread.h>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 #include "api/api.hpp"
 #include "api/feed.hpp"
 #include "engine/engine.hpp"
 #include "log/recovery.hpp"
-int main() {
+#include "server/server.hpp"
+int main(int argc, char** argv) {
+  const std::vector<std::string> args(argv + 1, argv + argc);
+  if (args.size() == 2 && args[0] == "--probe") {
+    try {
+      return lob::server::probe(args[1], std::chrono::seconds(3)) ? 0 : 1;
+    } catch (const std::exception& e) {
+      std::cerr << "lob_core --probe: " << e.what() << std::endl;
+      return 1;
+    }
+  }
+  if (!args.empty()) {
+    std::cerr << "usage: lob_core [--probe http://<IPv4 address>:<port>/<path>]" << std::endl;
+    return 2;
+  }
   // Blocked before any thread starts, so every thread inherits the mask and only sigwait gets them.
   sigset_t stop;
   sigemptyset(&stop);
@@ -58,8 +77,14 @@ int main() {
               << ",\"state_hash\":\"" << recovered.state_hash << "\"}" << std::endl;
     std::cout << "lob-m-e core " << lob::kVersion << ": " << ins.symbol
               << " matching thread running, event log " << log.string() << std::endl;
+    const char* env = std::getenv("LOB_LISTEN");
+    const std::string address = env && *env ? env : "127.0.0.1:8080";
+    lob::server::Server server(address, api, model, ins);
+    std::cout << "listening on " << address << ", port " << server.port() << std::endl;
     int sig = 0;
     sigwait(&stop, &sig);
+    // The server first: every command that it pushed is then in the ring, and none comes later.
+    server.stop();
     engine.stop();
     std::cout << "signal " << sig << ": ring drained, log committed, matching thread stopped"
               << " (last order id " << engine.last_id() << ")" << std::endl;

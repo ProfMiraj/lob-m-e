@@ -12,7 +12,7 @@
    {"event":"recovered","records":RECORDS,"last_sequence":SEQUENCE,"snapshot_record":SNAPSHOT,"cut_bytes":CUT,"recovery_us":TIME,"state_hash":"HASH"}
    ```
 
-   The gateway may open only after this line. `recovery_us` is the recovery time: from the start of recovery until the matching thread runs. `snapshot_record` is the log record where the snapshot was taken, and 0 means a replay from record 1. `cut_bytes` is the size of the unfinished write that was removed from the end of the log. Nothing in it was acknowledged.
+   `lob_core` takes orders only after this line, when it prints `listening on`. `recovery_us` is the recovery time: from the start of recovery until the matching thread runs. `snapshot_record` is the log record where the snapshot was taken, and 0 means a replay from record 1. `cut_bytes` is the size of the unfinished write that was removed from the end of the log. Nothing in it was acknowledged.
 4. To check the state again without trust in the snapshot, replay the whole log. Exit code 0 means that the state is the same:
 
    ```bash
@@ -32,6 +32,8 @@ It prints the reason on stderr, exits with 1 and changes no file. Each reason me
 | `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
 
 `is in use by another process` with exit code 3 is another case: a `lob_core` runs on this log. Nothing is wrong with the log. Stop that process first.
+
+`cannot listen on` and `not an <IPv4 address>:<port>` with exit code 1 are about `LOB_LISTEN`, not about the log. The recovery was good. Free that address or correct it, and start again.
 
 `replayed the whole log instead` on stderr is not a refusal. The snapshot was invalid, so it was not used, and the state is complete. The engine replaces the snapshot later.
 

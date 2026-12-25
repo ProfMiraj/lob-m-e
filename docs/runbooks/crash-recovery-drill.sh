@@ -2,7 +2,8 @@
 # Crash recovery drill (T12, crash-recovery.md in this directory). Three times on one log: kill the
 # engine with SIGKILL in the middle of a load, restart lob_core on the same files, check that every
 # acknowledgement the client received is in the recovered log, that the recovered state equals
-# a full replay from record 1, and that a second lob_core on the same log does not start. Then damage the log and check that lob_core refuses to start.
+# a full replay from record 1, and that a second lob_core on the same log does not start. Then
+# damage the log and check that lob_core refuses to start.
 # Works in a temp directory only. ctest runs it (crash_recovery_drill).
 # Usage: crash-recovery-drill.sh <build directory of core/>
 set -eu
@@ -11,6 +12,7 @@ dir=$(mktemp -d)
 pid=
 trap '[ -z "$pid" ] || kill -9 "$pid" 2>/dev/null || true; rm -rf "$dir"' EXIT
 export LOB_LOG_DIR="$dir/event-log" LOB_SNAPSHOT_DIR="$dir/snapshots"
+export LOB_LISTEN=127.0.0.1:0  # a free port, whatever else runs on this machine
 log=$LOB_LOG_DIR/DEMO.log
 : >"$dir/core.err"
 

@@ -4,9 +4,9 @@ The HTTP and WebSocket edge of the matching core (design-doc/02 section 7). It i
 the hot path: every order command goes through the gateway (validation, tick conversion,
 sequencing, overload reject) and the ring, like any other client's.
 
-**Status.** Part 1 (this contract and the handlers in `core/src/api/`) is built and tested in
-process. Part 2 adds the server: HTTP, WebSocket framing, the listen address and the container
-health probe.
+**Status.** `lob_core` serves this contract over HTTP and WebSocket: the handlers are in
+`core/src/api/`, the server is in `core/src/server/`. `POST /replay` and `GET /benchmarks` are not
+built yet.
 
 **The examples are tests.** Every `request`, `response` and `ws-*` block in this file runs in
 `core/tests/test_api.cpp`, in document order, against a fresh engine with the `DEMO` instrument
@@ -18,8 +18,8 @@ string.
 ## Conventions
 
 - **Paths.** The paths below are the ones core serves. Through Caddy they have the prefix `/api`
-  (for example `https://host/api/book/DEMO`), and the WebSocket has the prefix `/ws`. Part 2
-  makes Caddy strip the prefix (`handle_path`), so core serves these paths as written.
+  (for example `https://host/api/book/DEMO`), which Caddy must take away before the core
+  (`handle_path`). The WebSocket path is `/ws/` on both sides.
 - **JSON.** Every response is JSON (`Content-Type: application/json`), compact, with no
   trailing newline.
 - **Request bodies.** One flat JSON object of at most 4096 bytes. A field is a string or an
@@ -47,6 +47,40 @@ string.
   such limit.
 - **Not in core.** `/ops/*` belongs to the ops service.
 
+## Server
+
+`lob_core` listens on `LOB_LISTEN`, an `<IPv4 address>:<port>`. The default is `127.0.0.1:8080`.
+It speaks a strict subset of HTTP/1.1, because Caddy and the core must agree on where each request
+ends. A connection can carry many requests, also several in one write. The answers come in the same
+order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`.
+
+| Limit | Value | A client over it |
+|---|---|---|
+| Request line and headers | 8192 bytes, 64 headers | 431 `headers_too_large` |
+| Body | 4096 bytes, and only with a `Content-Length` | 413 `body_too_large`, 411 `length_required` |
+| From the first byte of a request to its last one | 10 seconds | 408 `request_timeout` |
+| Between two requests | 60 seconds | The connection closes without an answer. |
+| To read one answer | 10 seconds | The connection closes. |
+| Connections | 128 | 503 `too_many_connections` |
+| WebSockets | 64 of the 128 | 503 `too_many_connections` |
+
+- **What the server refuses** with 400 `bad_request`: a line that does not end with CR LF, another
+  control character, a target that is not a path of printable ASCII, a folded header, a space before
+  the colon, a request without exactly one `Host`, and a `Content-Length` that is not one plain
+  number.
+- **After a request that it cannot read,** the server answers once with `Connection: close` and
+  closes the connection: it does not know where the next request starts. These are the statuses 400
+  `bad_request`, 408, 411, 413, 417, 431 and 505. The 503 for connection 129 closes it too. No other
+  answer closes the connection, unless the request has `Connection: close`.
+- **A stop** (`SIGINT` or `SIGTERM`): the server takes no new request, answers the requests that it
+  has, and closes each connection. A request that did not arrive whole gets no answer, and nothing
+  happened to it. Every order command that got through has its report in the log and its answer
+  (`stop_answers_what_it_took`).
+- **The status line has no reason phrase:** `HTTP/1.1 200 `. The examples below show one for the
+  reader.
+- **The health check of the container** is `lob_core --probe http://127.0.0.1:8080/health`. It exits
+  with 0 if the answer is 200, else with 1.
+
 ## Errors
 
 Every error response has this body:
@@ -57,8 +91,16 @@ Every error response has this body:
 
 A rejected order command adds `sequence` and `reports` (see the order routes).
 
+**What a status means for an order command:**
+
+- 200: the core did it. The reports show what happened.
+- 4xx or 503 with an `error`: refused. The command changed nothing, and it will not do so later.
+- 500, 504 or no answer: the result is not known. Read `GET /book` or `GET /position`, or send a new
+  order again with the same `client_id`: it never executes twice.
+
 | Status | `error` | When |
 |---|---|---|
+| 400 | `bad_request` | The server cannot read the request (section Server), or the request to `/ws/` is not a WebSocket handshake of version 13. |
 | 400 | `invalid_json` | The body is not one flat JSON object as above: a syntax error, an escape or a non-ASCII byte in a string, a duplicate field, text after the object, or a body on `GET` or `DELETE`. |
 | 400 | `unknown_field` | A body field or a query parameter that the route does not accept. The message lists the accepted names. |
 | 400 | `missing_field` | A required field or query parameter is missing. |
@@ -70,13 +112,19 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 404 | `unknown_symbol` | No such instrument. |
 | 404 | `unknown_order` | The core rejected a cancel or amend: the order id was never issued. The command was sequenced and logged. |
 | 405 | `method_not_allowed` | The route exists but not with this method. The `Allow` header lists the methods. |
-| 413 | `body_too_large` | The body is over 4096 bytes. |
+| 408 | `request_timeout` | The request did not arrive whole within 10 seconds. |
+| 411 | `length_required` | The request has a `Transfer-Encoding`. A body needs a `Content-Length`. |
+| 413 | `body_too_large` | The body is over 4096 bytes. The answer does not wait for the body. |
+| 417 | `expectation_failed` | The request has an `Expect` header. |
 | 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
 | 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. |
+| 431 | `headers_too_large` | The request line and the headers are over 8192 bytes, or there are more than 64 headers. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
 | 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T17 part 2. |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
+| 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. The server did not read the request. |
 | 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice, and `duplicate_client_order_id` means that the core has the first one. |
+| 505 | `version_not_supported` | The request is not HTTP/1.1. |
 
 Rules for every client, the ops service included (from the security review of T32, #52):
 
@@ -112,7 +160,7 @@ design-doc/02 section 6.1). So a report is never sent for a command that a crash
 
 The response holds the reports of the requesting account only. When an order trades with a
 resting order, the resting order's owner gets a report too, but not in this response: a private
-report channel for that owner is not built yet (part 2 or later).
+report channel for that owner is not built yet.
 
 | Field | Meaning |
 |---|---|
@@ -552,16 +600,18 @@ GET /nope
 
 ## WebSocket market data
 
-Part 1 defines the messages; part 2 adds the endpoint and the framing. Each message is one JSON
-text frame. Prices are decimal strings, quantities lots.
+The path is `/ws/`, with a WebSocket handshake of version 13 and no query parameters. Each message
+is one JSON text frame. Prices are decimal strings, quantities lots. Market data is public, so the
+server checks no login and no `Origin`.
 
 **Server to client.** On connect, the server sends a `snapshot`: the whole book, best first on
 each side, and the trade tape, as of market data sequence `sequence`. Then it sends one `diff`
 per batch that changed the book or traded, with `sequence` one more than the message before.
 In a diff, `levels` gives each changed level's new total (0 removes the level), and `trades` the
 batch's trades in order. The server coalesces: a level changed several times in a batch appears
-once. The server keeps the last 256 diffs; a client further behind gets a new `snapshot` in
-place of the diffs it missed (part 2 sends it).
+once. It sends the diffs of the last 50 milliseconds together, each one in its own frame. The server
+keeps the last 256 diffs; a client further behind gets a new `snapshot` in place of the diffs it
+missed. A client gets at most one `snapshot` a second. While it waits for one, it gets no diffs.
 
 A snapshot, at this point of the examples (after the cancel):
 
@@ -588,6 +638,25 @@ new `snapshot`. Any other message is refused.
 ```ws-request
 {"type": "resnapshot"}
 ```
+
+A client frame is a whole text message of at most 125 bytes, a ping, a pong or a close. A browser
+sends nothing else for this contract.
+
+**How a connection ends.** The server closes the WebSocket with one of these codes:
+
+| Code | When |
+|---|---|
+| the client's code | the answer to a close from the client; 1000 if it gave none |
+| 1001 | the core stops |
+| 1002 | a frame that breaks the protocol, for example without a mask |
+| 1003 | a binary frame |
+| 1008 | a text that is no resnapshot request, or a message in parts |
+| 1009 | a text frame over 125 bytes |
+
+It closes without a code when the client does not read, so that one write cannot end within 10
+seconds, or when the client sends nothing for 60 seconds. The server sends a ping every 20 seconds, and each
+browser answers it without help from the page. After any end, connect again: the first message is a
+`snapshot`.
 
 **Stale.** The client (`lob::md::Client`, T16) is stale until its first snapshot. It applies a
 diff only if its `sequence` is the client's sequence + 1. A diff at or below the client's

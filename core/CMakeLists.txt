@@ -53,10 +53,10 @@ target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
 add_library(lob_api STATIC src/api/json.cpp src/api/feed.cpp src/api/api.cpp)
 target_link_libraries(lob_api PUBLIC lob_engine)
 # The HTTP and WebSocket server (T17 part 2) around the API: parsers of bytes, then sockets.
-add_library(lob_server STATIC src/server/http.cpp src/server/websocket.cpp)
+add_library(lob_server STATIC src/server/http.cpp src/server/websocket.cpp src/server/server.cpp)
 target_link_libraries(lob_server PUBLIC lob_api)
 add_executable(lob_core src/main.cpp)
-target_link_libraries(lob_core PRIVATE lob_api)
+target_link_libraries(lob_core PRIVATE lob_server)
 # Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
 # The method fields come from here.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
@@ -109,6 +109,12 @@ target_link_libraries(test_api PRIVATE lob_api)
 target_compile_definitions(test_api PRIVATE LOB_API_DOC="${CMAKE_CURRENT_SOURCE_DIR}/../docs/api.md")
 target_link_libraries(test_http PRIVATE lob_server)
 target_link_libraries(test_websocket PRIVATE lob_server)
+target_link_libraries(test_server PRIVATE lob_server)
+target_link_libraries(test_process PRIVATE lob_api)
+add_dependencies(test_process lob_core)
+target_compile_definitions(test_process PRIVATE LOB_CORE_EXE="$<TARGET_FILE:lob_core>")
+# A lock or a thread that waits for ever must fail these, not hang the run.
+set_tests_properties(api server process PROPERTIES TIMEOUT 300)
 target_link_libraries(test_recovery PRIVATE lob_engine)
 # T12: the runbook's scripted kill and restart, on the binaries of this build.
 add_test(NAME crash_recovery_drill
