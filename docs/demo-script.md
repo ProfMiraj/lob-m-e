@@ -4,6 +4,8 @@ For the person who gives the demo live. Each step has a command, what appears on
 
 The demo shows an engine whose rules are tested, and then a live order in the web pages. Everything runs on your machine. Steps 1 to 12 need no Docker.
 
+To start everything with one command, use `python3 run.py` ([README.md](../README.md#build-and-test)). The steps below do not use it, because they show the parts one by one.
+
 ## Before the audience arrives
 
 You need these tools:
@@ -60,7 +62,7 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 34 tests, then `100% tests passed`. It takes about 40 seconds.
+On the screen: 35 tests, then `100% tests passed`. It takes about 40 seconds.
 
 > "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
@@ -281,7 +283,7 @@ Do not write one of these queries in a file under `docs/`. The search indexes th
 
 ### 13. Optional: start the deployment (terminal A)
 
-Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. **No test sends an order through them yet.** So do this step before the audience arrives, also because the first build takes minutes.
+Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. A check there sends one order through Caddy. **No test opens a page in a browser, and none uses `/ws/` through Caddy.** So do this step before the audience arrives, also because the first build takes minutes.
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d --build --wait
