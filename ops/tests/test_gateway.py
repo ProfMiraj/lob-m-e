@@ -37,6 +37,39 @@ def test_a_core_reject_is_the_result_with_its_reason(core):
     assert again["message"] == "rejected by the core; see reports"
 
 
+GATEWAY = "rejected by the gateway; no sequence was used"
+Q = {"symbol": "DEMO", "account": "3"}
+
+
+@pytest.mark.parametrize("method, path, query, body, error, message", [
+    ("DELETE", "/orders/1", {**Q, "force": "1"}, None, "unknown_field", "accepted query parameters: symbol, account"),
+    ("DELETE", "/orders/1", {"symbol": "DEMO"}, None, "missing_field", "missing query parameter: account"),
+    ("DELETE", "/orders/1", {**Q, "account": "10000"}, None, "invalid_value", "account must be from 0 to 9999"),
+    ("DELETE", "/orders/x", Q, None, "invalid_value", "the order id must be an integer from 0 to 9007199254740991"),
+    ("DELETE", "/orders/1", {**Q, "symbol": "NOPE"}, None, "invalid_instrument", GATEWAY),
+    ("POST", "/orders", {}, {**ORDER, "colour": "red"}, "unknown_field",
+     "accepted fields: symbol, account, client_id, side, type, tif, price, quantity"),
+    ("POST", "/orders", {}, {k: v for k, v in ORDER.items() if k != "tif"}, "missing_field", "missing field: tif"),
+    ("POST", "/orders", {}, {**ORDER, "account": 10000, "client_id": 2}, "invalid_value", "account must be from 0 to 9999"),
+    ("POST", "/orders", {}, ORDER, "duplicate_client_order_id", GATEWAY),
+])
+def test_the_stand_in_refuses_what_the_core_refuses(core, method, path, query, body, error, message):
+    """The refusals of docs/api.md: nothing changed, and no sequence was used."""
+    status, answer = core.answer(method, path, query, json.dumps(body).encode())
+    assert (status, json.loads(answer)) == (400, {"error": error, "message": message})
+    assert len(core.events) == 1 and core.orders[1]["remaining"] == 5
+
+
+def test_a_reject_of_the_stand_in_has_the_form_of_the_core(core):
+    core.answer("DELETE", "/orders/1", Q, b"")
+    for order_id, status, reason in [(1, 422, "already_terminal"), (99, 404, "unknown_order")]:
+        got, answer = core.answer("DELETE", f"/orders/{order_id}", Q, b"")
+        assert (got, json.loads(answer)) == (status, {
+            "error": reason, "message": "rejected by the core; see reports", "sequence": len(core.events), "reports": [
+                {"kind": "rejected", "account": 3, "client_id": 0, "order_id": order_id, "quantity": 0, "remaining": 0,
+                 "reason": reason}]})  # client_id 0: the core no longer holds the order
+
+
 def test_an_order_of_another_account_is_unknown(core):
     """The core has no owner check yet: it cancels the order, and shows account 4 no report of an order of account 3."""
     result = CoreGateway(core.url).submit({**CANCEL, "account": 4})
