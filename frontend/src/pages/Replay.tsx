@@ -2,7 +2,7 @@ import { useState } from 'react';
 import Panel from '../Panel';
 import { problem, refused, request, useGet } from '../api';
 
-const COLS = ['Run', 'Started', 'Records', 'Last sequence', 'Live hash', 'Replay hash', 'Result', 'Duration µs'];
+const COLS = ['Run', 'Result', 'Live hash', 'Replay hash', 'Records', 'Last sequence', 'Started', 'Duration µs'];
 const RUN_TIMEOUT_MS = 60000; // the core answers after it has replayed the whole log
 
 type Run = {
@@ -51,8 +51,8 @@ export default function Replay() {
             ? <tr><td colSpan={COLS.length} className="stale">NO RUNS SINCE THE CORE STARTED</td></tr>
             : runs?.map((r) => (
               <tr key={r.run} className={tone(r)}>
-                <td>{r.run}</td><td>{r.started_at}</td><td>{r.records}</td><td>{r.last_sequence}</td>
-                <td>{r.live_hash}</td><td>{r.replay_hash}</td><td>{result(r)}</td><td>{r.duration_us}</td>
+                <td>{r.run}</td><td>{result(r)}</td><td>{r.live_hash}</td><td>{r.replay_hash}</td>
+                <td>{r.records}</td><td>{r.last_sequence}</td><td>{r.started_at}</td><td>{r.duration_us}</td>
               </tr>
             ))}
         </Panel>

@@ -75,7 +75,7 @@ export default function App() {
       <main><current.Page /></main>
       <footer className="statusbar">
         <span>KEYS 1-7 ROUTE · TAB MOVES FOCUS</span>
-        <span>DISPLAY ONLY · BACKEND OWNS TRUTH</span>
+        <span>BACKEND OWNS TRUTH</span>
       </footer>
     </div>
   );

@@ -36,7 +36,7 @@ describe('T24 clause 2: a replay hash match or mismatch is clear', () => {
     expect(verdict().textContent).toBe('RUN 1 · MATCH');
     expect(verdict().className).not.toMatch(/warn/);
     expect(rows('Runs')).toEqual([
-      ['1', '2026-12-25T09:00:00Z', '12', '9', '00000000000000ab', '00000000000000ab', 'MATCH', '345'],
+      ['1', 'MATCH', '00000000000000ab', '00000000000000ab', '12', '9', '2026-12-25T09:00:00Z', '345'],
     ]);
   });
 
@@ -44,7 +44,7 @@ describe('T24 clause 2: a replay hash match or mismatch is clear', () => {
     await open([DIVERGED, RUN]);
     expect(verdict().textContent).toBe('RUN 2 · MISMATCH');
     expect(verdict().className).toMatch(/warn/);
-    expect(rows('Runs').map((r) => r[6])).toEqual(['MISMATCH', 'MATCH']);
+    expect(rows('Runs').map((r) => r[1])).toEqual(['MISMATCH', 'MATCH']);
     expect([...panel('Runs').querySelectorAll('tbody tr')].map((r) => r.className)).toEqual(['warn', '']);
   });
 

@@ -115,7 +115,7 @@ export default function Trade() {
   )));
   const rejects = results.flatMap((r) => rejectRows(r).map((cells, i) => (
     <tr key={`${r.n}-${i}`} className={r.outcome === 'unknown' ? 'warn' : undefined}>
-      {cells.map((c, j) => <td key={j} className={j === 3 ? 'text' : undefined}>{c}</td>)}
+      {cells.map((c, j) => <td key={j} className={j === 0 || j === 3 ? 'text' : undefined}>{c}</td>)}
     </tr>
   )));
 

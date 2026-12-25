@@ -30,17 +30,17 @@ body {
 
 .terminal { display: grid; grid-template-rows: auto 1fr auto; min-height: 100vh; }
 .topbar, .statusbar {
-  display: flex; align-items: center; gap: 12px; padding: 0 6px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding: 0 6px;
   background: var(--panel); text-transform: uppercase;
 }
-.topbar { height: 24px; border-bottom: 1px solid var(--line); }
-.topbar nav { display: flex; gap: 2px; flex: 1; }
+.topbar { min-height: 24px; border-bottom: 1px solid var(--line); }
+.topbar nav { display: flex; flex-wrap: wrap; gap: 2px; flex: 1 1 auto; }
 .topbar a { color: var(--dim); text-decoration: none; padding: 2px 6px; }
 .topbar a:hover { color: var(--fg); }
 .topbar a[aria-current='page'] { color: var(--bg); background: var(--info); }
 kbd { font: inherit; color: var(--info); margin-right: 4px; }
 a[aria-current='page'] kbd { color: inherit; }
-.statusbar { height: 20px; justify-content: space-between; border-top: 1px solid var(--line); color: var(--dim); }
+.statusbar { min-height: 20px; justify-content: space-between; border-top: 1px solid var(--line); color: var(--dim); }
 
 main { padding: 4px; }
 h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
@@ -50,7 +50,7 @@ h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: upperc
 .panel h2 { margin: 0; padding: 2px 6px; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--line); }
 .panel table { width: 100%; border-collapse: collapse; }
 .panel th, .panel td { padding: 1px 6px; text-align: left; white-space: nowrap; vertical-align: top; }
-.panel td.text { white-space: normal; overflow-wrap: anywhere; }
+.panel td.text, .panel td[colspan] { white-space: normal; overflow-wrap: anywhere; min-width: 16ch; }
 .panel th { color: var(--dim); font-weight: normal; border-bottom: 1px solid var(--line); }
 
 /* Market data on / and /book (T23): fixed columns and right-aligned figures, so a changing number moves nothing. */
@@ -76,7 +76,9 @@ button.act:disabled, .panel button.act:disabled { color: var(--stale); border-co
   font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); padding: 1px 4px; max-width: 100%;
 }
 .panel input:disabled { color: var(--stale); background: var(--panel); }
-.acts, .acts form { display: flex; gap: 4px; }
+.panel td > pre { margin: 0; font: inherit; }
+.acts { display: flex; gap: 4px; }
+.panel td.acts.wrap { flex-wrap: wrap; white-space: normal; }
 
 /* /benchmarks (T24): the file and the book, then right-aligned figures. */
 .figures { grid-column: 1 / -1; }

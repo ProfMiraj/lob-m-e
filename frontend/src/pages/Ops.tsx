@@ -81,7 +81,7 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Act }) {
         {p.state === 'drafted' && (
           <tr>
             <td>Decision</td>
-            <td className="acts">
+            <td className="acts wrap">
               <label><input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} />I have read this action and its digest</label>
               <button type="button" className="act" disabled={busy || !read} onClick={() => decide(true)}>Approve</button>
               <button type="button" className="act" disabled={busy} onClick={() => decide(false)}>Reject</button>
