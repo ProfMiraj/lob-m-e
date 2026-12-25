@@ -471,7 +471,7 @@ through for an order of another person.
 |---|---|
 | 200 | The core took the command. The body has the `sequence` and the `reports`. |
 | 4xx, or 503 with an `error` | The command did nothing, and it will do nothing later. |
-| 500 or 504 | The result is not known. Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
+| 500, 504 or no answer | The result is not known. There is no answer when, for example, the service is killed after the send (`test_failures.py`). Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
 
 A command goes to the core one time. The service never repeats it. If the core sends an answer that is not in the
 form of [api.md](api.md), or a status that is not there, the answer to a command is a 504.
