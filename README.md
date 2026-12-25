@@ -187,6 +187,7 @@ python3 run.py          # builds and starts the core, the approval service and t
 ```
 
 - **Open** http://127.0.0.1:5173/. For `/ops`, `run.py` prints a token for `alice` and one for `bob`, new at each start.
+  It does not use a `LOB_OPS_TOKENS` of your own.
 - **The data** stays in `event-log/`, `snapshots/` and `ops-data/`, and the next start goes on with it. To start
   empty, stop `run.py` and move or delete all three folders together.
 - **Other ports:** `LOB_LISTEN` (core, `127.0.0.1:8080`), `LOB_OPS_LISTEN` (approval service, `127.0.0.1:8000`) and
