@@ -11,8 +11,10 @@ import json
 import logging
 import os
 import re
+import threading
 import time
-from typing import Any
+from concurrent.futures import Future
+from typing import Any, Callable
 
 from lob_ops.hitl import Drafter, TemplateDrafter
 from lob_ops.store import Store
@@ -20,7 +22,7 @@ from lob_ops.store import Store
 log = logging.getLogger("lob_ops")
 
 MODEL = "claude-opus-5-5"
-TIMEOUT = 30.0  # seconds; a person waits for the answer
+TIMEOUT = 20.0  # seconds for the whole call; a person waits for the answer, and the page gives up after 30
 MAX_TOKENS = 4000  # the model's thinking counts too
 MAX_PROMPT = 64 * 1024  # characters
 LIMITS = {"title": 200, "summary": 2000}  # characters
@@ -37,6 +39,24 @@ SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}, "summary
 
 def _today() -> str:
     return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def _in_time(call: Callable[[], Any]) -> Any:
+    """One deadline for the whole call: the timeout of the SDK counts for each read.
+
+    After it, the thread stays until the call ends. The daily limit bounds how many can stay, and a daemon does
+    not hold a stop of the service.
+    """
+    done: Future = Future()
+
+    def run() -> None:
+        try:
+            done.set_result(call())
+        except Exception as e:
+            done.set_exception(e)
+
+    threading.Thread(target=run, daemon=True).start()
+    return done.result(TIMEOUT)
 
 
 class ModelDrafter:
@@ -58,10 +78,10 @@ class ModelDrafter:
             raise ValueError("the evidence is too large")
         if not self.store.take_model_call(_today(), self.daily_calls):
             raise DailyLimit
-        response = self.client.messages.create(
+        response = _in_time(lambda: self.client.messages.create(
             model=MODEL, max_tokens=MAX_TOKENS, system=SYSTEM, thinking={"type": "adaptive"},
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
-            messages=[{"role": "user", "content": prompt}])
+            messages=[{"role": "user", "content": prompt}]))
         if response.stop_reason != "end_turn":  # a refusal, or cut at max_tokens
             raise ValueError("no complete answer")
         answer = json.loads("".join(b.text for b in response.content if b.type == "text"))

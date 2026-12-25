@@ -106,7 +106,7 @@ POST /ops-api/proposals
 The service adds the evidence line to the summary. If the model-backed drafter is on, a model writes
 `title` and `summary` from the given ones and the evidence, and the summary says so. `given` always has the
 `title` and the `summary` as the proposer wrote them, so show it when it differs. The answer can then
-take about 30 seconds. `low_confidence` is true when the search did not find a good section, or when
+take about 25 seconds. `low_confidence` is true when the search did not find a good section, or when
 there was no `query`: a person must then check the documents by hand. `digest` is the SHA-256 of the
 action. It changes when the action changes.
 
@@ -394,7 +394,7 @@ the next execute or start. Until the log works again, no other action runs.
 | `ANTHROPIC_API_KEY`, `LOB_OPS_LLM_DAILY_CALLS` | Optional: a model writes title and summary. Off without the key. At most 20 calls for each UTC day, or the number that you set, up to 9999. See [ops/README.md](../ops/README.md). |
 | `LOB_OPS_SYMBOL` | The instrument of every cancel, default `DEMO`. The core has one instrument for each process, and an action names only the order id. |
 
-A wrong setting stops the start. The error names the variable and never shows its value.
+A wrong setting stops the start. The error says what is wrong and never shows the value.
 
 Only the user that runs the service can read the queue and the audit log. The service sets this for the files
 that it makes, not for files that are already there.

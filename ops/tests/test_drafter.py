@@ -1,5 +1,7 @@
 """The model-backed drafter, with a fake client. No test calls the real API."""
 import json
+import threading
+import time
 from types import SimpleNamespace as Obj
 
 import pytest
@@ -69,6 +71,7 @@ def test_the_model_never_sees_or_sets_the_action(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("answer", [
     TimeoutError("key sk-secret"), reply("", "refusal"), reply('{"title": "t", "summ', "max_tokens"),
+    reply('{"title": "t", "summary": "s"}', "refusal"), reply('{"title": "t", "summary": "s"}', "max_tokens"),
     reply("not json"), reply("[]"), reply('{"title": "t"}'), reply('{"title": "t", "summary": 5}'),
     reply('{"title": " ", "summary": "s"}'), reply(json.dumps({"title": "x" * 201, "summary": "s"})),
     reply(json.dumps({"title": "t", "summary": "x" * 2001})), Obj(stop_reason="end_turn", content=[]),
@@ -77,6 +80,18 @@ def test_the_template_writes_the_text_when_the_model_fails(answer, caplog):
     client = FakeClient(answer)
     assert model(client).write(GIVEN, EVIDENCE) == hitl.TemplateDrafter().write(GIVEN, EVIDENCE)
     assert len(client.requests) == 1 and "template" in caplog.text and "secret" not in caplog.text
+
+
+def test_the_whole_call_has_one_deadline(monkeypatch, caplog):
+    """The timeout of the SDK counts for each read, so an answer that drips would hold the person for minutes."""
+    monkeypatch.setattr(drafter, "TIMEOUT", 0.2)
+    dripped = threading.Event()
+    client = FakeClient()
+    client.messages.create = lambda **request: dripped.wait(5) and GOOD
+    start = time.monotonic()
+    assert model(client).write(GIVEN, EVIDENCE) == hitl.TemplateDrafter().write(GIVEN, EVIDENCE)
+    assert time.monotonic() - start < 2 and "template" in caplog.text
+    dripped.set()
 
 
 def test_too_much_evidence_is_not_sent():
