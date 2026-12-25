@@ -132,7 +132,7 @@ def core_stands_still(market):
 
     def kim_sends(order):
         status = timed(NEW, market.send, "kim", order)
-        assert status == 504, status
+        assert status == 504, f"{status} for an order to a core that stands still"
         while status == 504:
             status = timed(NEW, market.send, "kim", order, True)
 
@@ -150,7 +150,7 @@ def core_stands_still(market):
         finally:  # also after Ctrl-C: kim sends her order until the core gives an answer
             market.signal("core", signal.SIGCONT)
         order, read, cancelled, _ = (thread.result() for thread in threads)
-    assert order == 504, order
+    assert order == 504, f"{order} for an order to a core that stands still"
     assert (read[0], read[1]["error"]) == (cancelled[0], cancelled[1]["error"]) == (503, "core_unavailable"), (read, cancelled)
 
     wait_for(lambda: market.in_the_log("ivy")[ivys["client_id"]], "the order that got a 504")

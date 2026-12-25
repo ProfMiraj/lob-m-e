@@ -63,7 +63,7 @@ class Parts:
                      "LOB_LOG_DIR": f"{folder}/log", "LOB_SNAPSHOT_DIR": f"{folder}/snapshots",
                      "LOB_OPS_DB": f"{folder}/queue.sqlite3", "LOB_OPS_AUDIT_LOG": f"{folder}/audit.log",
                      "LOB_OPS_TOKENS": ",".join(f"{name}:{self.tokens[name]}:{account}" for name, account in accounts.items())}
-        self.commands = {"core": ([lob_core], self.core, "/health"),
+        self.commands = {"core": ([os.path.abspath(lob_core)], self.core, "/health"),
                          "service": ([sys.executable, "-B", "-m", "lob_ops.service"], self.service, "/ops-api/health")}
         self.output = open(f"{folder}/output.txt", "w+b")
         self.processes = {}
@@ -144,7 +144,7 @@ def attacks(alice, bob, own, his):
     """Name, requests, status, error. alice sends them: own is her open order, and his is the one of bob."""
     a, b = f"Authorization: Bearer {alice}", f"Authorization: Bearer {bob}"
     post, patch, delete = "POST /api/orders", f"PATCH /api/orders/{own}", f"DELETE /api/orders/{own}?symbol=DEMO"
-    escaped = r'"account"'  # the first letter as an escape: the same name for every reader of JSON
+    escaped = '"' + "\\" + 'u0061ccount"'  # the first letter as an escape: the same name for every reader of JSON
     wide = "".join(chr(ord(digit) + 0xFEE0) for digit in str(his))  # ４ for 4
     coded = "".join(f"%{byte:02X}" for byte in wide.encode())
     evil = "Origin: https://evil.example"
