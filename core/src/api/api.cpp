@@ -93,9 +93,6 @@ OrderId path_id(std::string_view text) {
 Response reply(int status, std::string body) {
   return {status, {{"Content-Type", "application/json"}}, std::move(body)};
 }
-Response error(const Error& e) {
-  return reply(e.status, Object().str("error", e.code).str("message", e.what()).done());
-}
 
 std::string price(const Instrument& ins, PriceTicks p) {
   return quote(gateway::to_decimal(p, ins.tick));
@@ -130,6 +127,10 @@ std::string report(const Instrument& ins, const engine::ExecutionReport& r) {
   return o.done();
 }
 }  // namespace
+
+Response error_response(const Error& e) {
+  return reply(e.status, Object().str("error", e.code).str("message", e.what()).done());
+}
 
 // ---- ReadModel
 
@@ -300,15 +301,15 @@ Response Api::handle(const Request& r) {
       allow += (allow.empty() ? "" : ", ") + std::string(x.method);
     }
     if (allow.empty()) throw Error(404, "not_found", "no such route");
-    Response res = error(Error(405, "method_not_allowed",
-                               "the route does not take this method; see the Allow header"));
+    Response res = error_response(
+        {405, "method_not_allowed", "the route does not take this method; see the Allow header"});
     res.headers.emplace_back("Allow", allow);
     return res;
   } catch (const Error& e) {
-    return error(e);
+    return error_response(e);
   } catch (const std::exception&) {
     // Never the exception's text: it could carry request bytes (contract: Errors, rule 3).
-    return error(Error(500, "internal_error", "internal error"));
+    return error_response({500, "internal_error", "internal error"});
   }
 }
 

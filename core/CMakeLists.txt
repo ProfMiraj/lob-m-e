@@ -52,6 +52,9 @@ target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
 # Matching, book and risk never link it (design-doc/02 2).
 add_library(lob_api STATIC src/api/json.cpp src/api/feed.cpp src/api/api.cpp)
 target_link_libraries(lob_api PUBLIC lob_engine)
+# The HTTP and WebSocket server (T17 part 2) around the API: parsers of bytes, then sockets.
+add_library(lob_server STATIC src/server/http.cpp src/server/websocket.cpp)
+target_link_libraries(lob_server PUBLIC lob_api)
 add_executable(lob_core src/main.cpp)
 target_link_libraries(lob_core PRIVATE lob_api)
 # Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
@@ -104,6 +107,8 @@ target_link_libraries(test_engine PRIVATE lob_engine)
 target_link_libraries(test_api PRIVATE lob_api)
 # The contract's examples are the test's cases (clause 1 of #17).
 target_compile_definitions(test_api PRIVATE LOB_API_DOC="${CMAKE_CURRENT_SOURCE_DIR}/../docs/api.md")
+target_link_libraries(test_http PRIVATE lob_server)
+target_link_libraries(test_websocket PRIVATE lob_server)
 target_link_libraries(test_recovery PRIVATE lob_engine)
 # T12: the runbook's scripted kill and restart, on the binaries of this build.
 add_test(NAME crash_recovery_drill
@@ -116,7 +121,7 @@ add_executable(test_bench_b tests/test_bench.cpp)
 target_link_libraries(test_bench_b PRIVATE lob_bench_lib_b)
 add_test(NAME bench_b COMMAND test_bench_b)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  foreach(t lob_core lob_gateway lob_log lob_engine lob_api lob_replay lob_bench_lib
+  foreach(t lob_core lob_gateway lob_log lob_engine lob_api lob_server lob_replay lob_bench_lib
             lob_bench ${LOB_TEST_TARGETS} lob_engine_b lob_bench_lib_b lob_bench_b test_bench_b)
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()

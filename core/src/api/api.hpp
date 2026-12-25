@@ -42,6 +42,8 @@ struct Response {
   std::vector<std::pair<std::string, std::string>> headers;
   std::string body;  // JSON
 };
+// The body and status of a refused request (contract: Errors).
+Response error_response(const Error& e);
 
 // What the API reads, derived from the engine's committed events: never the engine's book.
 // on_batch runs on one thread, the Feed's (feed.hpp); the rest on API threads. The matching thread
