@@ -219,6 +219,35 @@ bool is_error(const api::Response& r, int status, std::string_view code) {
   return r.status == status && r.body.starts_with(R"({"error":")" + std::string(code) + "\"");
 }
 
+// A command that the core rejected never looks like a success, also when the reject's report is for
+// another account: an amend refused by the risk checks or the book is reported to the order's
+// owner. The body still holds the reports of the account that asked, here none.
+void reject_is_never_a_success() {
+  Venue v("reject");
+  std::string sell = order_body(2, 1, "sell");
+  replace_all(sell, R"("quantity":1)", R"("quantity":5)");
+  CHECK(v.send("POST", "/orders", sell).status == 200);                          // order 1
+  CHECK(v.send("POST", "/orders", order_body(7, 1)).status == 200);              // fills 1 of 5
+  const auto amend = [&](AccountId account, std::string_view price, int quantity) {
+    return v.send("PATCH", "/orders/1", R"({"symbol":"DEMO","account":)" +
+                                            std::to_string(account) + R"(,"price":")" +
+                                            std::string(price) + R"(","quantity":)" +
+                                            std::to_string(quantity) + "}");
+  };
+  const auto refused = [](const api::Response& r, std::string_view reason, Sequence s) {
+    const std::string want = R"({"error":")" + std::string(reason) +
+                             R"(","message":"rejected by the core","sequence":)" +
+                             std::to_string(s) + R"(,"reports":[]})";
+    expect(r.status == 422 && r.body == want, "a reject for another account", want,
+           std::to_string(r.status) + " " + r.body);
+  };
+  refused(amend(7, "20000.00", 5), "price_collar", 3);    // the risk checks
+  refused(amend(7, "100.00", 1), "invalid_quantity", 4);  // the book: 1 lot is filled already
+  const api::Response own = amend(2, "20000.00", 5);
+  CHECK(is_error(own, 422, "price_collar"));
+  CHECK(own.body.find(R"("reports":[{"kind":"rejected","account":2,)") != std::string::npos);
+}
+
 // The strict parser: each body is refused with its code before anything reaches the gateway.
 void strict_parser() {
   Venue v("parser");
@@ -536,6 +565,7 @@ void ws_requests() {
 int main() {
   contract_examples_hold();
   report_follows_commit();
+  reject_is_never_a_success();
   strict_parser();
   body_limit();
   overload_and_timeout();

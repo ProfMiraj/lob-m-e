@@ -118,7 +118,8 @@ report channel for that owner is not built yet (part 2 or later).
 
 Status: 200 unless the core rejected the command. If it did: 404 for `unknown_order`, 422 for
 any other reason. A 404 or 422 body has `error` (the reason), `message`, `sequence` and
-`reports`.
+`reports`. `error` is there also when `reports` is empty: the report of a rejected amend goes to the
+order's owner, who may not be the account that asked.
 
 ### POST /orders
 
