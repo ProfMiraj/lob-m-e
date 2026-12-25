@@ -4,11 +4,12 @@
 // The publisher answers a connect or a resnapshot request with a snapshot (the market data
 // sequence it reflects), then sends one diff per publish batch, sequence + 1 each time. The
 // client applies them in sequence; on a gap it goes stale and drops diffs until a new snapshot.
-// Wiring to the matching thread (T15) and the WebSocket edge (T17) is not here.
+// The matching thread (T15) feeds the publisher through the API's read model (T17, src/api).
 #include <cstddef>
 #include <deque>
 #include <map>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -83,6 +84,19 @@ struct Snapshot {
 // thread); the edge requests snapshots through that thread.
 class Publisher {
  public:
+  Publisher() = default;
+  // Goes on after a restart as if fed from the first event, from what recovery (T12) rebuilds: the
+  // resting orders and the last trades, oldest first and at most kTapeLength. The next diff is
+  // sequence + 1.
+  Publisher(std::span<const Order> resting, std::span<const Trade> trades, Sequence sequence)
+      : sequence_(sequence) {
+    for (const Order& o : resting) {
+      live_.emplace(o.id, Live{o.side, o.price, o.remaining});
+      published_.side(o.side)[o.price] += o.remaining;
+    }
+    for (const Trade& t : trades)
+      published_.tape.push_back({t.price, t.quantity, t.aggressor_side});
+  }
   void apply(const Event& e) {
     if (const auto* x = std::get_if<OrderAccepted>(&e)) {
       const Order& o = x->order;

@@ -1,12 +1,19 @@
 """T30 tool contract: no mutation path, every call audited, works without an LLM."""
 import io
 import json
+import os
 import re
+import resource
+import stat
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 from lob_ops import mcp_server, tools
+from lob_ops.gateway import CoreGateway
 
 READ_METHODS = {"book", "events", "replay_status", "benchmark_summary"}
 
@@ -51,24 +58,19 @@ def test_no_tool_can_mutate():
     assert tuple(tools.TOOLS) == tools.ALLOWED_TOOLS
     # ...and the only request the module can build is GET.
     src = Path(tools.__file__).read_text()
-    assert re.findall(r'method="(\w+)"', src) == ["GET"]
+    assert re.findall(r"\bask\((.*?),", src) == ['"GET"'] and "http.client" not in src and "urllib.request" not in src
 
 
 def test_http_backend_sends_get_only(monkeypatch):
     seen = []
-
-    class Resp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    monkeypatch.setattr(tools.urllib.request, "urlopen",
-                        lambda req, timeout: seen.append((req.get_method(), req.full_url)) or Resp(b"{}"))
+    monkeypatch.setattr(tools, "ask", lambda method, base, path, seconds, size: seen.append((method, base + path))
+                        or (200, b'{"events": [1]}'))
     be = tools.HttpBackend("http://core:8080")
-    be.book("VOD", 5), be.events(order_id=1), be.replay_status(), be.benchmark_summary()
-    assert {m for m, _ in seen} == {"GET"} and len(seen) == 4
+    be.book("A/b?", 5), be.replay_status(), be.benchmark_summary()
+    assert be.events(order_id=1, account=None) == [1]
+    assert seen == [  # without Caddy's /api. The core does not serve the last three yet (#17)
+        ("GET", "http://core:8080/book/A%2Fb%3F?depth=5"), ("GET", "http://core:8080/replay"),
+        ("GET", "http://core:8080/benchmarks"), ("GET", "http://core:8080/events?order_id=1")]
 
 
 def test_every_call_audited(audit):
@@ -109,6 +111,12 @@ def test_mcp_stdio_lists_and_calls_audited(audit):
     assert [r["outcome"] for r in audit()] == ["ok", "denied"]
 
 
+def test_reason_codes_of_the_core_api_are_explained(audit):
+    for reason in ("price_collar", "PriceCollar"):  # the API's form (docs/api.md) and the C++ enum's
+        assert "fat-finger" in tools.call(FakeBackend(), "explain_reject", {"reason": reason})["explanation"]
+    assert "Unknown" in tools.call(FakeBackend(), "explain_reject", {"reason": "no_such_reason"})["explanation"]
+
+
 def test_every_core_reject_reason_explained():
     hdr = Path(__file__).resolve().parents[2] / "core/include/lob/model.hpp"
     body = re.search(r"enum class RejectReason[^{]*\{(.*?)\};", hdr.read_text(), re.S).group(1)
@@ -137,23 +145,44 @@ def test_mcp_malformed_requests_audited_and_server_survives(audit):
     assert [r["outcome"] for r in audit()] == ["denied", "denied"]
 
 
+def test_mcp_reads_only_strict_json(audit):
+    lines = ['{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_book", "arguments": {"symbol": NaN}}}',
+             "[" * 100_000, '{"jsonrpc": "2.0", "id": 3, "method": "ping"}']
+    out = io.StringIO()
+    mcp_server.serve(FakeBackend(), io.StringIO("\n".join(lines)), out)
+    replies = [json.loads(l) for l in out.getvalue().splitlines()]
+    assert [r["error"]["code"] for r in replies[:2]] == [-32700, -32700] and replies[2]["result"] == {}
+
+
+def test_the_mcp_server_makes_a_private_audit_log(tmp_path):
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "amend_order", "arguments": {}}}
+    log = tmp_path / "audit.log"
+    subprocess.run([sys.executable, "-m", "lob_ops.mcp_server"], cwd=Path(__file__).resolve().parents[1], text=True,
+                   input=json.dumps(call), env={"PATH": os.environ["PATH"], "LOB_OPS_AUDIT_LOG": str(log)},
+                   umask=0o022, check=True, capture_output=True, timeout=20)
+    assert stat.filemode(log.stat().st_mode) == "-rw-------"
+
+
 def test_oversized_args_audit_line_is_capped(audit):
     with pytest.raises(tools.ToolError):
         tools.call(FakeBackend(), "get_book", {"symbol": "X" * 5_000_000}, actor="tester")
     rec = audit()[-1]
-    assert rec["outcome"] == "invalid" and rec["args"]["truncated_bytes"] > 5_000_000
+    assert rec["outcome"] == "invalid" and rec["args"]["length"] > 5_000_000
     assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
     for name in ("y" * 5_000_000, ["y" * 5_000_000]):
         with pytest.raises(tools.ToolError):
             tools.call(FakeBackend(), name, {}, actor="tester")
         rec = audit()[-1]
-        assert rec["outcome"] == "denied" and rec["tool"]["truncated_bytes"] > 5_000_000
+        assert rec["outcome"] == "denied" and "yyy" in rec["tool"] and re.search(r"\(50000\d\d characters\)", rec["tool"])
         assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
 
 
-def test_http_backend_refuses_non_http_scheme():
-    with pytest.raises(ValueError):
-        tools.HttpBackend("file:///etc/passwd")
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "core:8080", "http://", "http://core:port", "ftp://u:pw@core"])
+def test_only_an_http_url_is_a_core(url):
+    for client in (tools.HttpBackend, CoreGateway):
+        with pytest.raises(ValueError) as e:
+            client(url)
+        assert str(e.value) == "the core URL must be http(s)://host[:port]"  # without the value: it can hold a password
 
 
 def test_cap_replaces_only_oversized_fields(audit):
@@ -161,8 +190,69 @@ def test_cap_replaces_only_oversized_fields(audit):
         tools.call(FakeBackend(), "get_book", {"symbol": "X" * 50_000}, actor="tester")
     rec = audit()[-1]
     assert rec["tool"] == "get_book" and rec["actor"] == "tester"  # short fields kept as-is
-    assert rec["args"]["truncated_bytes"] > 50_000
+    assert rec["args"]["length"] > 50_000 and rec["args"]["head"].startswith('{"symbol": "XXX')
     with pytest.raises(tools.ToolError):
         tools.call(FakeBackend(), "nope", {}, actor="a" * 5_000_000)
     rec = audit()[-1]
-    assert rec["actor"]["truncated_bytes"] > 5_000_000 and len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+    assert rec["actor"].startswith("aaa") and len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
+
+
+def test_the_audit_log_cannot_hold_a_number_that_is_not_json(audit, tmp_path):
+    for bad in (float("nan"), float("inf"), 10 ** 5000):  # a caller inside the process: no parser stopped it
+        with pytest.raises(tools.ToolError):
+            tools.call(FakeBackend(), "get_book", {"symbol": bad}, actor="tester")
+        assert audit()[-1]["args"] == {"head": "", "length": 0} and "ts" in audit()[-1]
+    with (tmp_path / "audit.log").open("a") as f:
+        f.write('{"by": "hand", "x": NaN}\n')
+    assert tools.read_audit(1) == [{"unreadable": '{"by": "hand", "x": NaN}'}]
+
+
+def test_threads_never_mix_audit_lines(audit):
+    backend, actor = FakeBackend(), "a" * 9000  # longer than one buffer of a text file
+
+    def work():
+        for _ in range(20):
+            tools.call(backend, "replay_status", {}, actor)
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(audit()) == 160  # audit() parses each line
+
+
+def test_a_cut_audit_line_does_not_swallow_the_next_one(audit, tmp_path):
+    (tmp_path / "audit.log").write_bytes(b'{"event": "cut by a cra')
+    tools.call(FakeBackend(), "replay_status", {}, "tester")
+    records = tools.read_audit(10)
+    assert records[0]["tool"] == "replay_status" and records[1] == {"unreadable": '{"event": "cut by a cra'}
+
+
+def test_a_line_that_the_disk_takes_only_in_part_is_an_error(audit, tmp_path):
+    tools._audit({"n": 1})
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, ((tmp_path / "audit.log").stat().st_size + 5, hard))  # a disk with 5 bytes
+    try:
+        with pytest.raises(OSError, match="not written completely"):
+            tools._audit({"n": 2})
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert tools.read_audit(5) == [{"unreadable": '{"n":'}, {"n": 1}]
+
+
+def test_read_audit_gives_the_last_records_newest_first(audit, monkeypatch):
+    assert tools.read_audit(5) == []  # no log yet
+    for i in range(10, 40):
+        tools._audit({"n": i})
+    assert [r["n"] for r in tools.read_audit(3)] == [39, 38, 37]
+    monkeypatch.setattr(tools, "AUDIT_MAX_BYTES", len('{"n": 39}'))  # each line is at the cap: the window is exact
+    assert [r["n"] for r in tools.read_audit(5)] == [39, 38, 37, 36, 35]
+
+
+def test_read_audit_gives_the_longest_lines_whole(audit):
+    longest = [json.dumps({"n": i, "x": "a" * (tools.AUDIT_MAX_BYTES - 17)}) for i in range(3)]
+    assert {len(line) for line in longest} == {tools.AUDIT_MAX_BYTES}
+    for line in longest:
+        tools._append((line + "\n").encode())
+    assert [r.get("n") for r in tools.read_audit(2)] == [2, 1]

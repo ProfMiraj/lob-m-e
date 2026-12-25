@@ -30,6 +30,14 @@ class SpscRing {
     return true;
   }
 
+  // Any thread, for metrics: commands waiting. Approximate while both sides run. Tail is read
+  // first: head only grows, so head - tail never underflows; the clamp covers pops in between.
+  [[nodiscard]] std::size_t size() const noexcept {
+    const std::size_t tail = tail_.load(std::memory_order_acquire);
+    const std::size_t head = head_.load(std::memory_order_acquire);
+    return head - tail < Capacity ? head - tail : Capacity;
+  }
+
   // Consumer only. Returns nullopt when empty.
   [[nodiscard]] std::optional<T> try_pop() noexcept {
     const std::size_t tail = tail_.load(std::memory_order_relaxed);

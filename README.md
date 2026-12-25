@@ -33,6 +33,10 @@ again with the address, undefined-behaviour and thread sanitizers.
 | On seeded runs, a replay of the log gives the same state hash as the live run | `core/tests/test_replay.cpp` |
 | After a kill under load, `lob_core` recovers, and no acknowledged order is lost | [`crash-recovery-drill.sh`](docs/runbooks/crash-recovery-drill.sh), `core/tests/test_recovery.cpp` |
 | One order goes from the gateway to its execution report, and no report leaves before the log commit | `core/tests/test_engine.cpp` |
+| The metrics text of the core is valid Prometheus text. It counts rejects by reason and shows the ring depth and the latency, one value for each command | `core/tests/test_metrics.cpp` |
+| The API handler for `GET /metrics` gives this text, and the API counts each request that the gateway refuses (called in the test, without a server) | `core/tests/test_api.cpp` |
+| `lob_core` writes its metrics to a file each second and logs JSON lines without secrets. The health check reads the metrics correctly, also after a crash and a restart | `core/tests/metrics_scrape.sh` |
+| The health check raises a state for old data, overload, a disk that is 90% full and an old backup | `ops/tests/test_health.py` |
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
 | The page `/trade` shows the reason of a reject word for word, takes its working orders from the backend after each command, sends at most one command for a double click or a held key, and offers no retry when a result is not known (tested with a stand-in server) | `frontend/src/pages/Trade.test.tsx` |
@@ -40,7 +44,8 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The page `/benchmarks` puts the hardware, the compiler, the method and the commit next to the numbers (tested with a stand-in server). Its data file is a copy of the committed results | `frontend/src/pages/Benchmarks.test.tsx`, `research/test_benchmark_summary.py` |
 | The page `/ops` shows the action and its digest before an approval, sends that digest with the decision, and keeps the token in memory only (tested with a stand-in service) | `frontend/src/pages/Ops.test.tsx` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
-| An action needs a human approval and still meets the risk checks (tested with a stand-in gateway) | `ops/tests/test_hitl.py` |
+| Over HTTP, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core) | `ops/tests/test_end_to_end.py` |
+| The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
 | The Kafka copy catches up from the log after an outage | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
@@ -83,9 +88,10 @@ values above. The decision rule and the limits are in the
 |---|---|
 | The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
 | A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
-| Metrics and structured logs of the core | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
-| The engine and the ops service in their containers: both images are placeholders | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) for the engine |
-| The ops service behind the approval page `/ops` | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
+| A web address for the metrics. `GET /metrics` has its handler, but it needs the server. Until then the counters of a running `lob_core` stay at zero | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
+| The engine in its container: the image is a placeholder | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) |
+| A test of the approval page and service against a running `lob_core` | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
+| A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
 
@@ -150,10 +156,10 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 design-doc/   Locked design + project management / ticket breakdown
 core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
 frontend/     React + TypeScript + Vite finance terminal (no live data yet)
-ops/          Python ops layer (retrieval, read-only MCP tools, approval queue, Kafka publisher)
+ops/          Python ops layer (retrieval, read-only MCP tools, approval service, Kafka publisher)
 research/     Result summaries from benchmark and replay files; order-flow placeholder
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Demo script, benchmark reports, crash recovery runbook and drill
+docs/         Demo script, approval service contract, benchmark reports, crash recovery runbook and drill
 .github/      CI workflow
 ```
 
@@ -188,8 +194,8 @@ cd ops
 python3 -m pytest
 ```
 
-Containers (requires Docker Compose ≥ 2.17; the core and ops images are
-placeholders). How to start, stop, back up and add Kafka: [`deploy/README.md`](deploy/README.md).
+Containers (requires Docker Compose ≥ 2.17; the core image is a placeholder). How to
+start, stop, back up, open the approval queue and add Kafka: [`deploy/README.md`](deploy/README.md).
 
 ```bash
 docker compose -f deploy/docker-compose.yml config --quiet   # checks the config only
@@ -198,8 +204,8 @@ docker compose -f deploy/docker-compose.yml config --quiet   # checks the config
 ## Frontend routes
 
 All the pages are built, and their tests use a stand-in server. Today only `/design` has
-content. The other pages have no live data until the HTTP server (#17) and the ops
-service (#32) exist: they say so, and they never show sample numbers.
+content, and `/ops` when the [ops service](ops/README.md) runs. The other pages have no live
+data until the HTTP server (#17) exists: they say so, and they never show sample numbers.
 
 | Route | Purpose |
 |---|---|

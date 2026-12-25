@@ -9,13 +9,15 @@ only, never in the matching path.
 """
 from __future__ import annotations
 
-import json
 import os
+import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Protocol
+
+from lob_ops import strict_json
+from lob_ops.core_http import ask, check_url, parse
 
 ALLOWED_TOOLS = ("get_book", "explain_reject", "search_events", "replay_status", "benchmark_summary")
 
@@ -36,6 +38,8 @@ REJECT_EXPLANATIONS = {
     "InvalidState": "The operation is not allowed from the order's current state.",
     "UnsupportedTimeInForce": "The time-in-force is not supported (FOK is not built); rejected before matching.",
 }
+# The core API writes PriceCollar as price_collar; both forms find the entry.
+_BY_CODE = {name.lower(): text for name, text in REJECT_EXPLANATIONS.items()}
 
 
 class Backend(Protocol):
@@ -47,35 +51,41 @@ class Backend(Protocol):
     def benchmark_summary(self) -> dict: ...
 
 
-class HttpBackend:
-    """Backend over the core API (T17). GET only.
+MAX_REPLY_BYTES = 4 * 1024 * 1024  # of one core answer
 
-    shortcut: route paths are provisional until T17 documents the API contract; align them then.
+
+class HttpBackend:
+    """Backend over the core API (docs/api.md). GET only. Talks to the core directly, so the paths have no /api.
+
+    The core does not serve /events, /replay and /benchmarks yet (#17). Until then these reads fail.
     """
 
     def __init__(self, base_url: str, timeout: float = 2.0):
-        if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
-            raise ValueError(f"core URL must be http(s): {base_url!r}")
-        self.base_url, self.timeout = base_url.rstrip("/"), timeout
+        check_url(base_url)
+        self.base_url, self.timeout = base_url, timeout
 
     def _get(self, path: str, params: dict | None = None) -> Any:
         q = {k: v for k, v in (params or {}).items() if v is not None}
-        url = f"{self.base_url}{path}" + (f"?{urllib.parse.urlencode(q)}" if q else "")
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        status, body = ask("GET", self.base_url, path + (f"?{urllib.parse.urlencode(q)}" if q else ""), self.timeout,
+                           MAX_REPLY_BYTES)
+        if status != 200:
+            raise ValueError(f"the core answered {path} with status {status}")
+        return parse(body)
 
     def book(self, symbol: str, depth: int) -> dict:
-        return self._get("/api/book", {"symbol": symbol, "depth": depth})
+        return self._get(f"/book/{urllib.parse.quote(symbol, safe='')}", {"depth": depth})
 
     def events(self, **filters: Any) -> list[dict]:
-        return self._get("/api/events", filters)
+        events = self._get("/events", filters)["events"]
+        if not isinstance(events, list):
+            raise ValueError("the core gave no list of events")
+        return events
 
     def replay_status(self) -> dict:
-        return self._get("/api/replay")
+        return self._get("/replay")
 
     def benchmark_summary(self) -> dict:
-        return self._get("/api/benchmarks")
+        return self._get("/benchmarks")
 
 
 class ToolError(Exception):
@@ -126,16 +136,17 @@ def explain_reject(be: Backend, args: dict) -> dict:
             return {"order_id": order_id, "rejected": False}
         reason = rejects[-1].get("reason")
     return {"order_id": order_id, "rejected": True, "reason": reason,
-            "explanation": REJECT_EXPLANATIONS.get(reason, "Unknown reason code; check core/include/lob/model.hpp.")}
+            "explanation": _BY_CODE.get(str(reason).replace("_", "").lower(),
+                                        "Unknown reason code; check core/include/lob/model.hpp.")}
 
 
 def replay_status(be: Backend, args: dict) -> dict:
-    """Latest replay run and whether its hash matched the live hash."""
+    """Replay runs since the core started, newest first, and whether each hash matched the live hash."""
     return be.replay_status()
 
 
 def benchmark_summary(be: Backend, args: dict) -> dict:
-    """Latest published benchmark results, with hardware and method."""
+    """Published benchmark results, with hardware and method."""
     return be.benchmark_summary()
 
 
@@ -160,28 +171,67 @@ def audit_path() -> Path:
 
 
 AUDIT_MAX_BYTES = 16 * 1024  # one audit line; caps how fast a looping client can fill the ops volume
-# Fields a caller or backend controls, so they can be large. Over the cap, only the ones
-# over FIELD_MAX_BYTES are replaced: a short tool name stays queryable as-is.
-_BULKY = ("tool", "actor", "approver", "proposal", "args", "error", "action", "attempted", "result", "citations")
-FIELD_MAX_BYTES = 1024
+FIELD_MAX_BYTES = 1024  # of one field, in a line that is over the cap
+# Each field keeps one type, so that a reader can show every record (docs/ops-api.md). These fields can hold a value
+# as somebody sent it.
+_TYPES = {"tool": str, "actor": str, "args": dict, "attempted": dict, "result": dict}
+
+
+def _field(name: str, value: Any, max_bytes: int) -> Any:
+    """The value, or its start in the same type: if it is too long, has another type or has no JSON text."""
+    if value is None:
+        return None
+    try:
+        text = strict_json.dumps(value)
+    except ValueError:  # NaN, an integer of 5000 digits, or nested too deep
+        text = ""
+    kind = _TYPES.get(name, type(value))
+    if isinstance(value, kind) and 0 < len(text) <= max_bytes:
+        return value
+    if kind is str:
+        text = value if isinstance(value, str) else text
+        return text if len(text) <= 80 else f"{text[:80]}... ({len(text)} characters)"
+    return [text[:512]] if kind is list else {"head": text[:512], "length": len(text)}
 
 
 def _audit(record: dict) -> None:
-    line = json.dumps(record, sort_keys=True, default=str)
-    if len(line) > AUDIT_MAX_BYTES:
-        record = dict(record)
-        for k in _BULKY:
-            v = json.dumps(record[k], default=str) if k in record else ""
-            if len(v) > FIELD_MAX_BYTES:
-                record[k] = {"truncated_bytes": len(v), "head": v[:512]}
-        line = json.dumps(record, sort_keys=True, default=str)
-    if len(line) > AUDIT_MAX_BYTES:  # still over: keep the short fields only
-        small = {k: v for k, v in record.items() if len(json.dumps(v, default=str)) <= 64}
-        line = json.dumps({**small, "truncated_bytes": len(line)}, sort_keys=True, default=str)
-    with audit_path().open("a", encoding="utf-8") as f:
-        f.write(line + "\n")
-        f.flush()
+    line = strict_json.dumps({k: _field(k, v, AUDIT_MAX_BYTES) for k, v in record.items()})
+    if len(line) > AUDIT_MAX_BYTES:  # a short field stays as it is
+        line = strict_json.dumps({k: _field(k, v, FIELD_MAX_BYTES) for k, v in record.items()})
+    _append((line + "\n").encode())
+
+
+_AUDIT_LOCK = threading.Lock()
+
+
+def _append(data: bytes) -> None:
+    """One write call for each line, so two threads, or the service and the MCP server, never mix their lines."""
+    with _AUDIT_LOCK, audit_path().open("a+b", buffering=0) as f:
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":  # a crash cut the last line: do not join this one to it
+                data = b"\n" + data
+        if f.write(data) != len(data):
+            raise OSError("the audit line was not written completely")
         os.fsync(f.fileno())
+
+
+def read_audit(limit: int) -> list[dict]:
+    """The last `limit` records, newest first. Reads only the end of the file."""
+    try:
+        with audit_path().open("rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - limit * (AUDIT_MAX_BYTES + 1)))  # the last lines always fit in this
+            lines = f.read().split(b"\n")
+    except FileNotFoundError:
+        return []
+    return [_record(line) for line in reversed([x for x in lines if x][-limit:])]
+
+
+def _record(line: bytes) -> dict:
+    try:
+        return strict_json.loads(line)
+    except ValueError:  # a line that a crash cut: show it, a gap in the log must be visible
+        return {"unreadable": line[:200].decode("utf-8", "replace")}
 
 
 def call(backend: Backend, tool: str, args: dict | None = None, actor: str = "unknown") -> Any:
@@ -199,11 +249,12 @@ def call(backend: Backend, tool: str, args: dict | None = None, actor: str = "un
         raise ToolError(f"unexpected arguments for {tool}: {sorted(map(str, set(args) - set(SCHEMAS[tool])))}")
     try:
         result = TOOLS[tool](backend, args)
+        size = len(strict_json.dumps(result))
     except ToolError as e:
         _audit({**rec, "outcome": "invalid", "error": str(e)})
         raise
     except Exception as e:
         _audit({**rec, "outcome": "error", "error": f"{type(e).__name__}: {e}"})
         raise
-    _audit({**rec, "outcome": "ok", "result_bytes": len(json.dumps(result, default=str))})
+    _audit({**rec, "outcome": "ok", "result_bytes": size})
     return result

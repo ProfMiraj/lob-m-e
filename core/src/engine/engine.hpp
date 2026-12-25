@@ -13,6 +13,7 @@
 #include "lob/array_book.hpp"
 #include "log/event_log.hpp"
 #include "log/snapshot.hpp"
+#include "metrics/histogram.hpp"
 namespace lob::engine {
 // The book type, fixed at compile time: Book A. Only the benchmark's Book B targets (T21,
 // CMakeLists.txt) define LOB_BOOK_B.
@@ -51,18 +52,38 @@ struct ExecutionReport {
 // Called on the matching thread, only after the log has committed the report's command. Must
 // not throw or block for long: it holds up every later command.
 using ReportSink = std::function<void(const ExecutionReport&)>;
+// Called on the matching thread once per batch, after the batch's reports, with its events in
+// emission order: a consumer of emitted events (design-doc/02 5), such as market data. Same rules
+// as ReportSink. Its call tells a consumer that every report of the batch is out.
+using EventSink = std::function<void(const std::vector<Event>&)>;
+
+// What the matching thread publishes for the metrics (T28), once per batch, after the batch's
+// reports and before its EventSink call, so that a client that the call lets answer finds its own
+// command here. Any thread reads it, without a lock. The first two start from the recovered state;
+// the histograms start empty. What each latency is and is not: design-doc/02 10.
+struct Stats {
+  std::atomic<Sequence> last_sequence{0};        // of the last command reported
+  std::atomic<std::uint64_t> resting_orders{0};  // in the book
+  // The receipt stamp of the first, so the oldest, command of the batch in work; 0 between batches.
+  // Set before its commit. An old one shows a matching thread that is stuck, also when the ring is
+  // empty, or that far behind: the time since the receipt includes the wait in the ring.
+  std::atomic<TimestampNs> batch_receipt_ns{0};
+  metrics::Histogram receipt_to_report;  // each command: ingress stamp to the end of its commit
+  metrics::Histogram log_commit;         // each batch: log write and fsync
+};
 
 class Engine {
 #ifdef LOB_BOOK_B
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
-         ReportSink sink, State state, std::filesystem::path snapshot_file);
+         ReportSink sink, EventSink events, State state, std::filesystem::path snapshot_file);
 
  public:
   // Book B: a new log and an empty book on the instrument's band. The constructor above is private,
   // so a call that passes a recovered state or a snapshot file does not compile.
   Engine(Instrument ins, gateway::CommandRing& ring, const std::filesystem::path& log_file,
-         ReportSink sink)
-      : Engine(ins, ring, log_file, std::move(sink), State{make_book(ins)}, {}) {}
+         ReportSink sink, EventSink events = {})
+      : Engine(ins, ring, log_file, std::move(sink), std::move(events), State{make_book(ins)},
+               {}) {}
 #else
  public:
   // Opens the event log at log_file and starts the matching thread from state: the default for a
@@ -70,7 +91,8 @@ class Engine {
   // thread replaces it as the log grows (design-doc/02 6.4). Throws what eventlog::Writer throws,
   // and std::runtime_error if state does not cover the whole log.
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
-         ReportSink sink, State state = {}, std::filesystem::path snapshot_file = {});
+         ReportSink sink, EventSink events = {}, State state = {},
+         std::filesystem::path snapshot_file = {});
 #endif
   ~Engine() { stop(); }
   Engine(const Engine&) = delete;
@@ -82,6 +104,7 @@ class Engine {
   // The last order id issued (ids are 1, 2, 3...: one per NewOrder, rejected ones included).
   // Read it only after stop().
   OrderId last_id() const { return state_.last_id; }
+  const Stats& stats() const { return stats_; }
 
  private:
   struct Owner {
@@ -97,11 +120,14 @@ class Engine {
   gateway::CommandRing& ring_;
   eventlog::Writer log_;
   ReportSink sink_;
+  EventSink event_sink_;
   State state_;  // book, risk state, last order id, and the log record they stand at
   std::filesystem::path snapshot_file_;
   std::unordered_map<OrderId, Owner> owners_;  // orders still open: events name only their id
   std::vector<Event> events_;                  // of the command being processed
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit
+  std::vector<Event> batch_events_;            // of the batch, for event_sink_
+  Stats stats_;
   std::atomic<bool> stopping_{false};
   std::thread thread_;
 
