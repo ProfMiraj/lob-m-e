@@ -1,8 +1,8 @@
 """Ops health check (T28): stale, overload, disk and backup states from the core's metrics.
 
 Reads a Prometheus text snapshot of the core (lob_core writes one to $LOB_METRICS_FILE every
-second; GET /metrics serves the same text once the API edge, T17, lands), prints one JSON line
-of states and exits 1 if any state is raised. Stdlib only.
+second; the API's GET /metrics gives the same text, but no server listens until T17 part 2),
+prints one JSON line of states and exits 1 if any state is raised. Stdlib only.
 
     python -m lob_ops.health [--metrics FILE] [--disk PATH] [--backup-age SECONDS]
 
