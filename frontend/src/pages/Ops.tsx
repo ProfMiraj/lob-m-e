@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import Boundary from '../Boundary';
 import Panel from '../Panel';
-import { cell, isObject, problem, refused, request, type Answer } from '../api';
+import SignIn from '../SignIn';
+import { cell, isObject, problem, refused, type Answer } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
+import { session } from '../session';
 
 // The approval queue of the ops service (T32). Contract: docs/ops-api.md.
-// The token is in this component's state only, so it is gone when the user leaves or reloads the page.
+// The token stays in the memory of this tab (session.ts), until Log out or a reload.
 // The page reads the queue only when the user acts. So nothing replaces the action while somebody reads it, and
 // a decision carries the digest that was next to the action on the screen.
 type Action = { name: string; args: Record<string, number> } | null;
@@ -142,51 +144,41 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
 }
 
 export default function Ops() {
-  const [token, setToken] = useState('');
+  const { person, cause } = useSyncExternalStore(session.subscribe, session.getView);
   const [answers, setAnswers] = useState<{ list?: Answer; audit?: Answer }>({});
   const [shown, setShown] = useState<unknown>();
   const [note, setNote] = useState('');
   const [step, setStep] = useState({ text: '', ok: true }); // from the answer itself, so it stays if the next read fails
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState(0);
-  const field = useRef<HTMLInputElement>(null);
   const loads = useRef(0);
   const { list, audit } = answers;
+  // The login that sent a request has ended before the answer came. That answer is not for the next person.
+  const late = () => session.getView().person !== person;
 
-  const load = async (as = token) => {
+  const load = async () => {
     const n = ++loads.current;
-    const get = (path: string) => request('GET', `/ops-api${path}`, { token: as });
-    const [nextList, nextAudit] = await Promise.all([get('/proposals'), as ? get('/audit?limit=50') : undefined]);
-    if (n !== loads.current) return; // an old answer never replaces a newer one
-    const kept = nextList.status !== 401 && nextList.body?.error !== 'auth_not_configured';
-    if (as && nextList.status === 401) setNote(problem(nextList));
-    setToken(kept ? as : '');
+    const get = (path: string) => session.request('GET', `/ops-api${path}`);
+    const [nextList, nextAudit] = await Promise.all([get('/proposals'), get('/audit?limit=50')]);
+    if (n !== loads.current || late()) return; // an old answer never replaces a newer one
     setAnswers({ list: nextList, audit: nextAudit });
   };
-  useEffect(() => { load(''); }, []); // without a token, to learn if the service is open
-
-  const signIn = async (e: FormEvent) => {
-    e.preventDefault();
-    const typed = field.current!.value.trim();
-    field.current!.value = '';
-    setNote('');
-    await load(typed);
-  };
-
-  const forget = () => {
+  // Each login, and each end of one, starts with an empty page.
+  useEffect(() => {
     setShown(undefined);
     setNote('');
     setStep({ text: '', ok: true });
     setAnswers({});
-    setToken('');
-    load('');
-  };
+    setBusy(false);
+    if (person) load();
+  }, [person]);
 
   const act: Send = async (path, json) => {
     setBusy(true);
     setNote('');
     setStep({ text: 'STEP RUNNING. THIS CAN TAKE 60 SECONDS.', ok: true });
-    const answer = await request('POST', `/ops-api${path}`, { token, json, timeout: POST_TIMEOUT_MS });
+    const answer = await session.request('POST', `/ops-api${path}`, { json, timeout: POST_TIMEOUT_MS });
+    if (late()) return answer;
     const done = (answer.status === 200 || answer.status === 201) && answer.body !== null;
     if (done) {
       const { proposal, result } = answer.body as { proposal?: Proposal; result?: Outcome | null }; // proposal: of execute
@@ -198,7 +190,7 @@ export default function Ops() {
         : ' · RESULT NOT KNOWN. THE STEP MAY HAVE RUN: READ THE PROPOSAL AND THE AUDIT LOG BEFORE YOU REPEAT IT.'));
     }
     await load();
-    setBusy(false);
+    if (!late()) setBusy(false);
     return answer;
   };
 
@@ -208,49 +200,34 @@ export default function Ops() {
       title: f.title, summary: f.summary, ...(f.query && { query: f.query }),
       ...(f.events && { order_id: Number(f.events) }), ...(f.action !== 'none' && { action: actionOf(f) }),
     });
-    if (answer.status !== 201) return;
+    if (answer.status !== 201 || late()) return;
     setShown(answer.body?.id);
     setDrafts(drafts + 1); // a new key empties the form
   };
 
-  const proposals = token && list?.status === 200 && Array.isArray(list.body?.proposals)
+  const proposals = person && list?.status === 200 && Array.isArray(list.body?.proposals)
     ? (list.body.proposals as Proposal[]) : undefined;
-  const records = token && audit?.status === 200 && Array.isArray(audit.body?.records)
+  const records = person && audit?.status === 200 && Array.isArray(audit.body?.records)
     ? (audit.body.records as AuditRecord[]) : undefined;
   const readable = (p: unknown): p is Proposal => isObject(p) && 'id' in p && typeof p.id === 'string';
   const open = proposals?.find((p) => readable(p) && p.id === shown);
-  const locked = !token && list?.status === 401;
-  const closed = list?.body?.error === 'auth_not_configured';
-  const cause = locked ? 'ENTER YOUR TOKEN' : problem(list);
+  const why = (answer?: Answer) => (person ? problem(answer) : cause);
 
   return (
     <section>
       <h1>Ops</h1>
       <div className="bar">
-        <span role="status" aria-label="Signed in">{proposals && `SIGNED IN AS ${list?.body?.actor}`}</span>
-        <Act busy={busy} onClick={() => { setNote(''); load(); }}>Reload</Act>
-        {token && <Act busy={busy} onClick={forget}>Forget token</Act>}
+        <span role="status" aria-label="Signed in">
+          {person && `SIGNED IN AS ${person.actor} · ${person.account === null ? 'NO ACCOUNT' : `ACCOUNT ${person.account}`}`}
+        </span>
+        <Act busy={busy} onClick={() => { setNote(''); if (person) load(); else session.logIn(); }}>Reload</Act>
+        {person && <Act busy={busy} onClick={session.logOut}>Log out</Act>}
         <span role="status" aria-label="Last step" className={step.ok ? '' : 'warn'}>{step.text}</span>
         {note && <span role="alert" className="warn">{note}</span>}
       </div>
       <div className="grid">
-        {!token && !closed && (
-          <form onSubmit={signIn}>
-            <Panel title="Sign in" cols={['Field', 'Value']}>
-              {/* No name: a form field without one never goes into a URL. */}
-              <tr>
-                <td><label htmlFor="ops-token">Token</label></td>
-                <td className="acts">
-                  <input id="ops-token" ref={field} type="password" autoComplete="off" required
-                    pattern="\s*[A-Za-z0-9._~+\/=\-]+\s*" title="Only letters, digits and . _ ~ + / = -" />
-                  <Act type="submit">Use token</Act>
-                </td>
-              </tr>
-              <tr><td colSpan={2} className="text stale">The token stays in the memory of this page. It is gone when you leave the page.</td></tr>
-            </Panel>
-          </form>
-        )}
-        <Panel title="Approval queue" wide cols={QUEUE} pending={cause}>
+        <SignIn />
+        <Panel title="Approval queue" wide cols={QUEUE} pending={why(list)}>
           {proposals?.length === 0 ? <tr><td colSpan={QUEUE.length} className="stale">NO PROPOSALS</td></tr>
             : proposals?.map((p, i) => (readable(p) ? (
               <tr key={p.id}>
@@ -276,7 +253,7 @@ export default function Ops() {
             </Panel>
           </form>
         )}
-        <Panel title="Audit log" wide cols={LOG} pending={locked || closed || !audit ? cause : problem(audit)}>
+        <Panel title="Audit log" wide cols={LOG} pending={why(audit)}>
           {records?.length === 0 ? <tr><td colSpan={LOG.length} className="stale">NO RECORDS</td></tr>
             : records?.map((record, i) => {
               const r = isObject(record) ? record : {};
