@@ -7,6 +7,14 @@
     @real_domain not host localhost
     header @real_domain Strict-Transport-Security "max-age=31536000"
 
+    # A page runs and loads only what this site has, and no other site can show it in a frame (T42). The policy has
+    # the name of the site, because older browsers do not count a WebSocket as 'self'.
+    header {
+        Content-Security-Policy "default-src 'self'; connect-src 'self' wss://{$LOB_DOMAIN:localhost}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        Referrer-Policy no-referrer
+        >X-Content-Type-Options nosniff  # the core and the ops service send it too: > replaces theirs
+    }
+
     # All of /api/ stands in this one block, because Caddy sorts the blocks of one level.
     handle /api/* {
         # The orders of a person. The ops service knows the person and the account (docs/ops-api.md).
@@ -43,6 +51,9 @@
         }
     }
     handle /ws/* {
+        # Caddy compares the clean path, but it would send the raw one: /orders/1%2F..%2F..%2Fws%2F is an order route
+        # of the core. A query stays, and the core refuses it here.
+        rewrite * /ws/
         reverse_proxy core:8080
     }
     handle /ops-api/* {

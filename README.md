@@ -106,9 +106,9 @@ values above. The decision rule and the limits are in the
 | A way to trade on the pages while the ops service is down | - |
 | A limit for each person on open orders, on reads and on connections. Also on the order routes, one person can fill the list of open orders, or hold all connections of the ops service | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
-| In CI: a page in a browser, the page server of `run.py`, `/ws/` through Caddy, and a look for the orders after a restore | - |
+| In CI: a page in a browser, the page server of `run.py`, a WebSocket through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
-| The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
+| The cloud VM. The [runbook](deploy/ORACLE.md) is written, but nothing runs there yet | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend in the core | - |
 | A report to the owner of a resting order when it trades. The owner sees the change only in `GET /orders` and `GET /position` ([docs/api.md](docs/api.md)) | - |
 | Spread, mid price and risk usage in the API | - |
