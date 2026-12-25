@@ -11,5 +11,6 @@ deploy/.env
 *.log
 event-log/
 snapshots/
+ops-data/
 .DS_Store
 *.tsbuildinfo
