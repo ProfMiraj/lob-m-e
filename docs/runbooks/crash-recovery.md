@@ -32,7 +32,7 @@ It logs one line with `"event":"fatal"` and the reason in `what` on stdout, exit
 | `is damaged after record N` | The log holds bytes that are not a valid record: a disk or copy fault, or a power loss that left garbage in the last write. A crash of the process alone cannot cause it. If N is 0, there is one more cause: a build with another log format wrote the log, and nothing is damaged | If N is 0, first try the build that wrote the log. After a power loss, first check if record N is the last one that a client had an answer for. If it is, only the last write is bad, and the log up to the byte in the message is complete. Else restore the last backup (deploy/ORACLE.md, section 7). Orders acknowledged after that backup are lost |
 | `committed records are missing` | The log ends before the snapshot was taken, or it is gone, or the snapshot is from another log | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log. Do the same if another core used this snapshot folder |
 | `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
-| `Permission denied`, `cannot open event log` | The files or their directory belong to another user, for example root. Nothing says that the log is bad | Give both directories to the user that runs `lob_core`. In the compose project, see below |
+| `Permission denied`, `cannot open event log`, `cannot open snapshot` | The files or their directory belong to another user, for example root. Nothing says that the log is bad | Give both directories to the user that runs `lob_core`. In the compose project, see below |
 
 A line with `"event":"locked"` and exit code 3 is another case: a `lob_core` runs on this log. Nothing is wrong with the log. Stop that process first.
 
@@ -44,7 +44,17 @@ To start with an empty book on purpose, move the log and the snapshot away toget
 
 ## When `lob_core` ends while it runs
 
-If it ends with an uncaught exception on stderr that names the log or `DEMO.snap.tmp`, it could not write that file: the disk is full, or the folder does not let it write. It stops on purpose (design-doc/02 6.2 and 6.4). Every acknowledged order is in the log. Correct the cause before you start it again. If only the snapshot folder has the fault, a start works, but the process ends again at the next multiple of 10,000 records.
+If it ends with an uncaught exception on stderr that has the text `event log write` or `event log fsync`, it could not write its log, for example because the disk is full. It stops on purpose (design-doc/02 6.2). Every acknowledged order is in the log. Correct the cause before you start it again.
+
+## When a snapshot fails
+
+A line with `"event":"snapshot_failed"` means that the core could not write `DEMO.snap`. The core goes on, and no order is lost, because the log has every record (design-doc/02 6.4). `record` is the log record where the snapshot was due, and `what` has the file and the cause. No metric shows this, so look for the line in the log.
+
+1. Correct the cause while the core runs. Make room on the disk, or give the folder to the user that runs `lob_core`, or remove what is in the place of `DEMO.snap.tmp`. The core does not write through a link there, and it does not remove it.
+2. Do this before a restart. If the core cannot enter the folder or cannot read `DEMO.snap`, it refuses to start, with `Permission denied` or `cannot open snapshot` in the `fatal` line. If the disk is full and the log is on it too, the next write that fails can be one of the log, and that ends the core.
+3. The core tries again at the next multiple of 10,000 records. It is good when `DEMO.snap` has a new time and no new `snapshot_failed` line comes.
+
+Until then a restart takes longer: it applies every record after the old snapshot.
 
 ## In the compose project
 

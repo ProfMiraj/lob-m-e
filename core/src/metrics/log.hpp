@@ -1,7 +1,7 @@
 #pragma once
 // Structured logs (T28): one JSON object per line on stdout. Values are numbers, strings the core
-// itself chooses (event names, symbol), the file paths it was given, and the text of an exception
-// from the start, which can name a file or an account id. Never pass in a request's bytes or an
+// itself chooses (event names, symbol), the file paths it was given, and the text of an exception,
+// which can name a file or an account id. Never pass in a request's bytes or an
 // environment value other than those paths. A path must be UTF-8, or its line is not valid JSON.
 #include <cstdint>
 #include <initializer_list>

@@ -3,6 +3,7 @@
 // kills under load.
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <atomic>
@@ -168,22 +169,24 @@ void a_locked_log_is_not_recovered() {
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
 }
 
+// The folder of a log with orders that rest: one record each.
+std::filesystem::path log_of(const std::string& name, Sequence orders, PriceTicks price) {
+  const std::filesystem::path dir = tmp.path / name;
+  eventlog::Writer log(dir / "DEMO.log", "DEMO");
+  for (Sequence s = 1; s <= orders; ++s) {
+    const Event e = OrderAccepted{{kEventSchemaVersion, s, 0},
+                                  {s, s, 1, Side::Buy, OrderType::Limit,
+                                   TimeInForce::GoodTillCancelled, price, 1, 1, s, 0,
+                                   OrderState::Accepted}};
+    log.append({&e, 1});
+  }
+  log.commit();
+  return dir;
+}
+
 // Two cores on two logs with one snapshot folder, one after the other. The second one finds the
 // snapshot of the first, does not use it, and has the book of its own log.
 void the_snapshot_of_another_core_is_refused() {
-  const auto log_of = [](const std::string& name, Sequence orders, PriceTicks price) {
-    const std::filesystem::path dir = tmp.path / name;
-    eventlog::Writer log(dir / "DEMO.log", "DEMO");
-    for (Sequence s = 1; s <= orders; ++s) {
-      const Event e = OrderAccepted{{kEventSchemaVersion, s, 0},
-                                    {s, s, 1, Side::Buy, OrderType::Limit,
-                                     TimeInForce::GoodTillCancelled, price, 1, 1, s, 0,
-                                     OrderState::Accepted}};
-      log.append({&e, 1});
-    }
-    log.commit();
-    return dir;
-  };
   const auto shared = tmp.path / "shared";
   ::setenv("LOB_SNAPSHOT_DIR", shared.c_str(), 1);
   ::setenv("LOB_LOG_DIR", log_of("one", 9'999, 9'000).c_str(), 1);  // the next record is the 10,000th
@@ -205,6 +208,60 @@ void the_snapshot_of_another_core_is_refused() {
   CHECK(core.logged("snapshot_refused").find("not from this log") != std::string::npos);
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
   ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
+}
+
+// The core cannot write its snapshot, because a link is in the place of the temp file. It logs that
+// and takes the next order, and a restart has the same book from the log.
+void a_failed_snapshot_is_logged() {
+  const std::filesystem::path dir = log_of("blocked", 9'999, 9'000), link = dir / "DEMO.snap.tmp";
+  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
+  ::setenv("LOB_SNAPSHOT_DIR", dir.c_str(), 1);
+  std::filesystem::create_symlink(dir / "behind", link);
+  std::string book;
+  {
+    Process core;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1'000'000))).status == 200);
+    const std::string line = core.logged("snapshot_failed");
+    CHECK(field(line, "record") == 10'000 && line.find(link.string()) != std::string::npos);
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1'000'001))).status == 200);
+    book = ask(core.port(), request("GET", "/book/DEMO")).body;
+    CHECK(core.stop(SIGTERM) == 0 && !std::filesystem::exists(dir / "behind"));
+  }
+  Process core;
+  CHECK(field(core.logged("recovered"), "snapshot_record") == 0);
+  CHECK(ask(core.port(), request("GET", "/book/DEMO")).body == book);
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+  ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
+}
+
+// The core cannot write its event log, because the file is at the size limit of the process. That
+// ends it. The orders that got an answer are in the log, and the one without an answer is not.
+void a_failed_log_write_ends_the_core() {
+  const std::filesystem::path dir = log_of("full", 100, 9'000);
+  ::setenv("LOB_LOG_DIR", dir.c_str(), 1);
+  rlimit all{};
+  CHECK(::getrlimit(RLIMIT_FSIZE, &all) == 0);
+  const rlimit full{std::filesystem::file_size(dir / "DEMO.log"), all.rlim_max};
+  std::signal(SIGXFSZ, SIG_IGN);  // the write then gives an error, as on a full disk
+  CHECK(::setrlimit(RLIMIT_FSIZE, &full) == 0);
+  Sequence answered = 0;
+  const auto send = [&](const Process& core) {
+    const std::string order = order_body(1, 1'000'000 + answered);
+    const auto a = Client(core.port()).ask(request("POST", "/orders", order));
+    CHECK(!a || a->status == 200);
+    return a.has_value();
+  };
+  {
+    Process core;  // takes over both
+    CHECK(::setrlimit(RLIMIT_FSIZE, &all) == 0);
+    while (send(core)) CHECK(++answered < 3);  // macOS sees the size only after the first write
+    CHECK(core.wait() == 128 + SIGABRT);
+  }
+  std::signal(SIGXFSZ, SIG_DFL);
+  Process core;
+  CHECK(field(core.logged("recovered"), "records") == 100 + answered);
+  CHECK(send(core));  // so its client id was not used
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
 }
 
 // SIGTERM with open connections, a WebSocket, and orders on their way: the process ends with 0, and
@@ -379,6 +436,8 @@ int main() {
   a_killed_core_goes_on();
   a_locked_log_is_not_recovered();
   the_snapshot_of_another_core_is_refused();
+  a_failed_snapshot_is_logged();
+  a_failed_log_write_ends_the_core();
   sigterm_loses_no_order();
   a_replay_of_the_running_core();
   a_cut_command_leaves_no_event();

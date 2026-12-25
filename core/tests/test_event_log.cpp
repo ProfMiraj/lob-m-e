@@ -1,18 +1,30 @@
 // T09 acceptance: the event log (core/src/log). One test per clause plus the round trip; all
 // files live in one temp directory, removed at exit (also after a failed CHECK).
 #include <unistd.h>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 #include "check.hpp"
 #include "lob/matching.hpp"
 #include "log/event_log.hpp"
 using namespace lob;
 namespace fs = std::filesystem;
+// The disk of this test: the event log's calls link to this fsync, not to the C library's.
+bool fsync_fails = false;
+extern "C" int fsync(int) {
+  if (!fsync_fails) return 0;
+  errno = EIO;
+  return -1;
+}
 namespace {
 struct TempDir {
   fs::path path = fs::temp_directory_path() / ("lob-event-log-" + std::to_string(::getpid()));
@@ -149,6 +161,31 @@ void tail_damage_detected() {
   // A zero-filled tail, as a file system can leave after a crash.
   const auto zeros = damaged([&] { fs::resize_file(f, size + 16); }, eventlog::Status::Corrupt);
   CHECK(zeros.records == 6 && zeros.valid_bytes == size);
+  // The last record with another version and the right CRC, as another build would write it. A
+  // frame is the length, the CRC and the payload; that starts with the format version and ends
+  // with the event, here a Trade.
+  const auto payload = torn.valid_bytes + 2 * sizeof(std::uint32_t);
+  const auto other_version = [&](std::uintmax_t at, std::uint16_t ours) {
+    const auto s = damaged(
+        [&] {
+          std::ifstream in(f, std::ios::binary);
+          std::string b{std::istreambuf_iterator<char>(in), {}};
+          const auto crc = [&] { return eventlog::crc32(&b[payload], b.size() - payload); };
+          std::uint32_t stored = 0;
+          std::memcpy(&stored, &b[payload - sizeof stored], sizeof stored);
+          CHECK(stored == crc() && std::memcmp(&b[at], &ours, sizeof ours) == 0);
+          ++b[at];
+          stored = crc();
+          std::memcpy(&b[payload - sizeof stored], &stored, sizeof stored);
+          std::ofstream(f, std::ios::binary | std::ios::trunc) << b;
+        },
+        eventlog::Status::Corrupt);
+    CHECK(s.records == 5 && s.valid_bytes == torn.valid_bytes);
+  };
+  other_version(payload, eventlog::kFormatVersion);
+  other_version(size - sizeof(Trade) + offsetof(Trade, header) +
+                    offsetof(EventHeader, schema_version),
+                kEventSchemaVersion);
   // A read error is not an end of file: a directory reads as 0 bytes on libc++ (EISDIR).
   CHECK(throws<std::runtime_error>([&] { eventlog::scan(tmp.path); }));
 }
@@ -180,6 +217,21 @@ void ack_after_commit() {
   CHECK(w.committed() == c && read(f).records.size() == c);
   // Numbering resumes from what is durable; the lost command's sequence is used again.
   CHECK(w.append(one(v.seq)) == c + 1);
+}
+
+// Clause: ack semantics. After a failed fsync nobody knows what is on the disk, and a second one
+// can report a false success. So the writer takes and acknowledges nothing more.
+void failed_fsync_ends_the_writer() {
+  eventlog::Writer w(tmp.path / "fsync.log", "XYZ");
+  w.append(one(1));
+  CHECK(w.commit() == 1);
+  w.append(one(2));
+  fsync_fails = true;
+  CHECK(throws<std::system_error>([&] { w.commit(); }));
+  fsync_fails = false;
+  CHECK(throws<std::logic_error>([&] { w.append(one(3)); }));
+  CHECK(throws<std::logic_error>([&] { w.commit(); }));
+  CHECK(w.committed() == 1);
 }
 
 // Clause: sequence gap-free for accepted commands. Every accepted command is in the log once,
@@ -282,6 +334,7 @@ int main() {
   round_trip();
   tail_damage_detected();
   ack_after_commit();
+  failed_fsync_ends_the_writer();
   sequence_gap_free();
   one_lock_per_log();
   return 0;
