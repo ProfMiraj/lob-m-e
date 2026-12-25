@@ -1,9 +1,33 @@
 # Frontend
 
-React + TypeScript + Vite finance-terminal shell (T22): seven locked routes, keys `1`-`7` to switch, panels that show `NO DATA` until T23/T24 wire the backend. Display only; backend owns truth. Design system: design doc 4.8.
+React + TypeScript + Vite finance terminal (T22): seven locked routes, keys `1`-`7` to switch. The backend owns the truth: a panel without backend data shows `NO DATA` and the reason, never a sample value. Design system: design doc 4.8. The tests use a stand-in server, because the server of the core (#17) and the ops service (#32) are not on `main` yet.
+
+Rules for all pages:
+
+- **One gesture sends at most one command.** The buttons use `Act` (`src/form.tsx`): it refuses the second click of a double click, and a second tap in the same place within 0.5 seconds. It also refuses a click in the first 0.5 seconds after the button appeared, moved up or down on the page, or was free again, because that click was meant for what stood there before. Keys work at once, and a held `Enter` counts one time. Limits: the button does not see a move that comes from scrolling, for example when the page gets shorter while you are at its end. And two separate clicks count as two gestures when the button has stood there for 0.5 seconds: if the answers are fast, a second click 0.7 seconds after `Approve` can press `Execute action`.
+- **The keyboard focus stays.** When the control that has the focus leaves the page, the focus goes to the panel around it (`src/focus.ts`), and for 2 seconds a digit that was meant for a lost field does not open another page.
+- **A bad answer closes only its own box** (`src/Boundary.tsx`). The page then says so and has a button to open it again.
+- **A refusal did nothing.** A 4xx or a 503 with an error code is a refusal, for each code (`refused` in `src/api.ts`). A 503 without an error code comes from the proxy, so the result is not known.
 
 `/book` (T23) shows the core's WebSocket feed (`src/feed.ts`, contract in `docs/api.md`). A sequence gap, a closed socket or an unanswered snapshot request marks the data `NOT LIVE` until the next snapshot. A dead link that does not close can show as live for up to about 30 seconds.
 
 `/` (T23) shows the best bid and ask and the ten newest trades from the same feed, with the same stale marking, and the core's state and version from `GET /api/health`. It polls every 10 seconds while the page is open, with a 3 second timeout, so an `OK` is at most about 13 seconds old.
 
-`npm install && npm run dev` · `npm test` (vitest, jsdom) · `npm run build`.
+`/trade` (T24) sends new orders, amends and cancels (`src/trade.ts`, contract in `docs/api.md`).
+
+- The working orders come from `GET /api/orders`, after each command and every 2 seconds, never from a guess. If a read fails, the last known orders stay, marked `NOT CURRENT`. The core gives at most the newest 1000 orders of an account. If there are `more`, the list says that it is not complete.
+- The reason and the message of a reject are the words of the backend. A price goes out as the text that was typed.
+- After a 503 with an error code, for example `overload`, or 429 `rate_limited`, nothing reached the core. `Send again` sends the same command with the same client id. It is only there while the page has the account and the symbol of that command.
+- After 504 `report_timeout`, or without a readable answer, the page says `RESULT NOT KNOWN` and offers no `Send again`. The client id that was sent stays in the form, so the core refuses a second copy of the order. If you use another account and come back, the warning and the client id come back too, until a later answer shows that the core has this id.
+- The form gets a new client id only after the core used the old one: the order was accepted, or a reject has a `sequence`. A refusal by the gateway, for example `invalid_tick` or `duplicate_client_order_id`, keeps the id. `New id` gives another one, for an order that is new on purpose.
+- The results live in the memory of the tab: a change of page keeps them, a reload loses them.
+
+`/replay` (T24) starts a replay and lists the runs since the core started. `MATCH` needs the flag of the core and two equal hashes. Without both hashes the page says `NO HASHES TO COMPARE`. A replay that failed, for example because the event log is damaged, shows `REPLAY FAILED` and the message of the core.
+
+`/benchmarks` (T24) shows `docs/benchmarks/summary.json` through `GET /api/benchmarks`: each run of Book A and Book B, and the report in its own words, with its method, the state of the machine and its limits. It computes no average. `research/benchmark_summary.py` writes that file.
+
+`/ops` (T24, T32) is the approval queue of the ops service. The token is in the memory of the page only, and it is gone when you leave the page. The page reads the queue only when you act, so the action on the screen does not change while you read it. While a step runs the page says `STEP RUNNING`, because one step can take 60 seconds. A decision carries the digest on the screen. If the service changed the title or the summary, the page shows the words of the proposer too. It warns when the events are of another order than the action.
+
+`npm ci && npm run dev` · `npm test` (vitest, jsdom) · `npm run build`.
+
+`npm run dev` needs no Docker. It sends `/api` (without this prefix) and `/ws` to a core on `127.0.0.1:8080`, and `/ops-api` to an ops service on `127.0.0.1:8000` (`vite.config.ts`). While one of them does not run, the pages say `NO CONNECTION TO THE SERVER` or `FEED NOT CONNECTED`, and the terminal shows `proxy error` lines.
