@@ -1,8 +1,10 @@
 // T10 acceptance: snapshot and restore (core/src/log/snapshot.hpp). "Clause N" is issue #10's Nth
 // acceptance criterion. Logs and snapshots live in one temp directory, removed at exit (also
 // after a failed CHECK).
+#include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -300,6 +302,28 @@ void no_snapshot_past_the_committed_log() {
   CHECK(same(snapshot::read(f).state, e.s));
 }
 
+// A write that stops in the middle, as on a full disk: here the file reaches the size limit of the
+// process. The old snapshot stays as it was, no temp file is left, and the next write is good.
+void a_failed_write_keeps_the_old_snapshot() {
+  Engine e(tmp.path / "full.log", 11);
+  for (int i = 0; i < 60; ++i) e.step();
+  e.log.commit();
+  const fs::path f = tmp.path / "full.snap";
+  snapshot::write(f, e.s, e.log, 1);
+  const Bytes old = bytes(f);
+  rlimit all{};
+  CHECK(::getrlimit(RLIMIT_FSIZE, &all) == 0);
+  const rlimit half{old.size() / 2, all.rlim_max};
+  std::signal(SIGXFSZ, SIG_IGN);  // the write then gives an error
+  CHECK(::setrlimit(RLIMIT_FSIZE, &half) == 0);
+  CHECK(throws<std::system_error>([&] { snapshot::write(f, e.s, e.log, 2); }));
+  CHECK(::setrlimit(RLIMIT_FSIZE, &all) == 0);
+  std::signal(SIGXFSZ, SIG_DFL);
+  CHECK(bytes(f) == old && !fs::exists(f.string() + ".tmp"));
+  snapshot::write(f, e.s, e.log, 2);
+  CHECK(snapshot::read(f).config_version == 2);
+}
+
 void default_dir_from_env() {
   ::setenv("LOB_SNAPSHOT_DIR", "/data/snapshots", 1);
   CHECK(snapshot::default_dir() == "/data/snapshots");
@@ -314,6 +338,7 @@ int main() {
   replay_refuses_a_disagreeing_log();
   no_snapshot_inside_a_command();
   no_snapshot_past_the_committed_log();
+  a_failed_write_keeps_the_old_snapshot();
   default_dir_from_env();
   return 0;
 }

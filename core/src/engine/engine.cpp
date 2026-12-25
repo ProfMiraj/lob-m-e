@@ -4,10 +4,12 @@
 #include <chrono>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
 #include "lob/state_hash.hpp"
+#include "metrics/log.hpp"
 namespace lob::engine {
 namespace {
 // shortcut: fixed batch; it bounds how long a batch's first command waits for its ack. Size it
@@ -116,12 +118,19 @@ std::size_t Engine::batch() {
   if (event_sink_) event_sink_(batch_events_);
   batch_events_.clear();
   // At each multiple of kSnapshotEvery, so restarts do not put it off; after the reports, so they
-  // do not wait for it. A failed write is fail-stop, as for the log.
+  // do not wait for it.
   if (!snapshot_file_.empty() && log_.committed() / kSnapshotEvery != before / kSnapshotEvery)
 #ifdef LOB_BOOK_B
     throw std::logic_error("Book B has no snapshots");  // never runs: no caller can pass a file
 #else
-    snapshot::write(snapshot_file_, state_, log_, kConfigVersion);
+    try {
+      snapshot::write(snapshot_file_, state_, log_, kConfigVersion);
+    } catch (const std::system_error& e) {
+      // An I/O error costs only this snapshot: the log has every record, and the next multiple
+      // tries again. Any other exception ends the process, as in run().
+      logjson::write("error", "snapshot_failed",
+                     {{"record", static_cast<std::int64_t>(state_.record)}, {"what", e.what()}});
+    }
 #endif
   stats_.batch_receipt_ns.store(0, std::memory_order_relaxed);
   return n;

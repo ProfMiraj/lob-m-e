@@ -8,6 +8,7 @@
 //   test_recovery check <log> <acks>   every report the client received is in the log
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -296,6 +297,58 @@ void engine_resumes_the_recovered_state(const TempDir& tmp) {
   CHECK(refused);
 }
 
+// A snapshot that the engine cannot write costs only that snapshot: every order gets its report,
+// and a restart gives the same state, from the old snapshot or from the whole log. Once the fault
+// is gone, the next multiple of 10,000 records writes a good one. These faults stop root too.
+void a_failed_snapshot_stops_nothing(const TempDir& tmp) {
+  const fs::path log = tmp.path / "goes-on.log", dir = tmp.path / "goes-on";
+  const fs::path away = tmp.path / "away", other = tmp.path / "other";
+  const fs::path snap = dir / "DEMO.snap", link = dir / "DEMO.snap.tmp";
+  auto ring = std::make_unique<gateway::CommandRing>();
+  std::atomic<Sequence> reported{0};
+  const auto on_report = [&](const ExecutionReport& r) {
+    CHECK(r.kind == K::Accepted && r.sequence == reported + 1);
+    reported = r.sequence;
+  };
+  // Orders that rest up to number `last`, so one record and one report each. The hash comes after
+  // the snapshot that the last one makes due.
+  const auto trade_to = [&](engine::Engine& eng, Sequence last) {
+    for (Sequence s = reported + 1; s <= last; ++s)
+      while (!ring->try_push(NewOrder{s, kT0, s, 1, kBuy, OrderType::Limit, kGtc, 100, 1}))
+        std::this_thread::yield();
+    while (reported < last) std::this_thread::yield();
+    const auto now = eng.live_hash();
+    CHECK(now && now->record == last);
+    return replay::hex(now->hash);
+  };
+  std::string hash;
+  {
+    engine::Engine eng(demo(), *ring, log, on_report, {}, {}, snap);
+    trade_to(eng, 10'000);
+    const Bytes old = bytes(snap);
+    CHECK(snapshot::read(snap).state.record == 10'000);
+    put(other, old, 1);
+    fs::create_symlink(other, link);
+    hash = trade_to(eng, 20'000);
+    CHECK(bytes(snap) == old && bytes(other).size() == 1);
+  }
+  auto rec = recovery::recover(log, snap);
+  CHECK(rec.snapshot_record == 10'000 && rec.records == 20'000 && rec.state_hash == hash);
+  {
+    engine::Engine eng(demo(), *ring, log, on_report, {}, std::move(rec.state), snap);
+    fs::remove(link);
+    trade_to(eng, 30'000);
+    CHECK(snapshot::read(snap).state.record == 30'000 && !fs::exists(link));
+    fs::rename(dir, away);
+    put(dir, {0}, 1);  // a file in the place of the folder
+    hash = trade_to(eng, 40'000);
+  }
+  rec = recovery::recover(log, snap);  // there is no snapshot
+  CHECK(rec.snapshot_record == 0 && rec.records == 40'000 && rec.state_hash == hash);
+  rec = recovery::recover(log, away / "DEMO.snap");
+  CHECK(rec.snapshot_record == 30'000 && rec.state_hash == hash);
+}
+
 // ---- The two processes of the drill.
 
 // What the client keeps of a report, and what the log says it must have been.
@@ -423,5 +476,6 @@ int main(int argc, char** argv) {
   lost_or_damaged_records_are_refused(tmp);
   a_snapshot_of_another_log_is_refused(tmp);
   engine_resumes_the_recovered_state(tmp);
+  a_failed_snapshot_stops_nothing(tmp);
   return 0;
 }

@@ -99,8 +99,9 @@ class Engine {
  public:
   // Opens the event log at log_file and starts the matching thread from state: the default for a
   // new log, recovery::recover's for one that holds records (T12). With a snapshot_file, the
-  // thread replaces it as the log grows (design-doc/02 6.4). Throws what eventlog::Writer throws,
-  // and std::runtime_error if state does not cover the whole log.
+  // thread replaces it as the log grows (design-doc/02 6.4); if it cannot, it logs snapshot_failed
+  // and goes on. Throws what eventlog::Writer throws, and std::runtime_error if state does not
+  // cover the whole log.
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
          ReportSink sink, EventSink events = {}, State state = {},
          std::filesystem::path snapshot_file = {});
