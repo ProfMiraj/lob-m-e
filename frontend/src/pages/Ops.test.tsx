@@ -171,7 +171,10 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     expect(detail()).toMatchObject({ State: 'drafted', Digest: 'aa11', 'Proposed by': 'bob', Summary: 'Cancel it.' });
     expect(detail().Documents).toBe('docs/runbooks/crash-recovery.md:1-9LOW CONFIDENCE: CHECK THEM BY HAND');
     expect(JSON.parse(detail().Events!)).toEqual(PROPOSAL.evidence.events[0]);
-    expect(button('Approve').disabled).toBe(true);
+    expect(button('Approve').getAttribute('aria-disabled')).toBe('true');
+    expect(button('Approve').disabled).toBe(false); // it can hold the focus
+    await press('Approve');
+    expect(backend.sent('POST')).toHaveLength(0);
     backend.routes[DECIDE] = () => {
       proposals = [{ ...PROPOSAL, state: 'approved', approver: 'alice' }, NOTE];
       return [200, proposals[0]];
@@ -222,7 +225,8 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
     expect(alert()).toBe('refused · the proposal changed since it was read; read it again');
     expect(JSON.parse(detail().Action!)).toEqual(cancel(5));
     expect(detail()).toMatchObject({ State: 'drafted', Digest: 'bb22', 'Edited by': 'carol' });
-    expect(button('Approve').disabled).toBe(true);
+    expect(button('Approve').getAttribute('aria-disabled')).toBe('true');
+    expect(button('Approve').disabled).toBe(false); // it can hold the focus
     fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
     await press('Approve');
     expect(backend.sent(DECIDE).map((c) => JSON.parse(c.body!).digest)).toEqual(['aa11', 'bb22']);

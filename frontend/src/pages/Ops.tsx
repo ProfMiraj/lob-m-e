@@ -55,10 +55,13 @@ function ActionFields({ action }: { action?: Action }) {
 const actionOf = (f: Record<string, string>): Action =>
   (f.action === 'none' ? null : { name: f.action, args: { order_id: Number(f.cancel), account: Number(f.account) } });
 
-// The key of its boundary holds the digest and the state, so a proposal that changed starts again as not read.
+// The tick and the edit form belong to one version of the proposal, so one that changed starts again as not read.
 function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
-  const [read, setRead] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const version = `${p.state} ${p.digest}`;
+  const [readVersion, setRead] = useState('');
+  const [editVersion, setEdit] = useState('');
+  const read = readVersion === version;
+  const editing = editVersion === version;
   const path = `/proposals/${encodeURIComponent(p.id)}`;
   const { citations, low_confidence, events } = p.evidence;
   const decide = (approve: boolean) => act(`${path}/decision`, { approve, digest: p.digest });
@@ -88,10 +91,10 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
           <tr>
             <td>Decision</td>
             <td className="acts wrap">
-              <label><input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} />I have read this action and its digest</label>
-              <Act busy={busy} disabled={!read} onClick={() => decide(true)}>Approve</Act>
+              <label><input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked ? version : '')} />I have read this action and its digest</label>
+              <Act busy={busy || !read} onClick={() => decide(true)}>Approve</Act>
               <Act busy={busy} onClick={() => decide(false)}>Reject</Act>
-              <Act aria-expanded={editing} onClick={() => setEditing(!editing)}>Edit action</Act>
+              <Act aria-expanded={editing} onClick={() => setEdit(editing ? '' : version)}>Edit action</Act>
             </td>
           </tr>
         )}
@@ -105,7 +108,7 @@ function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
       {editing && (
         <form onSubmit={async (e) => {
           const answer = await act(`${path}/edit`, { action: actionOf(values(e)) });
-          if (answer.status === 200) setEditing(false);
+          if (answer.status === 200) setEdit('');
         }}>
           <Panel title={`Action of ${p.id}`} cols={['Field', 'Value']}>
             <ActionFields action={p.action} />
@@ -237,7 +240,7 @@ export default function Ops() {
             ) : <tr key={i} className="warn"><td colSpan={QUEUE.length}>UNREADABLE PROPOSAL: {JSON.stringify(p)}</td></tr>))}
         </Panel>
         {open && (
-          <Boundary key={`${open.id} ${open.state} ${open.digest}`} name={`Proposal ${open.id}`}>
+          <Boundary key={open.id} name={`Proposal ${open.id}`}>
             <Detail p={open} busy={busy} act={act} />
           </Boundary>
         )}
