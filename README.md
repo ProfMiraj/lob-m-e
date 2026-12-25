@@ -94,12 +94,12 @@ values above. The decision rule and the limits are in the
 
 | Missing today | Issue |
 |---|---|
-| A login for orders, and a limit for each client. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
+| A login for the orders of the pages, and a limit for each client. The ops service has order routes with a login and an owner check ([docs/ops-api.md](docs/ops-api.md)), but no page uses them yet. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
 | In CI: a page in a browser, the page server of `run.py`, `/ws/` through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
-| Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
+| Fill-or-kill orders, a halt command, and an owner check on cancel and amend in the core | - |
 | A report to the owner of a resting order when it trades. The owner sees the change only in `GET /orders` and `GET /position` ([docs/api.md](docs/api.md)) | - |
 | Spread, mid price and risk usage in the API | - |
 | Instruments and limits from a configuration. `lob_core` has one built-in instrument, `DEMO` | - |
@@ -167,12 +167,12 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 design-doc/   Locked design + project management / ticket breakdown
 core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
 frontend/     React + TypeScript + Vite finance terminal
-ops/          Python ops layer (retrieval, read-only MCP tools, approval service, Kafka publisher)
+ops/          Python ops layer (retrieval, read-only MCP tools, approval queue and order routes with a login, Kafka publisher)
 research/     Result summaries from benchmark and replay files; order-flow placeholder
 run.py        Builds and starts everything on this machine, without Docker
 test_stack.py Sends an order through all the parts
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Demo script, API contract, approval service contract, benchmark reports, crash recovery runbook and drill
+docs/         Demo script, API contract, ops service contract, benchmark reports, crash recovery runbook and drill
 .github/      CI workflow
 ```
 

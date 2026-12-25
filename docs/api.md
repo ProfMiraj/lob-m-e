@@ -40,9 +40,10 @@ microseconds, which are different in each run.
   included. A restart goes on from the last id. The client chooses `client_id`; the pair
   (`account`, `client_id`) must be unique.
 - **Accounts.** The request names its account, 0 to 9999: each account that trades costs memory in
-  the core, and any client can choose the number. There is no authentication yet: in the
-  production-shaped design the session gives the account (design-doc/02 section 4, step 2).
-  Cancel and amend do not yet check that the order belongs to the account (decision pending).
+  the core, and any client can choose the number. The core has no login, and a cancel or an amend
+  does not check that the order belongs to the account. The ops service in front of the core has
+  both, on order routes of its own (`docs/ops-api.md`): there, the token gives the account. An owner
+  check in the core as well is #87 (T40), which is on hold.
 - **Limit on order commands.** The core takes at most 50 order commands a second (`POST /orders`,
   `PATCH` and `DELETE /orders/{id}`), all clients together, because each one adds to the event log.
   A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is
@@ -56,8 +57,8 @@ microseconds, which are different in each run.
   After a 504 a connection can send another order while its first one still waits, so then it can be
   more than one.
 - **One client can use up the limits.** The limits on order commands, on open orders and on connections
-  (section Server) are for all clients together, because nothing tells the clients apart without a
-  login. So one client can take them from all others: the open orders in about 33 minutes, for example.
+  (section Server) are for all clients together, because the core has no login that tells the clients
+  apart. So one client can take them from all others: the open orders in about 33 minutes, for example.
   This demo accepts that.
 - **Not in core.** `/ops-api/*` belongs to the ops service (`docs/ops-api.md`).
 
@@ -177,8 +178,9 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 Rules for every client, the ops service included (from the security review of T32, #52):
 
 1. **No admin or override path.** The ops HITL executor submits approved actions as a normal
-   client, through these routes and the same gateway and core checks. No route, field or header
-   skips a check.
+   client, through these routes and the same gateway and core checks. The order routes of the ops
+   service do the same. They add a login and an owner check, which the core does not have. No route,
+   field or header skips a check.
 2. **Unknown command keys are refused.** Every order command (`POST /orders`,
    `PATCH /orders/{id}`, `DELETE /orders/{id}`) refuses a field or a query parameter it does not
    list, with `unknown_field`.
@@ -932,6 +934,8 @@ The ops service talks to the core directly, so its paths have no `/api`:
 |---|---|
 | The read tools (`ops/lob_ops/tools.py`) | `GET /book/{symbol}`, `GET /events`, `GET /replay`, `GET /benchmarks` |
 | The run of an approved cancel (`ops/lob_ops/gateway.py`) | `DELETE /orders/{id}` |
+| The orders of a person with a token (`ops/lob_ops/orders.py`) | `POST /orders`, `GET /orders`, `PATCH /orders/{id}`, `DELETE /orders/{id}`, `GET /position` |
 
-The web pages use the same contract through Caddy, with `/api` in front, and never `/api/events`. Caddy
+The web pages use the same contract through Caddy, with `/api` in front, and never `/api/events`. Until #84
+(T37), they send their orders this way too, without a login. Caddy
 passes `/api/metrics` on, because that text names no account and no order.

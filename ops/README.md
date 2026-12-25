@@ -1,6 +1,6 @@
 # Ops layer
 
-Python services beside the core: evaluated retrieval, MCP read-only tools, the approval queue, the health check and the Kafka publisher (T28-T32). Edges only; matching continues if this layer is down.
+Python services beside the core: evaluated retrieval, MCP read-only tools, the approval queue, the order routes with a login, the health check and the Kafka publisher (T28-T32, T36). Edges only; matching continues if this layer is down.
 
 ## Retrieval (T31)
 
@@ -20,25 +20,26 @@ The labelled query set is `lob_ops/eval/retrieval_queries.json`; the published s
 
 `python -m lob_ops.mcp_server` serves the same tools to an MCP client over stdio (JSON-RPC 2.0, no SDK). It reads the core at `$LOB_CORE_URL`.
 
-## Approval queue and HTTP service (T32)
+## HTTP service: approval queue (T32) and order routes (T36)
 
-A person proposes an action, another person approves it, and the service sends it to the core as a normal client. The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md).
+The approval queue: a person proposes an action, another person approves it, and the service sends it to the core as a normal client. The order routes: a person with an account sends, reads, changes and cancels the orders of this account, and no other orders. The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md). No page uses the order routes before #84 (T37).
 
 | File | Part |
 |---|---|
-| `lob_ops/service.py` | The HTTP routes `/ops-api/*`, the tokens and the limits |
+| `lob_ops/service.py` | The HTTP routes `/ops-api/*`, `/api/orders` and `/api/position`, the tokens with their accounts, and the limits |
+| `lob_ops/orders.py` | The orders of one person on the core: the account, the owner check before a cancel and an amend, and what a missing answer means |
 | `lob_ops/hitl.py` | The queue: evidence, edit, approve or reject, execute, and an audit line for every step, refused ones included. A step that failed can have two |
 | `lob_ops/store.py` | The queue on disk (SQLite) |
 | `lob_ops/gateway.py` | `DELETE /orders/{id}` on the core, one time, and what its answer means |
-| `lob_ops/core_http.py` | The one way to the core for the read tools and the gateway: no redirect, no proxy, no retry, one deadline |
+| `lob_ops/core_http.py` | The one way to the core for the read tools, the gateway and the order routes: no redirect, no proxy, no retry, one deadline |
 
-The core decides the result: the command is the one that every client sends, no field or route overrides a check, and a reject by the core comes back as a reject. The only action is a cancel. For a cancel, the core checks that the order exists and still rests. Its risk limits are for new orders and amends. The proposer, an editor and a machine name cannot approve. An approval counts for the digest that the person read, is good for 15 minutes and works one time.
+The core decides the result: the command is the one that every client sends, no field or route overrides a check, and a reject by the core comes back as a reject. The only action of the queue is a cancel. For a cancel, the core checks that the order exists and still rests. Its risk limits are for new orders and amends. The proposer, an editor and a machine name cannot approve. An approval counts for the digest that the person read, is good for 15 minutes and works one time.
 
 ```bash
 cd ops
 dir=$(mktemp -d)   # yours only; for a queue that you want to keep, name a folder of your own
 export LOB_OPS_DB="$dir/queue.sqlite3" LOB_OPS_AUDIT_LOG="$dir/audit.log" LOB_CORE_URL=http://127.0.0.1:8080
-export LOB_OPS_TOKENS="alice:$(openssl rand -hex 32),bob:$(openssl rand -hex 32)"
+export LOB_OPS_TOKENS="alice:$(openssl rand -hex 32):2,bob:$(openssl rand -hex 32)"   # alice has account 2, bob has none
 python -m lob_ops.service   # http://127.0.0.1:8000/ops-api/health
 ```
 

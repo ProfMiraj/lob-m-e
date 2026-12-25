@@ -560,8 +560,10 @@ def test_a_fault_gives_no_detail_and_the_service_goes_on(api, monkeypatch, caplo
     assert api("GET", "/ops-api/health")[0] == 200
 
 
-def test_the_examples_of_the_contract(api, core):
+def test_the_examples_of_the_contract(core, audit):
     """Every request in docs/ops-api.md, in order, gives the answer that follows it."""
+    server = start(core, f"alice:{ALICE}:2,bob:{BOB}:9,carol:{CAROL}")
+    api = Client(server)
     text = (Path(__file__).resolve().parents[2] / "docs" / "ops-api.md").read_text(encoding="utf-8")
     examples = re.findall(r"```request(?: as (\w+))?\n(.*?)```\n+```response\n(.*?)```", text, re.S)
     assert len(examples) >= 10 and len(examples) == text.count("```request")
@@ -571,3 +573,5 @@ def test_the_examples_of_the_contract(api, core):
         status, answer, _ = api(method, path, body.encode() if body.strip() else None, who or None)
         line, _, expected = response.partition("\n")
         assert (status, answer) == (int(line.split()[0]), json.loads(expected)), first
+    server.shutdown()
+    server.server_close()

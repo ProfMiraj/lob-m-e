@@ -1,10 +1,10 @@
-"""The HTTP service of the ops layer (T32): the approval queue on /ops-api. Contract: docs/ops-api.md.
+"""The HTTP service of the ops layer (T32, T36): the approval queue on /ops-api, and the order routes on /api.
 
-Standard library only. A person proves who they are with a token, and the token's
-name is the actor. Without a configured token, every route but health is closed.
-One request for each connection, with limits on size, time and connections.
+Contract: docs/ops-api.md. Standard library only. A person proves who they are with a token. The token's
+name is the actor, and its account is the only one that an order route uses. Without a configured token,
+every route but health is closed. One request for each connection, with limits on size, time and connections.
 
-    LOB_OPS_DB=queue.sqlite3 LOB_OPS_TOKENS=alice:<token>,bob:<token> python -m lob_ops.service
+    LOB_OPS_DB=queue.sqlite3 LOB_OPS_TOKENS=alice:<token>:2,bob:<token> python -m lob_ops.service
 """
 from __future__ import annotations
 

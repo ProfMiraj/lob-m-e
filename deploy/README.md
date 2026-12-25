@@ -55,13 +55,17 @@ Anybody who reaches the site can send orders for any account, because orders nee
 
 ## People who use the approval queue
 
-The ops service is closed until `LOB_OPS_TOKENS` is set in `.env`. An approval needs two people, so it needs two tokens or more:
+The ops service is closed until `LOB_OPS_TOKENS` is set in `.env`. This setting also has the people who trade through the order routes of the service. An approval needs two people, so it needs two tokens or more:
 
 1. Make one token for each person: `openssl rand -hex 32`.
-2. Set `LOB_OPS_TOKENS=alice:<token>,bob:<token>` in `.env`. The name goes into the audit log.
+2. Set `LOB_OPS_TOKENS=alice:<token>:2,bob:<token>` in `.env`. The name goes into the audit log. The number is the account of a person who trades, from 0 to 9999. A person without a number can use the approval queue, but not the order routes. No page uses the order routes before #84 (T37), so until then you can leave the number out.
 3. `docker compose up -d ops`. A mistake in the setting stops the service: `docker compose logs ops` shows the number of the bad entry, never the token.
 
-To remove a person or to change a token, change the line and do step 3 again. What a removed person approved less than 15 minutes ago can still run. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
+An account belongs to one person for all time. The core keeps its orders and its position over a restart, so do not give the number to another person later.
+
+**The way back to an older version.** An ops service from before the order routes (T36) does not start with an account in the setting. Take the accounts out of the line first.
+
+To remove a person or to change a token, change the line and do step 3 again. What a removed person approved less than 15 minutes ago can still run. The open orders of a removed person stay in the core until somebody cancels them. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
 
 ## Stop
 
