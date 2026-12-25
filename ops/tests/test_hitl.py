@@ -482,7 +482,7 @@ def test_a_step_that_the_disk_did_not_confirm_is_failed_in_the_audit_log(audit, 
     with pytest.raises(OSError):
         q.execute(p.id, "alice")
     assert p.state == "approved" and gw.received == []
-    assert [(r["event"], r["outcome"]) for r in audit()][-2:] == [("executing", "ok"), ("executing", "failed")]
+    assert [(r["event"], r["outcome"]) for r in audit()[-2:]] == [("executing", "ok"), ("executing", "failed")]
     assert q.execute(p.id, "alice") == {"status": "accepted"} and len(gw.received) == 1
 
 
