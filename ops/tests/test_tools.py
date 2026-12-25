@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import resource
 import threading
 from pathlib import Path
 
@@ -213,6 +214,18 @@ def test_a_cut_audit_line_does_not_swallow_the_next_one(audit, tmp_path):
     tools.call(FakeBackend(), "replay_status", {}, "tester")
     records = tools.read_audit(10)
     assert records[0]["tool"] == "replay_status" and records[1] == {"unreadable": '{"event": "cut by a cra'}
+
+
+def test_a_line_that_the_disk_takes_only_in_part_is_an_error(audit, tmp_path):
+    tools._audit({"n": 1})
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, ((tmp_path / "audit.log").stat().st_size + 5, hard))  # a disk with 5 bytes
+    try:
+        with pytest.raises(OSError, match="not written completely"):
+            tools._audit({"n": 2})
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    assert tools.read_audit(5) == [{"unreadable": '{"n":'}, {"n": 1}]
 
 
 def test_read_audit_gives_the_last_records_newest_first(audit, monkeypatch):

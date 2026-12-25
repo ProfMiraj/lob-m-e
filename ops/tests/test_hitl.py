@@ -468,6 +468,24 @@ def test_a_failed_send_is_unknown_never_a_success(audit):
         q.execute(p.id, "alice")
 
 
+def test_a_step_that_the_disk_did_not_confirm_is_failed_in_the_audit_log(audit, monkeypatch):
+    gw = FakeGateway()
+    q = queue(gw)
+    p, fsync, broken = approved(q), hitl.tools.os.fsync, [1]
+
+    def fails_once(fd):
+        if broken:
+            broken.pop()
+            raise OSError(5, "Input/output error")
+        fsync(fd)
+    monkeypatch.setattr(hitl.tools.os, "fsync", fails_once)
+    with pytest.raises(OSError):
+        q.execute(p.id, "alice")
+    assert p.state == "approved" and gw.received == []
+    assert [(r["event"], r["outcome"]) for r in audit()][-2:] == [("executing", "ok"), ("executing", "failed")]
+    assert q.execute(p.id, "alice") == {"status": "accepted"} and len(gw.received) == 1
+
+
 def test_store_failure_changes_nothing_and_sends_nothing(audit, monkeypatch):
     def full(*a):
         raise sqlite3.OperationalError("database or disk is full")

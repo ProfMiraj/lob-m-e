@@ -305,9 +305,14 @@ A record of the queue has `kind` = `hitl`, `ts`, `event`, `actor`, `proposal`, `
 
 | `event` | Written | `outcome` |
 |---|---|---|
-| `drafted`, `edited`, `approved`, `rejected` | before the change is kept | `ok`, `denied` with `error`, or `failed` if the change could not be stored |
+| `drafted`, `edited`, `approved`, `rejected` | before the change is kept | `ok`, `denied` with `error`, or `failed` if the change could not be recorded |
 | `executing` | before the action is sent | `ok` or `failed` |
 | `executed` | after the answer, with `result` | `ok`, `unknown`, or `denied` if nothing was sent |
+
+A step that failed did not happen. Its `failed` line can follow an `ok` line of the same step. If the service
+stops between the two, or the log takes no more lines, the `ok` line stands alone. So the queue tells the
+state of a proposal, and the log tells who tried what. No action is sent without a line that the disk
+confirmed.
 
 **Each field has one type in every record**, also when somebody sent a value of another type:
 

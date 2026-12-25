@@ -160,12 +160,12 @@ class Queue:
         self.store.save(_number(p.id), asdict(p))
 
     def _record(self, event: str, actor: str, p: Proposal, **extra: Any) -> None:
-        """The audit line first, then the store. If the store fails, a second line says that the step failed."""
-        self._audit(event, actor, p, **extra)
+        """The audit line first, then the store. If one of them fails, a second line says that the step failed."""
         try:
+            self._audit(event, actor, p, **extra)
             self._save(p)
-        except Exception as e:
-            self._audit(event, actor, p, outcome="failed", error=f"not stored: {type(e).__name__}")
+        except Exception as e:  # also after an audit error: the line can be there, only not confirmed by the disk
+            self._audit(event, actor, p, outcome="failed", error=f"not recorded: {type(e).__name__}")
             raise
 
     def _commit(self, event: str, actor: str, p: Proposal, changes: dict, outcome: str = "ok", **extra: Any) -> None:
