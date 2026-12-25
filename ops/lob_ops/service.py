@@ -26,7 +26,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-from lob_ops import drafter, hitl, retrieval, tools
+from lob_ops import drafter, hitl, retrieval, strict_json, tools
 from lob_ops.core_http import DeadlineReader
 from lob_ops.gateway import CoreGateway
 from lob_ops.store import Store
@@ -77,18 +77,6 @@ class ApiError(Exception):
 
 def _invalid(message: str) -> ApiError:
     return ApiError(400, "invalid_request", message)
-
-
-def _strict_json(data: bytes) -> Any:
-    def fields(pairs: list) -> dict:
-        if len(dict(pairs)) != len(pairs):
-            raise ValueError("a field appears two times")
-        return dict(pairs)
-
-    def constant(name: str) -> None:
-        raise ValueError(f"{name} is not JSON")
-
-    return json.loads(data.decode("utf-8"), object_pairs_hook=fields, parse_constant=constant)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -252,8 +240,8 @@ class Handler(BaseHTTPRequestHandler):
             raise _invalid("the body did not arrive in time") from None
         self._unread = False
         try:
-            body = _strict_json(data) if data or required else {}
-        except (ValueError, RecursionError):
+            body = strict_json.loads(data) if data or required else {}
+        except ValueError:
             body = None
         if len(data) != size or not isinstance(body, dict):
             raise _invalid("the body must be one JSON object, with each field one time")

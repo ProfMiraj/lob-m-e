@@ -10,6 +10,8 @@ import json
 import sqlite3
 import threading
 
+from lob_ops import strict_json
+
 
 class Store:
     def __init__(self, path: str = ":memory:"):
@@ -30,7 +32,7 @@ class Store:
 
     def save(self, n: int, body: dict) -> None:
         with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO proposals VALUES (?, ?)", (n, json.dumps(body)))
+            self._db.execute("INSERT OR REPLACE INTO proposals VALUES (?, ?)", (n, strict_json.dumps(body)))
 
     def take_model_call(self, day: str, limit: int) -> bool:
         """Count one call to the model, before it is made. False: the day has no call left."""

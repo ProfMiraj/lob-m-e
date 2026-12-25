@@ -216,12 +216,13 @@ class Queue:
     def draft(self, trigger: dict, proposer: str = "drafter") -> Proposal:
         """trigger: title, summary, optional query (docs), order_id (events), action."""
         proposer = _who(proposer)
-        action = copy.deepcopy(trigger.get("action"))  # checked here; the drafter never gets it
+        action = trigger.get("action")  # checked here; the drafter never gets it
         try:
             _check_action(action)
         except InvalidAction as e:
             self._audit("drafted", proposer, None, outcome="denied", error=str(e), action=action)
             raise
+        action = copy.deepcopy(action)  # after the check: a copy of a value that is nested deep can fail
         evidence: dict = {"citations": [], "low_confidence": True, "events": []}
         if self.index and trigger.get("query"):
             res = self.index.search(trigger["query"])
@@ -249,13 +250,12 @@ class Queue:
                 self._deny("edited", actor, p, "an edit needs a human")
             if p.state != "drafted":
                 self._deny("edited", actor, p, f"cannot edit a {p.state} proposal")
-            action = copy.deepcopy(action)
             try:
                 _check_action(action)
             except InvalidAction as e:
                 self._audit("edited", actor, p, outcome="denied", error=str(e), attempted=action)
                 raise
-            self._commit("edited", actor, p, {"action": action, "editors": p.editors + [actor]},
+            self._commit("edited", actor, p, {"action": copy.deepcopy(action), "editors": p.editors + [actor]},
                          digest=_digest(action))
             return p
 

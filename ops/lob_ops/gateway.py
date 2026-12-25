@@ -8,9 +8,9 @@ One request, never a retry. The result says what is certain:
 from __future__ import annotations
 
 import http.client
-import json
 import urllib.parse
 
+from lob_ops import strict_json
 from lob_ops.core_http import ask, check_url
 
 MAX_REPLY_BYTES = 64 * 1024
@@ -37,8 +37,8 @@ class CoreGateway:
 
 def _result(status: int, body: bytes, order_id: int) -> dict:
     try:
-        answer = json.loads(body)
-    except (ValueError, RecursionError):
+        answer = strict_json.loads(body)
+    except ValueError:
         answer = None
     if not isinstance(answer, dict):
         answer = {}

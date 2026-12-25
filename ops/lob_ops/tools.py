@@ -17,6 +17,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from lob_ops import strict_json
 from lob_ops.core_http import ask, check_url
 
 ALLOWED_TOOLS = ("get_book", "explain_reject", "search_events", "replay_status", "benchmark_summary")
@@ -67,7 +68,7 @@ class HttpBackend:
                            MAX_REPLY_BYTES)
         if status != 200:
             raise ValueError(f"the core answered {path} with status {status}")
-        return json.loads(body.decode("utf-8"))
+        return strict_json.loads(body)
 
     def book(self, symbol: str, depth: int) -> dict:
         return self._get(f"/book/{urllib.parse.quote(symbol, safe='')}", {"depth": depth})
@@ -250,11 +251,12 @@ def call(backend: Backend, tool: str, args: dict | None = None, actor: str = "un
         raise ToolError(f"unexpected arguments for {tool}: {sorted(map(str, set(args) - set(SCHEMAS[tool])))}")
     try:
         result = TOOLS[tool](backend, args)
+        size = len(strict_json.dumps(result))
     except ToolError as e:
         _audit({**rec, "outcome": "invalid", "error": str(e)})
         raise
     except Exception as e:
         _audit({**rec, "outcome": "error", "error": f"{type(e).__name__}: {e}"})
         raise
-    _audit({**rec, "outcome": "ok", "result_bytes": len(json.dumps(result, default=str))})
+    _audit({**rec, "outcome": "ok", "result_bytes": size})
     return result

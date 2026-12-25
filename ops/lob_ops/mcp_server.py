@@ -13,7 +13,7 @@ import os
 import sys
 from typing import IO, Any
 
-from lob_ops import tools
+from lob_ops import strict_json, tools
 
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -56,8 +56,8 @@ def serve(backend: tools.Backend, inp: IO[str], out: IO[str], actor: str = "mcp-
         if not line.strip():
             continue
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
+            msg = strict_json.loads(line)
+        except ValueError:
             reply: dict | None = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
         else:
             reply = handle(msg, backend, actor)

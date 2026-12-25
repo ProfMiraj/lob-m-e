@@ -140,6 +140,15 @@ def test_mcp_malformed_requests_audited_and_server_survives(audit):
     assert [r["outcome"] for r in audit()] == ["denied", "denied"]
 
 
+def test_mcp_reads_only_strict_json(audit):
+    lines = ['{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_book", "arguments": {"symbol": NaN}}}',
+             "[" * 100_000, '{"jsonrpc": "2.0", "id": 3, "method": "ping"}']
+    out = io.StringIO()
+    mcp_server.serve(FakeBackend(), io.StringIO("\n".join(lines)), out)
+    replies = [json.loads(l) for l in out.getvalue().splitlines()]
+    assert [r["error"]["code"] for r in replies[:2]] == [-32700, -32700] and replies[2]["result"] == {}
+
+
 def test_oversized_args_audit_line_is_capped(audit):
     with pytest.raises(tools.ToolError):
         tools.call(FakeBackend(), "get_book", {"symbol": "X" * 5_000_000}, actor="tester")

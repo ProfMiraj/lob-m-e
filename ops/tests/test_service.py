@@ -23,6 +23,10 @@ ORDER = {"symbol": "DEMO", "account": 3, "client_id": 1, "side": "buy", "type": 
          "price": "1.00", "quantity": 5}
 
 
+def not_json(name):
+    raise AssertionError(f"a browser cannot read {name}")
+
+
 class Client:
     def __init__(self, server):
         self.address, self.queue = server.server_address, server.queue
@@ -37,7 +41,7 @@ class Client:
             body = json.dumps(body).encode()
         conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
-        answer = json.loads(resp.read())
+        answer = json.loads(resp.read(), parse_constant=not_json)
         conn.close()
         return resp.status, answer, resp.headers
 
@@ -214,6 +218,17 @@ def test_nothing_is_proposed_when_the_core_is_down(audit):
     server.server_close()
 
 
+def test_a_number_that_is_not_json_never_gets_from_the_core_into_a_proposal(api, core):
+    core.events[0]["price"] = float("inf")  # the stand-in then sends Infinity
+    status, answer, _ = api("POST", "/ops-api/proposals", {**INCIDENT, "order_id": 1})
+    assert (status, answer["error"]) == (503, "core_unavailable") and api.queue.list() == []
+    core.fault = (200, b'{"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1, "price": 1e999}]}')
+    p = api.propose()
+    api("POST", f"/ops-api/proposals/{p['id']}/decision", {"approve": True, "digest": p["digest"]}, "bob")
+    result = api("POST", f"/ops-api/proposals/{p['id']}/execute")[1]["result"]
+    assert result["status"] == "unknown" and "reports" not in result
+
+
 # Strict bodies
 
 @pytest.mark.parametrize("body", [
@@ -224,6 +239,8 @@ def test_nothing_is_proposed_when_the_core_is_down(audit):
     {**INCIDENT, "order_id": "1"}, {**INCIDENT, "order_id": 1.0}, {**INCIDENT, "order_id": True},
     {**INCIDENT, "order_id": -1}, {**INCIDENT, "order_id": 1 << 53}, {**INCIDENT, "order_id": None},
     b'{"title": "t", "summary": "s", "order_id": NaN}',
+    b'{"title": "t", "summary": "s", "action": {"name": "x", "args": 1e999}}',  # Python reads it as Infinity
+    b'{"title": "t", "summary": "s", "action": ' + b"[" * 600 + b"]" * 600 + b"}",
     b'{"title": "t", "summary": "s", "order_id": ' + b"9" * 5000 + b"}",
     {**INCIDENT, "action": "cancel"}, {**INCIDENT, "action": {"name": "halt", "args": {}}},
     {**INCIDENT, "action": {**CANCEL, "override": True}},
@@ -240,7 +257,8 @@ def test_a_wrong_proposal_body_is_refused(api, body):
 def test_wrong_bodies_of_the_other_routes_are_refused(api):
     p = api.propose()
     path, digest = f"/ops-api/proposals/{p['id']}", p["digest"]
-    for step, body in [("edit", {}), ("edit", {"action": CANCEL, "x": 1}), ("edit", {"action": []}), ("edit", b""),
+    for step, body in [("edit", {}), ("edit", {"action": CANCEL, "x": 1}), ("edit", {"action": []}), ("edit", b""), ("edit", b'{"action": -1e999}'),
+                       ("edit", b'{"action": ' + b"[" * 600 + b"]" * 600 + b"}"),
                        ("decision", {"approve": True}), ("decision", {"approve": 1, "digest": digest}),
                        ("decision", {"approve": "true", "digest": digest}), ("decision", {"approve": True, "digest": 5}),
                        ("decision", {"approve": True, "digest": digest, "force": True}),
