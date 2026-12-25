@@ -34,7 +34,7 @@ def test_the_conclusion_the_rule_and_the_limits_are_the_words_of_the_report():
     intro, *sections = summary["text"].split("\n## ")
     report = (bs.FOLDER / summary["file"]).read_text()
     assert report.startswith(intro) and "no gain shows in any mix" in intro
-    assert [s.splitlines()[0] for s in sections] == ["Verdicts", "Decision rule", "Limits"]
+    assert [s.splitlines()[0] for s in sections] == list(bs.SECTIONS)
     for section in sections:
         assert f"\n## {section}\n## " in report
 

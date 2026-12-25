@@ -70,6 +70,10 @@ button.act, .panel button.act {
 button.act:hover { border-color: var(--info); }
 button.act:disabled, .panel button.act:disabled { color: var(--stale); border-color: var(--line); cursor: default; }
 
+/* /benchmarks (T24): the file and the book, then right-aligned figures. */
+.figures { grid-column: 1 / -1; }
+.figures th:nth-child(n+3), .figures td:nth-child(n+3) { text-align: right; }
+
 /* /design (T24): document picker and the rendered design record. */
 .panel button { font: inherit; color: var(--dim); background: none; border: 0; padding: 0; cursor: pointer; }
 .panel button:hover { color: var(--fg); }
