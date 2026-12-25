@@ -468,7 +468,7 @@ void stop_keeps_the_answers_on_their_way() {
   constexpr ClientOrderId kOrders = 100;
   constexpr int kReads = 400;  // about 19 kB for each answer: more than the kernel holds for a client
   Core core("late");
-  Client late(core.server.port(), 4096);
+  Client late(core.server.port(), 16384);  // less than the answers of the orders
   std::string all;
   for (ClientOrderId i = 0; i < kOrders; ++i) all += load_order(0, i);
   for (int i = 0; i < kReads; ++i) all += request("GET", "/events?limit=1000");
