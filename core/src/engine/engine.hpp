@@ -36,19 +36,18 @@ using Book = MapBook;
 inline Book make_book(const Instrument&) { return {}; }
 using State = snapshot::State;
 #endif
-// What an order's owner is told, derived from one event. A Trade gives two, aggressor first.
+// What an account is told, derived from one event. A Trade gives two, aggressor first.
 enum class ReportKind : std::uint8_t { Accepted, Rejected, Fill, Cancelled, Amended, Expired };
 struct ExecutionReport {
   ReportKind kind;
   Sequence sequence;        // of the command that caused it
-  AccountId account;        // the order's owner; the requester if the command names an order
-                            // that does not rest
-  ClientOrderId client_id;  // 0 when a cancel or amend names an order the core no longer holds
+  AccountId account;        // the order's owner; for a reject, the account that sent the command
+  ClientOrderId client_id;  // 0 when a cancel or amend names no resting order of its account
   OrderId order_id;
   PriceTicks price;    // Fill: the trade price. Accepted, Amended: the order's price. Else 0
   Quantity quantity;   // Fill: lots traded. Accepted, Amended: the order's total. Cancelled,
                        // Expired: lots taken off the book. Rejected: 0
-  Quantity remaining;  // lots the order still has open after the event
+  Quantity remaining;  // lots the order still has open after the event; UnknownOrder: 0
   RejectReason reason;  // Rejected, or SelfTradePrevention on an STP cancel; zero otherwise
   bool operator==(const ExecutionReport&) const = default;
 };

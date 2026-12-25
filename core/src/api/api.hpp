@@ -31,9 +31,10 @@ inline constexpr std::size_t kMaxList = 1000;    // orders in one answer: the ne
 // makes the core hold it.
 inline constexpr std::size_t kMaxBenchmarks = 250'000;
 inline constexpr std::chrono::milliseconds kReportTimeout{2000};
-// Orders need no login, so these two bound what one client can make the core keep. Each order
-// command adds records to the log and, for a new order, a client id to the gateway; an account that
-// trades adds an entry to the risk state, to the read model and to each snapshot (design-doc/02 7).
+// The core has no login (the pages send their orders to the ops service, which has one), so these
+// two bound what one client can make the core keep. Each order command adds records to the log and,
+// for a new order, a client id to the gateway; an account that trades adds an entry to the risk
+// state, to the read model and to each snapshot (design-doc/02 7).
 // shortcut: one limit for all clients together, so one of them can use it up; give each client its
 // own when requests carry a login.
 inline constexpr int kOrdersPerSecond = 50;

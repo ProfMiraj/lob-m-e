@@ -120,7 +120,8 @@ struct RiskState {
 // The core's command paths (design-doc/02 4 steps 7-12): risk checks, then the book operation,
 // then the risk state updated from the events it appended, all with the command's sequence. A
 // failed check appends one OrderRejected and changes nothing. A halt stops new orders and
-// amends; cancels pass.
+// amends; cancels pass. An amend of an order of another account skips the risk checks: their
+// answer would tell that the order rests, and amend_order rejects it UnknownOrder (T40).
 template <OrderBook B>
 void submit(B& book, RiskState& risk, const Instrument& ins, const NewOrder& c, OrderId id,
             std::vector<Event>& out) {
@@ -136,7 +137,7 @@ void submit(B& book, RiskState& risk, const Instrument& ins, const NewOrder& c, 
 template <OrderBook B>
 void submit(B& book, RiskState& risk, const Instrument& ins, const AmendOrder& c,
             OrderId last_id, std::vector<Event>& out) {
-  if (const Order* o = book.find(c.order_id)) {
+  if (const Order* o = book.find(c.order_id); o && o->account == c.account) {
     if (const auto why = risk.check(ins, *o, c)) {
       const EventHeader h{kEventSchemaVersion, c.sequence, c.ingress_ns};
       out.push_back(OrderRejected{h, o->id, o->client_id, o->account, *why});

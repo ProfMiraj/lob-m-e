@@ -489,7 +489,6 @@ Response Api::command(const C& c) {
   std::vector<std::string> mine;
   RejectReason rejected{};
   for (const engine::ExecutionReport& x : *reports) {
-    // The command's own reject, whoever gets its report: an amend's can go to the order's owner.
     if (x.kind == engine::ReportKind::Rejected) rejected = x.reason;
     // Another account's report is for its owner only.
     if (x.account == c.account) mine.push_back(report(instrument_, x));
@@ -498,9 +497,7 @@ Response Api::command(const C& c) {
   int status = 200;
   if (rejected != RejectReason{}) {
     status = rejected == RejectReason::UnknownOrder ? 404 : 422;
-    o.str("error", reason_name(rejected))
-        .str("message", mine.empty() ? "rejected by the core"
-                                     : "rejected by the core; see reports");
+    o.str("error", reason_name(rejected)).str("message", "rejected by the core; see reports");
   }
   return reply(status, o.num("sequence", seq).raw("reports", array(mine)).done());
 }

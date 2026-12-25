@@ -48,20 +48,22 @@ void match(B& book, const NewOrder& c, OrderId id, std::vector<Event>& out) {
   execute(book, o, {kEventSchemaVersion, c.sequence, c.ingress_ns}, out);
 }
 
-// Cancel and amend act only on a resting order. Any other id is rejected AlreadyTerminal if it
-// was issued (ids 1..last_id, issued densely by the engine: an issued id that is not resting has
-// reached a terminal state), UnknownOrder otherwise. Price and quantity validity, and risk on the
-// new values, are the caller's checks (lob::submit, risk.hpp, T06), as for match.
+// Cancel and amend act only on a resting order of the command's own account (T40). A resting order
+// of another account is rejected UnknownOrder, as an id that was never issued. An issued id
+// (1..last_id, issued densely by the engine) that is not resting has reached a terminal state: it
+// is AlreadyTerminal for every account. Price and quantity validity, and risk on the new values,
+// are the caller's checks (lob::submit, risk.hpp, T06), as for match.
 namespace detail {
 template <OrderBook B, class C>
 const Order* target(const B& book, const C& c, OrderId last_id, std::vector<Event>& out) {
-  // Account ownership (c.account against the order's account) goes here: decision pending.
-  if (const Order* o = book.find(c.order_id)) return o;
-  const bool issued = c.order_id != 0 && c.order_id <= last_id;
-  // client_id 0: the order is no longer held, so there is none to report.
+  const Order* o = book.find(c.order_id);
+  if (o && o->account == c.account) return o;
+  const bool terminal = !o && c.order_id != 0 && c.order_id <= last_id;
+  // client_id 0: the order is no longer held, or it is not the account's to see.
   out.push_back(OrderRejected{{kEventSchemaVersion, c.sequence, c.ingress_ns}, c.order_id, 0,
                               c.account,
-                              issued ? RejectReason::AlreadyTerminal : RejectReason::UnknownOrder});
+                              terminal ? RejectReason::AlreadyTerminal
+                                       : RejectReason::UnknownOrder});
   return nullptr;
 }
 }  // namespace detail
