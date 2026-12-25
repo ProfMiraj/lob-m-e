@@ -47,7 +47,7 @@ The ops service is closed until `LOB_OPS_TOKENS` is set in `.env`. An approval n
 2. Set `LOB_OPS_TOKENS=alice:<token>,bob:<token>` in `.env`. The name goes into the audit log.
 3. `docker compose up -d ops`. A mistake in the setting stops the service: `docker compose logs ops` shows the number of the bad entry, never the token.
 
-To remove a person or to change a token, change the line and do step 3 again. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
+To remove a person or to change a token, change the line and do step 3 again. What a removed person approved less than 15 minutes ago can still run. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
 
 ## Stop
 
