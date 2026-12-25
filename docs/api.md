@@ -678,6 +678,10 @@ refuses before the gateway, for example malformed JSON or an unknown route, is n
 metrics name a reason as the core does (`InvalidTick`), not as the `error` code does
 (`invalid_tick`). A client that has the answer to its command finds the command in the metrics.
 
+Each of the two latency summaries has the quantiles 0.5, 0.99, 0.999 and 1, which is the maximum.
+`lob_start_timestamp_seconds` is the time when the process began to count. Another value than before
+means a restart: the counters and the summaries began again at zero.
+
 After the orders, the amend and the cancels above:
 
 ```request
@@ -699,6 +703,7 @@ lob_rejects_total{source="gateway",reason="Overload"} 0
 lob_rate_limited_total 0
 lob_ring_depth 0
 lob_receipt_to_report_seconds_count 8
+# TYPE lob_start_timestamp_seconds gauge
 lob_last_sequence 8
 lob_resting_orders 1
 ```

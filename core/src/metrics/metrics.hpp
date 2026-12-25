@@ -45,5 +45,6 @@ class Metrics {
   std::array<Counter, kReasons> gateway_rejects_{};
   Counter rate_limited_{0};
   std::atomic<std::int64_t> last_overload_ns_{0};
+  const std::int64_t start_ns_ = gateway::now_ns();
 };
 }  // namespace lob::metrics

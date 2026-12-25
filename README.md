@@ -35,10 +35,11 @@ again with the address, undefined-behaviour and thread sanitizers.
 | One order goes from the gateway to its execution report, and no report leaves before the log commit | `core/tests/test_engine.cpp` |
 | The metrics text of the core is valid Prometheus text. It counts rejects by reason and shows the ring depth and the latency, one value for each command | `core/tests/test_metrics.cpp` |
 | The API handler for `GET /metrics` gives this text, and the API counts each request that the gateway refuses (called in the test, without a server) | `core/tests/test_api.cpp` |
-| A running `lob_core` gives its metrics on `GET /metrics` and logs JSON lines without secrets. The health check reads the metrics correctly, also after a crash and a restart | `core/tests/metrics_scrape.sh` |
-| The health check raises a state for old data, overload, a disk that is 90% full and an old backup | `ops/tests/test_health.py` |
+| A running `lob_core` gives its metrics on `GET /metrics` and logs JSON lines without secrets. The health check asks it over HTTP and is right, also after a crash and a restart, and when the core is down | `core/tests/metrics_scrape.sh` |
+| The health check raises a state for a core that is down, too slow or gives a bad answer, for old data, overload, a disk that is 90% full and an old backup | `ops/tests/test_health.py` |
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
+| The page `/` shows the live latency of the core with its count and since when. Without data or samples, with old numbers and after a restart of the core it says so (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx` |
 | The page `/trade` shows the reason of a reject word for word, takes its working orders from the backend after each command, sends at most one command for a double click or a held key, and offers no retry when a result is not known (tested with a stand-in server) | `frontend/src/pages/Trade.test.tsx` |
 | The page `/replay` shows the live hash next to the replay hash, with `MATCH` or `MISMATCH` (tested with a stand-in server) | `frontend/src/pages/Replay.test.tsx` |
 | The page `/benchmarks` puts the hardware, the compiler, the method and the commit next to the numbers (tested with a stand-in server). Its data file is a copy of the committed results | `frontend/src/pages/Benchmarks.test.tsx`, `research/test_benchmark_summary.py` |
@@ -207,7 +208,7 @@ service (#32) exist: they say so, and they never show sample numbers.
 
 | Route | Purpose |
 |---|---|
-| `/` | Overview: core and feed status, best bid/ask, recent trades (latency pending: T28) |
+| `/` | Overview: core and feed status, best bid/ask, recent trades, live latency |
 | `/book` | Depth ladder, best 20 levels per side; recent trades (no queue view: the planned API does not serve it) |
 | `/trade` | Order entry, amend and cancel; working orders, fills and reject reasons |
 | `/replay` | Run a replay; the live hash next to the replay hash of each run |

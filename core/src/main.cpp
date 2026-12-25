@@ -11,16 +11,13 @@
 // another process has the event log.
 #include <pthread.h>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 #include "api/api.hpp"
@@ -29,6 +26,7 @@
 #include "log/recovery.hpp"
 #include "metrics/log.hpp"
 #include "metrics/metrics.hpp"
+#include "metrics/overload_log.hpp"
 #include "server/http.hpp"
 #include "server/server.hpp"
 namespace {
@@ -37,52 +35,6 @@ std::string env(const char* name, const char* otherwise) {
   const char* value = std::getenv(name);
   return value && *value ? value : otherwise;
 }
-
-// Looks once a second, and a last time when it is destroyed, and logs overload as it starts and
-// clears. Overload starts with an Overload reject. It clears after a second without one in which
-// the ring is not full: clients that wait for room send nothing new, but the core has not caught up.
-class OverloadLog {
- public:
-  OverloadLog(const lob::metrics::Metrics& m, const lob::gateway::CommandRing& ring,
-              const lob::engine::Stats& stats)
-      : m_(m), ring_(ring), stats_(stats), thread_([this] { run(); }) {}
-  ~OverloadLog() {
-    {
-      const std::lock_guard<std::mutex> lock(mu_);
-      stop_ = true;
-    }
-    cv_.notify_one();
-    thread_.join();
-  }
-
- private:
-  void run() {
-    std::uint64_t overloads = m_.overloads();
-    bool overloaded = false, last = false;
-    std::unique_lock<std::mutex> lock(mu_);
-    while (!last) {
-      last = cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; });
-      const std::uint64_t seen = m_.overloads();
-      const bool full = ring_.size() >= ring_.capacity();
-      if ((seen > overloads || (overloaded && full)) != overloaded) {
-        overloaded = !overloaded;
-        lob::logjson::write(overloaded ? "warn" : "info", overloaded ? "overload" : "overload_cleared",
-                            {{"overload_rejects", static_cast<std::int64_t>(seen)},
-                             {"ring_depth", static_cast<std::int64_t>(ring_.size())},
-                             {"last_sequence", static_cast<std::int64_t>(stats_.last_sequence)}});
-      }
-      overloads = seen;
-    }
-  }
-
-  const lob::metrics::Metrics& m_;
-  const lob::gateway::CommandRing& ring_;
-  const lob::engine::Stats& stats_;
-  std::mutex mu_;
-  std::condition_variable cv_;
-  bool stop_ = false;
-  std::thread thread_;  // last: starts after every member it reads
-};
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -161,7 +113,7 @@ int main(int argc, char** argv) {
     lob::logjson::write(
         "info", "started",
         {{"version", lob::kVersion}, {"symbol", ins.symbol}, {"event_log", log.string()}});
-    const OverloadLog overload(metrics, *ring, engine.stats());
+    const lob::metrics::OverloadLog overload(metrics, *ring, engine.stats());
     const std::string address = env("LOB_LISTEN", "127.0.0.1:8080");
     int sig = 0;
     {

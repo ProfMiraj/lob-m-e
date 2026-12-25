@@ -117,6 +117,11 @@ void a_killed_core_goes_on() {
   const prom::Text counted = scrape(first.port());
   CHECK(prom::value(counted, "lob_reports_total", accepted) == 1);
   CHECK(prom::value(counted, "lob_last_sequence") == 1);
+  const std::string latency = "lob_receipt_to_report_seconds";  // one value: that of the order
+  CHECK(prom::value(counted, latency, {}, "_count") == 1);
+  CHECK(prom::value(counted, latency, {}, "_sum") > 0);
+  CHECK(prom::value(counted, latency, {{"quantile", "1"}}) >=
+        prom::value(counted, latency, {}, "_sum"));
   CHECK(first.stop(SIGKILL) == 128 + SIGKILL);
 
   Process second;

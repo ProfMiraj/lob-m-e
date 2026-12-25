@@ -16,6 +16,17 @@ def error(code, message="rejected by the gateway; no sequence was used"):
     return {"error": code, "message": message}
 
 
+def answer(body, status=200, **headers):
+    """For the fixture serve (conftest.py): this one answer to each request."""
+    def reply(handler):
+        handler.send_response(status)
+        for name, value in headers.items():
+            handler.send_header(name, value)
+        handler.end_headers()
+        handler.wfile.write(body)
+    return reply
+
+
 def refusal(what, accepted, given):
     """The answer to a command that never reaches the core, or None."""
     if set(given) - set(accepted):
