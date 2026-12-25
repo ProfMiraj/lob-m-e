@@ -22,7 +22,7 @@ The labelled query set is `lob_ops/eval/retrieval_queries.json`; the published s
 
 ## HTTP service: approval queue (T32) and order routes (T36)
 
-The approval queue: a person proposes an action, another person approves it, and the service sends it to the core as a normal client. The order routes: a person with an account sends, reads, changes and cancels the orders of this account, and no other orders. The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md). No page uses the order routes before #84 (T37).
+The approval queue: a person proposes an action, another person approves it, and the service sends it to the core as a normal client. The order routes: a person with an account sends, reads, changes and cancels the orders of this account, and no other orders, with at most 10 order commands in any second for each person (T38). The contract, the states and the behaviour after a crash are in [`docs/ops-api.md`](../docs/ops-api.md). No page uses the order routes before #84 (T37).
 
 | File | Part |
 |---|---|
