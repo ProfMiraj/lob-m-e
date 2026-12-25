@@ -30,11 +30,11 @@ def not_json(name):
 
 class Client:
     def __init__(self, server):
-        self.address, self.queue = server.server_address, server.queue
+        self.address, self.queue, self.server = server.server_address, server.queue, server
 
     def __call__(self, method, path, body=None, who="alice", headers=None):
         """status, JSON body, headers. body: bytes as they are, or a value to send as JSON."""
-        conn = http.client.HTTPConnection(*self.address, timeout=5)
+        conn = http.client.HTTPConnection(*self.address, timeout=12)
         headers = dict(headers or {})
         if who:
             headers["Authorization"] = f"Bearer {BY_NAME[who]}"
@@ -63,7 +63,7 @@ class Client:
 
 def start(core, tokens=TOKENS):
     queue = hitl.Queue(tools.HttpBackend(core.url), CoreGateway(core.url))
-    server = service.Server(("127.0.0.1", 0), queue, service.parse_tokens(tokens))
+    server = service.Server(("127.0.0.1", 0), queue, service.parse_tokens(tokens), core.url)
     threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     return server
 

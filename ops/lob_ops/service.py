@@ -23,11 +23,12 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-from lob_ops import drafter, hitl, retrieval, strict_json, tools
+from lob_ops import drafter, hitl, orders, retrieval, strict_json, tools
 from lob_ops.core_http import DeadlineReader
 from lob_ops.gateway import CoreGateway
 from lob_ops.store import Store
@@ -114,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error(_invalid("the request is not valid HTTP"))
 
     def do_GET(self) -> None:
-        self._unread = False
+        self._unread = (self.headers.get_all("Content-Length") not in (None, ["0"]) or "Transfer-Encoding" in self.headers)
         self._answer()
 
     def do_POST(self) -> None:
@@ -137,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
             at = traceback.extract_tb(e.__traceback__)[-1]
             log.error("%s failed: %s at %s:%s", self.command, type(e).__name__, os.path.basename(at.filename), at.lineno)
             self._send_error(ApiError(500, "internal_error",
-                                      "the request failed; read the proposal again before you repeat it"))
+                                      "the request failed; read the proposal or the open orders again before you repeat it"))
         else:
             self._send(status, payload)
 
@@ -174,8 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if self.headers.defects:
             raise _invalid("the request is not valid HTTP")
-        if self.command == "GET" and (self.headers.get_all("Content-Length") not in (None, ["0"])
-                                      or "Transfer-Encoding" in self.headers):
+        if self.command == "GET" and self._unread:
             raise _invalid("a GET has no body")
         if path == "/ops-api/health":
             self._check(query, "GET")
@@ -185,6 +185,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/ops-api/me":
             self._check(query, "GET")
             return 200, {"actor": actor, "account": self.server.people[actor][1]}
+        if path in ("/api/orders", "/api/position"):
+            return self._order_route(path, query, self.server.people[actor][1])
         if path == "/ops-api/audit":
             self._check("", "GET")
             return 200, {"records": tools.read_audit(self._limit(query))}
@@ -210,6 +212,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise _invalid("approve must be true or false, and digest a string")
             queue.decide(pid, actor, body["approve"], body["digest"])
         return 200, queue.view(pid)
+
+    def _order_route(self, path: str, query: str, account: int | None) -> tuple[int, dict]:
+        """The account comes only from the token, so a request that names one is refused."""
+        self._check("", *(("GET", "POST") if path == "/api/orders" else ("GET",)))
+        if account is None:
+            raise ApiError(403, "no_account", "this person has no account, so no orders and no position")
+        fields = self._object(orders.MAX_BODY) if self.command == "POST" else {}
+        params = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        if "account" in fields or "account" in dict(params):
+            raise ApiError(400, "unknown_field", "the account comes from the token, so a request must not name one")
+        if query:
+            raise _invalid("the route takes no query parameter")
+        if any(isinstance(value, (dict, list)) for value in fields.values()):
+            raise _invalid("a field must be a string or an integer")
+        if self.command == "GET":
+            return orders.read(self.server.core_url, path.removeprefix("/api"), account)
+        return orders.new(self.server.core_url, account, fields)
 
     def _check(self, query: str, *methods: str) -> None:
         if self.command not in methods:
@@ -243,25 +262,30 @@ class Handler(BaseHTTPRequestHandler):
             raise _invalid(f"the only query parameter is limit, from 1 to {AUDIT_LIMIT}")
         return int(match[1])
 
-    def _body(self, required: tuple, optional: tuple) -> dict:
-        """The JSON object of a POST. Its length is checked before one byte of it is read."""
+    def _object(self, limit: int, empty: bool = False) -> dict:
+        """The JSON object of a body. Its length is checked before one byte of it is read. empty: no body is {}."""
         lengths = self.headers.get_all("Content-Length") or []
         if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,18}", lengths[0]):
-            raise _invalid("a POST needs one Content-Length and no Transfer-Encoding")
+            raise _invalid(f"a {self.command} needs one Content-Length and no Transfer-Encoding")
         size = int(lengths[0])
-        if size > MAX_BODY:
-            raise ApiError(413, "body_too_large", f"the body is over {MAX_BODY} bytes")
+        if size > limit:
+            raise ApiError(413, "body_too_large", f"the body is over {limit} bytes")
         try:
             data = self.rfile.read(size)
         except OSError:
             raise _invalid("the body did not arrive in time") from None
         self._unread = False
         try:
-            body = strict_json.loads(data) if data or required else {}
+            body = strict_json.loads(data) if data or not empty else {}
         except ValueError:
             body = None
         if len(data) != size or not isinstance(body, dict):
             raise _invalid("the body must be one JSON object, with each field one time")
+        return body
+
+    def _body(self, required: tuple, optional: tuple) -> dict:
+        """The body of a POST to the approval queue."""
+        body = self._object(MAX_BODY, empty=not required)
         if not set(required) <= set(body) <= {*required, *optional}:
             raise _invalid(f"required fields: {', '.join(required) or 'none'}; optional: {', '.join(optional) or 'none'}")
         return body
@@ -284,8 +308,9 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     request_queue_size = 32
 
-    def __init__(self, address: tuple[str, int], queue: hitl.Queue, people: dict[str, tuple[bytes, int | None]]):
-        self.queue, self.people = queue, people
+    def __init__(self, address: tuple[str, int], queue: hitl.Queue, people: dict[str, tuple[bytes, int | None]],
+                 core_url: str):
+        self.queue, self.people, self.core_url = queue, people, core_url
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._counts: Counter[str] = Counter()
         self._counts_lock, self._logged_at = threading.Lock(), time.monotonic()
@@ -366,7 +391,7 @@ def main() -> None:
         store = Store(env["LOB_OPS_DB"])
         queue = hitl.Queue(tools.HttpBackend(core_url), gateway, retrieval.Index(retrieval.load_corpus()),
                            drafter.from_env(store), store)
-        server = Server((listen[1], int(listen[2])), queue, people)
+        server = Server((listen[1], int(listen[2])), queue, people, core_url)
     except (ValueError, OSError, sqlite3.Error) as e:
         sys.exit(f"lob-ops cannot start: {e}")
 
