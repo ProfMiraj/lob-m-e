@@ -16,7 +16,7 @@ function inline(text: string): ReactNode[] {
     if (m.index > last) out.push(text.slice(last, m.index));
     const k = out.length;
     if (m[1] !== undefined) out.push(<code key={k}>{m[1]}</code>);
-    else if (m[2] !== undefined) out.push(<strong key={k}>{m[2]}</strong>);
+    else if (m[2] !== undefined) out.push(<strong key={k}>{inline(m[2])}</strong>);
     else out.push(/^https?:\/\//.test(m[4]) ? <a key={k} href={m[4]}>{m[3]}</a> : m[3]);
     last = m.index + m[0].length;
   }

@@ -25,3 +25,9 @@ it('nests indented list items under the item above, with their wrapped lines', (
   expect(kids).toEqual(['child a wraps on', 'child b']);
   expect(top[1].textContent).toBe('top two');
 });
+
+it('renders code inside bold text', () => {
+  const { container } = render(<Markdown text={'- **`fsync`**: slow'} />);
+  expect(container.querySelector('strong > code')?.textContent).toBe('fsync');
+  expect(container.textContent).toBe('fsync: slow');
+});
