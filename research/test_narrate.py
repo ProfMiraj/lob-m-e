@@ -11,6 +11,8 @@ import pytest
 import narrate
 
 NAMES = ("p50_ns", "p90_ns", "p99_ns", "p99_9_ns", "max_ns", "throughput_cmds_per_s")
+CLAIMS = r"\b(alpha|predict\w*|forecast\w*|expect\w*|profit\w*|p&l|pnl|returns?|signals?|outperform\w*" \
+         r"|strateg\w*|will|would|likely|future)\b"
 
 
 def section(base, reps=(200, 100, 300)):
@@ -97,9 +99,7 @@ def test_no_alpha_or_prediction_claim(files):
     text = narrate.narrate(list(files.values()))
     assert narrate.SCOPE in text
     prose = uncited(text, files).replace(narrate.SCOPE, "")
-    claims = r"\b(alpha|predict\w*|forecast\w*|expect\w*|profit\w*|p&l|pnl|returns?|signals?|outperform\w*" \
-             r"|strateg\w*|will|would|likely|future)\b"
-    assert re.findall(claims, prose, flags=re.I) == []
+    assert re.findall(CLAIMS, prose, flags=re.I) == []
 
 
 def test_spread_cites_the_lowest_and_highest_repetition(files):

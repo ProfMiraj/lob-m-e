@@ -1,0 +1,14 @@
+{
+  "log": "./lob-replay-71070/seed1.log",
+  "snapshot": null,
+  "start_record": 0,
+  "records": 1245,
+  "first_sequence": 1,
+  "last_sequence": 1000,
+  "trades": 122,
+  "replay_hash": "c816cfa9ece302e4",
+  "live_hash": "c816cfa9ece302e4",
+  "match": true,
+  "duration_us": 547,
+  "git_sha": "c8b3a52ad59988dd9af785c21470b99442091424"
+}
