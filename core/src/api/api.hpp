@@ -36,17 +36,19 @@ struct Response {
   std::string body;  // JSON
 };
 
-// What the API reads, derived from the engine's committed events: never the book itself.
-// on_report and on_batch run on the matching thread (the engine's sinks); the rest on API
-// threads. One mutex guards it all. The T16 Publisher is touched only on the matching thread
-// (its contract); API threads read a copy that the matching thread updates with each diff.
+// What the API reads, derived from the engine's committed events: never the engine's book.
+// on_batch runs on one thread, the Feed's (feed.hpp); the rest on API threads. The matching thread
+// takes neither of the two locks. mu_ is held only for short steps: what a batch changed, one
+// account, the diffs a reader has not seen. view_mu_ is for the whole book: a reader can hold it for
+// as long as a large book takes, and that holds up other readers of the book, but no report.
 class ReadModel {
  public:
   // Starts from what recovery rebuilt (T12, recovery::Recovered); the defaults are a new log's.
   // Build it before the engine takes the state.
   explicit ReadModel(const snapshot::State& s = {}, const std::vector<Trade>& last_trades = {});
-  void on_report(const engine::ExecutionReport& r);
-  void on_batch(const std::vector<Event>& events);
+  // One batch of the engine: its events, and the reports that wait() gives out.
+  void on_batch(const std::vector<Event>& events,
+                const std::vector<engine::ExecutionReport>& reports = {});
 
   // Before command s is pushed: keep its reports for wait(). forget(s) if the push fails.
   void expect(Sequence s);
@@ -55,7 +57,16 @@ class ReadModel {
   // Either way s is forgotten.
   std::optional<std::vector<engine::ExecutionReport>> wait(Sequence s,
                                                            std::chrono::milliseconds timeout);
-  md::Snapshot snapshot() const;
+  // f(book) on the whole book and the tape as of the last diff, without a copy of them.
+  template <class F>
+  auto read_book(F f) const {
+    const std::lock_guard lock(view_mu_);
+    catch_up();
+    return f(std::as_const(view_));
+  }
+  md::Snapshot snapshot() const {
+    return read_book([](const md::Snapshot& s) { return s; });
+  }
   Quantity position(AccountId a) const;  // signed lots from trades: + long, - short
   Sequence committed() const;            // the last command whose batch is reported
   Sequence market_data_sequence() const;
@@ -64,15 +75,25 @@ class ReadModel {
   std::optional<std::vector<md::Diff>> diffs_after(Sequence s) const;
 
  private:
+  std::vector<md::Diff> after(Sequence s) const;  // the diffs after s, which diffs_ must hold
+  void catch_up() const;                          // with view_mu_: view_ takes the diffs it lacks
+  void trim() const;                              // with mu_: drops the diffs nobody needs
+
+  md::Publisher publisher_;  // on_batch's thread only
+
   mutable std::mutex mu_;
   std::condition_variable done_;
-  md::Publisher publisher_;  // matching thread only
-  md::Snapshot view_;        // the publisher's state, as of its last diff
-  std::deque<md::Diff> diffs_;
+  // The last kDiffBuffer diffs, and any older one that view_ has not taken yet.
+  mutable std::deque<md::Diff> diffs_;
+  Sequence sequence_{0};              // of the last diff
+  mutable Sequence view_sequence_{0};  // view_ holds the diffs up to this one, or a reader adds them
   std::unordered_map<OrderId, AccountId> accounts_;  // open orders: a Trade names only ids
   std::map<AccountId, Quantity> positions_;
   std::map<Sequence, std::vector<engine::ExecutionReport>> waiting_;
   Sequence committed_{0};
+
+  mutable std::mutex view_mu_;  // before mu_, where both are held
+  mutable md::Snapshot view_;   // the publisher's state as of view_sequence_
 };
 
 class Api {

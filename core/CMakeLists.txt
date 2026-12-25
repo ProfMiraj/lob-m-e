@@ -50,7 +50,7 @@ add_library(lob_engine STATIC src/engine/engine.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
 # API edge (T17): routes, JSON and the read model, with no transport (part 2 adds the server).
 # Matching, book and risk never link it (design-doc/02 2).
-add_library(lob_api STATIC src/api/json.cpp src/api/api.cpp)
+add_library(lob_api STATIC src/api/json.cpp src/api/feed.cpp src/api/api.cpp)
 target_link_libraries(lob_api PUBLIC lob_engine)
 add_executable(lob_core src/main.cpp)
 target_link_libraries(lob_core PRIVATE lob_api)

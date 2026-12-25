@@ -69,7 +69,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
 | 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T17 part 2. |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
-| 504 | `report_timeout` | The command is in the ring and will be processed, but its report did not arrive within 2 seconds. The body has its `sequence`. A retry with the same `client_id` gets `duplicate_client_order_id`. |
+| 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice, and `duplicate_client_order_id` means that the core has the first one. |
 
 Rules for every client, the ops service included (from the security review of T32, #52):
 
@@ -324,8 +324,9 @@ POST /orders
 
 ## Book, trades and position
 
-These routes read a copy of the market state that the matching thread updates after each batch
-is in the log. They never touch the book itself. `sequence` is the market data sequence of the
+These routes read a copy of the market state that takes up each batch after it is in the log. They
+never touch the engine's book, and the matching thread never waits for them. A read shows the effect
+of every command that was answered before it. `sequence` is the market data sequence of the
 WebSocket messages below, so a reader can match a `GET` with the stream.
 
 ### GET /book/{symbol}?depth=

@@ -139,19 +139,19 @@ ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_tr
   // before the restart is past the log's last command: from there, a client never sees the
   // sequence go down, which would make it drop new diffs as old ones.
   publisher_ = md::Publisher(resting, last_trades, s.sequence);
+  sequence_ = view_sequence_ = s.sequence;
   view_ = publisher_.snapshot();
 }
 
-void ReadModel::on_report(const engine::ExecutionReport& r) {
-  const std::lock_guard lock(mu_);
-  if (const auto it = waiting_.find(r.sequence); it != waiting_.end()) it->second.push_back(r);
-}
-
-void ReadModel::on_batch(const std::vector<Event>& events) {
+void ReadModel::on_batch(const std::vector<Event>& events,
+                         const std::vector<engine::ExecutionReport>& reports) {
   for (const Event& e : events) publisher_.apply(e);
   std::optional<md::Diff> diff = publisher_.flush();  // one diff per batch: between commands
+  bool view_is_behind = false;
   {
     const std::lock_guard lock(mu_);
+    for (const engine::ExecutionReport& r : reports)
+      if (const auto it = waiting_.find(r.sequence); it != waiting_.end()) it->second.push_back(r);
     for (const Event& e : events) {
       if (const auto* a = std::get_if<OrderAccepted>(&e)) {
         accounts_.emplace(a->order.id, a->order.account);
@@ -168,15 +168,43 @@ void ReadModel::on_batch(const std::vector<Event>& events) {
       }
     }
     if (diff) {
-      view_.state.apply(*diff);  // a client that applies every diff equals the publisher (T16)
-      view_.sequence = diff->sequence;
+      sequence_ = diff->sequence;
       diffs_.push_back(std::move(*diff));
-      if (diffs_.size() > kDiffBuffer) diffs_.pop_front();
+      trim();
+      view_is_behind = diffs_.size() > kDiffBuffer;
     }
     if (!events.empty())
       committed_ = std::visit([](const auto& x) { return x.header.sequence; }, events.back());
   }
   done_.notify_all();
+  // No reader of the book for kDiffBuffer diffs. A reader that has the lock now does it itself.
+  if (view_is_behind)
+    if (const std::unique_lock lock(view_mu_, std::try_to_lock); lock) catch_up();
+}
+
+std::vector<md::Diff> ReadModel::after(Sequence s) const {
+  if (s == sequence_) return {};
+  const auto skip = static_cast<std::ptrdiff_t>(s + 1 - diffs_.front().sequence);
+  return {std::next(diffs_.begin(), skip), diffs_.end()};
+}
+
+void ReadModel::trim() const {
+  while (diffs_.size() > kDiffBuffer && diffs_.front().sequence <= view_sequence_)
+    diffs_.pop_front();
+}
+
+void ReadModel::catch_up() const {
+  std::vector<md::Diff> missing;
+  {
+    const std::lock_guard lock(mu_);
+    missing = after(view_.sequence);
+    view_sequence_ = sequence_;
+    trim();
+  }
+  for (const md::Diff& d : missing) {
+    view_.state.apply(d);  // a client that applies every diff equals the publisher (T16)
+    view_.sequence = d.sequence;
+  }
 }
 
 void ReadModel::expect(Sequence s) {
@@ -198,11 +226,6 @@ std::optional<std::vector<engine::ExecutionReport>> ReadModel::wait(
   return std::move(node.mapped());
 }
 
-md::Snapshot ReadModel::snapshot() const {
-  const std::lock_guard lock(mu_);
-  return view_;
-}
-
 Quantity ReadModel::position(AccountId a) const {
   const std::lock_guard lock(mu_);
   const auto it = positions_.find(a);
@@ -216,16 +239,15 @@ Sequence ReadModel::committed() const {
 
 Sequence ReadModel::market_data_sequence() const {
   const std::lock_guard lock(mu_);
-  return view_.sequence;
+  return sequence_;
 }
 
 std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
   const std::lock_guard lock(mu_);
-  if (s == view_.sequence) return std::vector<md::Diff>{};
   // The buffer is empty until the first diff after a start.
-  if (s > view_.sequence || diffs_.empty() || s + 1 < diffs_.front().sequence) return std::nullopt;
-  const auto skip = static_cast<std::ptrdiff_t>(s + 1 - diffs_.front().sequence);
-  return std::vector<md::Diff>(std::next(diffs_.begin(), skip), diffs_.end());
+  if (s > sequence_ || (s < sequence_ && (diffs_.empty() || s + 1 < diffs_.front().sequence)))
+    return std::nullopt;
+  return after(s);
 }
 
 // ---- Api
@@ -306,8 +328,8 @@ Response Api::command(const C& c) {
   if (!reports)
     return reply(504, Object()
                           .str("error", "report_timeout")
-                          .str("message", "the command is in the ring; its report did not arrive "
-                                          "in time")
+                          .str("message", "no report in time: the result is not known; a client_id "
+                                          "never executes twice")
                           .num("sequence", seq)
                           .done());
   std::vector<std::string> mine;
@@ -367,25 +389,25 @@ Response Api::book(const Request& r, std::string_view symbol) {
     if (!d || *d < 1 || *d > 1000) throw Error(400, "invalid_value", "depth must be from 1 to 1000");
     depth = *d;
   }
-  const md::Snapshot s = model_.snapshot();
-  return reply(200, Object()
-                        .str("symbol", symbol)
-                        .num("sequence", s.sequence)
-                        .raw("bids", levels(instrument_, s.state.bids.rbegin(),
-                                            s.state.bids.rend(), depth))
-                        .raw("asks", levels(instrument_, s.state.asks.begin(),
-                                            s.state.asks.end(), depth))
-                        .done());
+  return reply(200, model_.read_book([&](const md::Snapshot& s) {
+    return Object()
+        .str("symbol", symbol)
+        .num("sequence", s.sequence)
+        .raw("bids", levels(instrument_, s.state.bids.rbegin(), s.state.bids.rend(), depth))
+        .raw("asks", levels(instrument_, s.state.asks.begin(), s.state.asks.end(), depth))
+        .done();
+  }));
 }
 
 Response Api::trades(const Request& r, std::string_view) {
   parse_query(r.query, {});
-  const md::Snapshot s = model_.snapshot();
-  return reply(200, Object()
-                        .str("symbol", instrument_.symbol)
-                        .num("sequence", s.sequence)
-                        .raw("trades", tape(instrument_, s.state.tape))
-                        .done());
+  return reply(200, model_.read_book([&](const md::Snapshot& s) {
+    return Object()
+        .str("symbol", instrument_.symbol)
+        .num("sequence", s.sequence)
+        .raw("trades", tape(instrument_, s.state.tape))
+        .done();
+  }));
 }
 
 Response Api::position(const Request& r, std::string_view) {
@@ -395,6 +417,7 @@ Response Api::position(const Request& r, std::string_view) {
 
 Response Api::metrics(const Request& r, std::string_view) {
   parse_query(r.query, {});
+  const Sequence committed = model_.committed();  // first, so it is never past `submitted`
   Sequence submitted = 0;
   std::uint64_t rejects = 0, overloads = 0;
   {
@@ -405,7 +428,7 @@ Response Api::metrics(const Request& r, std::string_view) {
   }
   return reply(200, Object()
                         .num("submitted_sequence", submitted)
-                        .num("committed_sequence", model_.committed())
+                        .num("committed_sequence", committed)
                         .num("market_data_sequence", model_.market_data_sequence())
                         .num("gateway_rejects", rejects)
                         .num("overload_rejects", overloads)

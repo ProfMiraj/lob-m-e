@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 #include "api/api.hpp"
+#include "api/feed.hpp"
 #include "engine/engine.hpp"
 #include "log/recovery.hpp"
 int main() {
@@ -34,11 +35,13 @@ int main() {
     const auto start = std::chrono::steady_clock::now();
     auto recovered = lob::recovery::recover(log, snapshot);
     // The engine feeds the API's read model: reports back to the requests, events into market
-    // data. Declared before the engine, the model outlives it.
+    // data. Declared before the engine, the feed and the model outlive it.
     lob::api::ReadModel model(recovered.state, recovered.last_trades);
+    lob::api::Feed feed(
+        [&model](const lob::api::Feed::Batch& b) { model.on_batch(b.events, b.reports); });
     lob::engine::Engine engine(
-        ins, *ring, log, [&model](const lob::engine::ExecutionReport& r) { model.on_report(r); },
-        [&model](const std::vector<lob::Event>& e) { model.on_batch(e); },
+        ins, *ring, log, [&feed](const lob::engine::ExecutionReport& r) { feed.on_report(r); },
+        [&feed](const std::vector<lob::Event>& e) { feed.on_batch(e); },
         std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
     // The only producer. It goes on where the log ends.

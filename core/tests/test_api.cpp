@@ -4,8 +4,10 @@
 // part 2. Log files live in one temp directory, removed at exit.
 #include <unistd.h>
 #include <cstddef>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -17,6 +19,7 @@
 #include <variant>
 #include <vector>
 #include "api/api.hpp"
+#include "api/feed.hpp"
 #include "check.hpp"
 #include "log/recovery.hpp"
 #include "seeded_workload.hpp"
@@ -40,9 +43,9 @@ Instrument demo() {
   return {"DEMO", {1, 2}, 1, {1, 1'000'000}, {10'000, 100'000, 10'000'000'000, 1'000}};
 }
 
-// Recovery, ring, read model, API and engine, wired as lob_core wires them: a second Venue of the
-// same name is a restart on the first one's log, from its snapshot if there is one. Destroyed in
-// reverse: the engine drains into the model before the model goes.
+// Recovery, ring, read model, API, feed and engine, wired as lob_core wires them: a second Venue of
+// the same name is a restart on the first one's log, from its snapshot if there is one. Destroyed in
+// reverse: the engine drains into the feed and the feed into the model before the model goes.
 struct Venue {
   fs::path log, snap;
   recovery::Recovered recovered = recovery::recover(log, snap);
@@ -50,9 +53,10 @@ struct Venue {
   api::ReadModel model{recovered.state, recovered.last_trades};
   api::Api api{demo(), *ring, model,
                {recovered.last_sequence + 1, std::move(recovered.client_ids)}};
+  api::Feed feed{[this](const api::Feed::Batch& b) { model.on_batch(b.events, b.reports); }};
   engine::Engine engine{demo(), *ring, log,
-                        [this](const engine::ExecutionReport& r) { model.on_report(r); },
-                        [this](const std::vector<Event>& e) { model.on_batch(e); },
+                        [this](const engine::ExecutionReport& r) { feed.on_report(r); },
+                        [this](const std::vector<Event>& e) { feed.on_batch(e); },
                         std::move(recovered.state)};
   explicit Venue(const std::string& name)
       : log(tmp.path / name / "DEMO.log"), snap(tmp.path / name / "DEMO.snap") {}
@@ -328,8 +332,8 @@ void overload_and_timeout() {
   api::Api a(demo(), *ring, model, {}, std::chrono::milliseconds(20));
   const api::Response late = a.handle({"POST", "/orders", {}, order_body(1, 1)});
   CHECK(late.status == 504);
-  CHECK(late.body == R"({"error":"report_timeout","message":"the command is in the ring; its)"
-                     R"( report did not arrive in time","sequence":1})");
+  CHECK(late.body == R"({"error":"report_timeout","message":"no report in time: the result is not)"
+                     R"( known; a client_id never executes twice","sequence":1})");
   while (ring->try_push(NewOrder{})) {
   }
   CHECK(is_error(a.handle({"POST", "/orders", {}, order_body(1, 2)}), 503, "overload"));
@@ -361,6 +365,13 @@ void concurrent_clients() {
         ok[t] += r.status == 200 && only_mine;
       }
     });
+  // Meanwhile no answer of /metrics shows more commands committed than submitted.
+  for (long long submitted = 0, committed = 0; committed < kThreads * kOrders;) {
+    CHECK(std::sscanf(v.send("GET", "/metrics").body.c_str(),
+                      R"({"submitted_sequence":%lld,"committed_sequence":%lld,)", &submitted,
+                      &committed) == 2);
+    CHECK(committed <= submitted);
+  }
   for (std::thread& c : clients) c.join();
   for (const int n : ok) CHECK(n == kOrders);
   const std::string m = v.send("GET", "/metrics").body;
@@ -371,15 +382,77 @@ void concurrent_clients() {
   CHECK(sum == 0);
 }
 
+// Command s as one batch: a buy that rests alone at price s.
+void rest(api::ReadModel& m, Sequence s) {
+  const Order o{s, s, 1, Side::Buy, OrderType::Limit, TimeInForce::GoodTillCancelled,
+                static_cast<PriceTicks>(s), 1, 1, s, 0, OrderState::Accepted};
+  m.on_batch({OrderAccepted{{kEventSchemaVersion, s, 0}, o}},
+             {{engine::ReportKind::Accepted, s, 1, s, s, o.price, 1, 1, {}}});
+}
+
+// The matching thread never waits for the read model, so for no client and no server thread: with
+// the consumer of its batches stopped, it matches, logs and commits more commands than the ring
+// holds. When the consumer goes on, it gets every batch, in order.
+void matching_does_not_wait() {
+  const fs::path log = tmp.path / "nowait.log";
+  std::promise<void> go;
+  std::shared_future<void> wait = go.get_future().share();
+  std::vector<Sequence> reports, events;
+  constexpr Sequence kCommands = 5000;
+  auto ring = std::make_unique<gateway::CommandRing>();
+  static_assert(kCommands > gateway::CommandRing::capacity());
+  {
+    api::Feed feed([&](const api::Feed::Batch& b) {
+      wait.wait();
+      for (const auto& r : b.reports) reports.push_back(r.sequence);
+      for (const Event& e : b.events)
+        events.push_back(std::visit([](const auto& x) { return x.header.sequence; }, e));
+    });
+    engine::Engine engine(
+        demo(), *ring, log, [&](const engine::ExecutionReport& r) { feed.on_report(r); },
+        [&](const std::vector<Event>& e) { feed.on_batch(e); });
+    for (Sequence s = 1; s <= kCommands; ++s)  // rejected as unknown_order: one event each
+      while (!ring->try_push(CancelOrder{s, 0, 1, 9})) std::this_thread::yield();
+    engine.stop();  // returns only when every command is in the log
+    CHECK(eventlog::scan(log).last_sequence == kCommands);
+    CHECK(reports.empty());
+    go.set_value();
+  }
+  CHECK(reports.size() == kCommands && events == reports);
+  for (Sequence s = 1; s <= kCommands; ++s) CHECK(reports[s - 1] == s);
+}
+
+// A reader that holds the whole book for long, as the encoding of a snapshot of a large one does,
+// holds up no report and no counter. Afterwards the book has every change, also when there were
+// more than the diff buffer keeps.
+void a_book_reader_holds_up_no_report() {
+  api::ReadModel m;
+  const auto n = static_cast<Sequence>(3 * api::kDiffBuffer);
+  m.read_book([&](const md::Snapshot& s) {
+    CHECK(s.sequence == 0);
+    std::thread([&] {
+      for (Sequence i = 1; i <= n; ++i) {
+        m.expect(i);
+        rest(m, i);
+        CHECK(m.wait(i, std::chrono::seconds(10))->size() == 1);
+      }
+      CHECK(m.committed() == n && m.market_data_sequence() == n && m.position(1) == 0);
+      CHECK(m.diffs_after(n - 1)->size() == 1);
+    }).join();
+    CHECK(s.sequence == 0 && s.state.bids.empty());  // it saw one state all the time
+  });
+  const md::Snapshot now = m.snapshot();
+  CHECK(now.sequence == n && now.state.bids.size() == n);
+  rest(m, n + 1);
+  CHECK(!m.diffs_after(n - api::kDiffBuffer));  // the buffer is back at its size
+  CHECK(m.diffs_after(n + 1 - api::kDiffBuffer)->size() == api::kDiffBuffer);
+}
+
 // The read model keeps the last kDiffBuffer diffs; an older sequence needs a snapshot.
 void diff_buffer() {
   api::ReadModel m;
   const auto n = static_cast<Sequence>(api::kDiffBuffer + 10);
-  for (Sequence s = 1; s <= n; ++s) {
-    Order o{s, s, 1, Side::Buy, OrderType::Limit, TimeInForce::GoodTillCancelled,
-            static_cast<PriceTicks>(s), 1, 1, s, 0, OrderState::Accepted};
-    m.on_batch({OrderAccepted{{kEventSchemaVersion, s, 0}, o}});
-  }
+  for (Sequence s = 1; s <= n; ++s) rest(m, s);
   CHECK(m.committed() == n && m.market_data_sequence() == n);
   CHECK(!m.diffs_after(0));
   CHECK(!m.diffs_after(n - api::kDiffBuffer - 1));
@@ -570,6 +643,8 @@ int main() {
   body_limit();
   overload_and_timeout();
   concurrent_clients();
+  matching_does_not_wait();
+  a_book_reader_holds_up_no_report();
   diff_buffer();
   restart_keeps_the_market();
   orders_go_on_after_a_restart();
