@@ -205,7 +205,7 @@ def test(lob_core, folder):
         assert orders("nobody", "GET")[0] == 401
         for status, answer in (orders("bob", "DELETE", f"/{first}?symbol=DEMO"),
                                orders("bob", "PATCH", f"/{first}", price="99.40", quantity=3)):
-            assert (status, answer["error"]) == (404, "unknown_order"), (status, answer)
+            assert (status, answer.get("error")) == (404, "unknown_order"), (status, answer)
         assert open_orders() == before
         print("ok 4: bob can neither see, cancel nor amend the order of alice, and a request without a token gets a 401")
 
