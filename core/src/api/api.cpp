@@ -298,13 +298,14 @@ void ReadModel::catch_up() const {
   {
     const std::lock_guard lock(mu_);
     missing = after(view_.sequence);
-    view_sequence_ = sequence_;
-    trim();
   }
   for (const md::Diff& d : missing) {
     view_.state.apply(d);  // a client that applies every diff equals the publisher (T16)
     view_.sequence = d.sequence;
   }
+  const std::lock_guard lock(mu_);  // not earlier: without memory, the next reader needs the rest
+  view_sequence_ = view_.sequence;
+  trim();
 }
 
 void ReadModel::expect(Sequence s) {

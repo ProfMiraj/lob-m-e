@@ -115,7 +115,7 @@ class ReadModel {
   // The last kDiffBuffer diffs, and any older one that view_ has not taken yet.
   mutable std::deque<md::Diff> diffs_;
   Sequence sequence_{0};              // of the last diff
-  mutable Sequence view_sequence_{0};  // view_ has the diffs up to here, or its reader adds them
+  mutable Sequence view_sequence_{0};  // view_ has at least the diffs up to here
   std::unordered_map<OrderId, AccountId> accounts_;  // open orders: a Trade names only ids
   std::map<std::pair<AccountId, OrderId>, Order> orders_;  // the same orders; `state` is not kept
   std::map<AccountId, Quantity> positions_;
@@ -123,7 +123,7 @@ class ReadModel {
   Sequence committed_{0};
 
   mutable std::mutex view_mu_;  // before mu_, where both are held
-  mutable md::Snapshot view_;   // the publisher's state as of view_sequence_
+  mutable md::Snapshot view_;   // what the publisher had at its sequence
 
   mutable std::mutex tail_mu_;  // never held with another one
   EventTail tail_;

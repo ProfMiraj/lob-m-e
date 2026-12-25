@@ -194,15 +194,15 @@ void Server::accept_all() {
       w.thread.join();
       return true;
     });
-    Connection c(std::move(fd), stop_read_.get());
-    if (workers.size() >= limits_.connections) {
-      // Best effort: this thread cannot wait until the client has read it.
-      c.send(encode_response(too_many("too many connections; try again later"), false), 0ms);
-      c.finish(0ms);
-      continue;
-    }
-    Worker& w = workers.emplace_back();
     try {
+      Connection c(std::move(fd), stop_read_.get());
+      if (workers.size() >= limits_.connections) {
+        // Best effort: this thread cannot wait until the client has read it.
+        c.send(encode_response(too_many("too many connections; try again later"), false), 0ms);
+        c.finish(0ms);
+        continue;
+      }
+      Worker& w = workers.emplace_back();
       w.thread = std::thread([this, &w, c = std::move(c)]() mutable {
         try {
           requests(c);
@@ -211,8 +211,8 @@ void Server::accept_all() {
         }
         w.done = true;
       });
-    } catch (const std::system_error&) {  // no thread: the client sees the connection close
-      workers.pop_back();
+    } catch (const std::exception&) {  // no thread or no memory: the client sees the close
+      if (!workers.empty() && !workers.back().thread.joinable()) workers.pop_back();
     }
   }
   listen_ = Fd();
