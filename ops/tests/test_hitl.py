@@ -469,6 +469,18 @@ def test_result_survives_an_audit_failure_after_the_send(audit, tmp_path, monkey
     assert executed_lines(audit) == [("alice", "ok", None)]  # the owed line
 
 
+def test_an_id_in_the_audit_log_is_never_used_again(audit, tmp_path, monkeypatch):
+    q = on_disk(tmp_path / "q", FakeGateway())
+    monkeypatch.setattr(q.store, "save", lambda *a: 1 / 0)  # the audit line is written, and then it stops
+    with pytest.raises(ZeroDivisionError):
+        q.draft({**TRIGGER, "title": "first"})
+    q.store.close()
+    q = on_disk(tmp_path / "q", FakeGateway())
+    q.draft({**TRIGGER, "title": "second"})
+    drafts = [(r["proposal"], r["given"]["title"]) for r in audit() if r.get("event") == "drafted" and r["outcome"] == "ok"]
+    assert drafts == [("P1", "first"), ("P2", "second")]
+
+
 class SlowGateway(FakeGateway):
     """Each send waits until the test sets go[order_id]."""
 

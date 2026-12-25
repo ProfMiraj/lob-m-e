@@ -22,6 +22,7 @@ class Store:
         self._db.execute("PRAGMA synchronous=EXTRA")  # SQLite's setting for a power loss; no test cuts the power
         self._db.execute("BEGIN EXCLUSIVE")
         self._db.execute("CREATE TABLE IF NOT EXISTS proposals (n INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS numbers (n INTEGER PRIMARY KEY)")
         self._db.execute("CREATE TABLE IF NOT EXISTS model_calls (day TEXT PRIMARY KEY, n INTEGER NOT NULL)")
         self._db.execute("COMMIT")
 
@@ -29,6 +30,11 @@ class Store:
         """Every proposal, oldest first."""
         with self._lock:
             return [json.loads(body) for (body,) in self._db.execute("SELECT body FROM proposals ORDER BY n")]
+
+    def new_number(self) -> int:
+        """A number for a new proposal. No other proposal gets it, also if the service stops before it stores this one."""
+        with self._lock:
+            return self._db.execute("INSERT INTO numbers DEFAULT VALUES").lastrowid
 
     def save(self, n: int, body: dict) -> None:
         with self._lock:

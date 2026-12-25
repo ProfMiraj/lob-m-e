@@ -148,7 +148,6 @@ class Queue:
         self.proposals: dict[str, Proposal] = {}
         for body in self.store.load():
             self.proposals[body["id"]] = Proposal(**body)
-        self._ids = itertools.count(max((_number(pid) for pid in self.proposals), default=0) + 1)
         self._log_results()
 
     def _audit(self, event: str, actor: str, p: Proposal | None, pid: Any = None, **extra: Any) -> None:
@@ -238,7 +237,7 @@ class Queue:
         given = {"title": trigger["title"], "summary": trigger["summary"]}
         title, summary = self.drafter.write(dict(given), copy.deepcopy(evidence))
         with self._lock:
-            p = Proposal(f"P{next(self._ids)}", proposer, title, summary, action, evidence)
+            p = Proposal(f"P{self.store.new_number()}", proposer, title, summary, action, evidence)
             self._record("drafted", proposer, p, outcome="ok", citations=evidence["citations"], given=given,
                          text={"title": title, "summary": summary}, digest=_digest(action))
             self.proposals[p.id] = p
