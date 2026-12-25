@@ -61,7 +61,8 @@ void handshake() {
   const api::Response ok = answer(get + up + con + key + ver + end);
   CHECK(ok.status == 101 && ok.body.empty());
   CHECK(server::encode_response(ok, true) ==
-        "HTTP/1.1 101 \r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "HTTP/1.1 101 \r\nX-Content-Type-Options: nosniff\r\nUpgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
         "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n");
   for (const std::string& in :
        {get + end, get + con + key + ver + end, get + up + key + ver + end,

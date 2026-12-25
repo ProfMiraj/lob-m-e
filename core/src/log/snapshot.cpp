@@ -191,7 +191,9 @@ void write(const std::filesystem::path& file, const State& s, const eventlog::Wr
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
   std::filesystem::create_directories(dir);
   const std::filesystem::path tmp = file.string() + ".tmp";
-  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  // O_NOFOLLOW: a link that someone put there must not make this overwrite the file behind it.
+  const int fd =
+      ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) fail("open " + tmp.string());
   // A failure before the rename leaves the old snapshot as it was and removes the temp file.
   const auto abandon = [&](bool close_fd, const std::string& what) {

@@ -269,6 +269,10 @@ void one_lock_per_log() {
     eventlog::Writer(tmp.path / "locked" / "new.log", "DEMO");
     fs::rename(tmp.path / "locked" / "new.log", f);
     CHECK(throws<eventlog::Locked>([&] { eventlog::Lock second(f); }));
+    // For the owner only: a user who can open the lock file, also only to read, can take the lock.
+    for (const char* file : {"DEMO.log.lock", "DEMO.log"})
+      CHECK(fs::status(tmp.path / "locked" / file).permissions() ==
+            (fs::perms::owner_read | fs::perms::owner_write));
   }
   const eventlog::Lock again(f);
 }

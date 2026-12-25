@@ -15,7 +15,7 @@ namespace lob::server {
 // What one client, or all of them, can take from the process. Tests use shorter times.
 struct Limits {
   std::size_t connections = 128;  // one thread each; one more gets 503 and is closed
-  std::size_t websockets = 64;    // of these, so that the requests always have the rest
+  std::size_t websockets = 64;    // of these: they alone cannot take every place
   std::chrono::milliseconds request{10'000};   // from a request's first byte to its last
   std::chrono::milliseconds idle{60'000};      // between two requests
   std::chrono::milliseconds write{10'000};     // for one answer, or one tick's frames

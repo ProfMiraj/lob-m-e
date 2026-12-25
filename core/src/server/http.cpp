@@ -161,7 +161,9 @@ bool origin_allowed(const HttpRequest& r, std::string_view domain) {
 
 // The reason phrase is empty, which RFC 9112 4 allows: clients read the number.
 std::string encode_response(const api::Response& r, bool keep_alive, bool without_body) {
-  std::string out = "HTTP/1.1 " + std::to_string(r.status) + " \r\n";
+  // nosniff: a browser must take a body as the type it is sent as, never guess a page in it.
+  std::string out = "HTTP/1.1 " + std::to_string(r.status) +
+                    " \r\nX-Content-Type-Options: nosniff\r\n";
   for (const auto& [name, value] : r.headers) out += name + ": " + value + "\r\n";
   if (r.status != 101) {  // an upgrade has no body, and the connection goes on as a WebSocket
     out += "Content-Length: " + std::to_string(r.body.size()) + "\r\n";

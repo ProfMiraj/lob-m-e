@@ -281,12 +281,13 @@ void random_bytes() {
 void responses() {
   const api::Response ok{200, {{"Content-Type", "application/json"}}, "{}"};
   CHECK(server::encode_response(ok, true) ==
-        "HTTP/1.1 200 \r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+        "HTTP/1.1 200 \r\nX-Content-Type-Options: nosniff\r\nContent-Type: application/json\r\n"
+        "Content-Length: 2\r\n\r\n{}");
   CHECK(server::encode_response(ok, false).find("\r\nConnection: close\r\n") != std::string::npos);
   // The answer to HEAD has the length but no body: a body would be read as the next answer.
   CHECK(server::encode_response(ok, true, true).ends_with("Content-Length: 2\r\n\r\n"));
   CHECK(server::encode_response({101, {{"Upgrade", "websocket"}}, {}}, true) ==
-        "HTTP/1.1 101 \r\nUpgrade: websocket\r\n\r\n");
+        "HTTP/1.1 101 \r\nX-Content-Type-Options: nosniff\r\nUpgrade: websocket\r\n\r\n");
 }
 }  // namespace
 

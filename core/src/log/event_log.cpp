@@ -155,7 +155,7 @@ std::filesystem::path default_dir() {
 Lock::Lock(const std::filesystem::path& log) {
   if (log.has_parent_path()) std::filesystem::create_directories(log.parent_path());
   const std::string file = log.string() + ".lock";
-  fd_ = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  fd_ = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd_ < 0) fail("open " + file);
   if (::flock(fd_, LOCK_EX | LOCK_NB) == 0) return;
   const int err = errno;
@@ -185,7 +185,7 @@ Writer::Writer(const std::filesystem::path& file, std::string_view symbol) {
   }
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
   std::filesystem::create_directories(dir);
-  fd_ = ::open(file.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  fd_ = ::open(file.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
   if (fd_ < 0) fail("open " + file.string());
   if (!created) return;
   // A new file is durable only once its directory entry is.

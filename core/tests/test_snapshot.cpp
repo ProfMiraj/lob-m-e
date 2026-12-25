@@ -14,6 +14,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 #include "check.hpp"
 #include "log/snapshot.hpp"
@@ -155,6 +156,12 @@ void invalid_snapshot_rejected() {
   CHECK(e.s.book.size() > 0 && !fs::exists(good.string() + ".tmp"));
   CHECK(same(snapshot::read(good).state, e.s));
   const Bytes b = bytes(good);
+  // For the owner only, and never through a link that is in the place of the temp file.
+  CHECK(fs::status(good).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+  fs::create_symlink(good, tmp.path / "linked.snap.tmp");
+  CHECK(throws<std::system_error>(
+      [&] { snapshot::write(tmp.path / "linked.snap", e.s, e.log, 4); }));
+  CHECK(bytes(good) == b && !fs::exists(tmp.path / "linked.snap"));
 
   // Bad hash: a bit of the body, or of the hash itself.
   Bytes x = b;
