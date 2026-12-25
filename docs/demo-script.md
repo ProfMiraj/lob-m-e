@@ -247,7 +247,7 @@ In the browser:
 
    > "Alice proposed it, so she cannot approve it."
 
-4. Press **Forget token**, paste the token of bob and press **Use token**. Press `P1` in the queue, tick the box and press **Approve**, then **Execute action**. On the screen: `P1 · executed · accepted`, the answer of the engine, and the audit log with each step and each name.
+4. Press **Log out**, paste the token of bob and press **Use token**. Press `P1` in the queue, tick the box and press **Approve**, then **Execute action**. On the screen: `P1 · executed · accepted`, the answer of the engine, and the audit log with each step and each name.
 5. Press `2`. The ask side of the book is empty.
 
 > "The approval service has no way of its own into the book. It sent the same cancel that every client can send. If the engine says no, the answer is no."
