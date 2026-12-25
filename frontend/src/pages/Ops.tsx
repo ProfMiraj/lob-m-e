@@ -60,8 +60,8 @@ function Text({ label, by, given, text }: { label: string; by: string; given?: s
   if (given === undefined || given === text) return <tr><td>{label}</td><td className="text">{text}</td></tr>;
   return (
     <>
-      <tr><td>{label}, in the words of {by}</td><td className="text">{given}</td></tr>
-      <tr><td>{label}, changed by the service</td><td className="text">{text}</td></tr>
+      <tr><td className="text">{label}, in the words of {by}</td><td className="text">{given}</td></tr>
+      <tr><td className="text">{label}, changed by the service</td><td className="text">{text}</td></tr>
     </>
   );
 }
