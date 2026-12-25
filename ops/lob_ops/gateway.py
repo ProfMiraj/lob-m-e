@@ -11,6 +11,8 @@ import http.client
 import json
 import urllib.parse
 
+from lob_ops.core_http import ask, check_url
+
 MAX_REPLY_BYTES = 64 * 1024
 UNKNOWN = "The core gave no clear answer, so the action may have run. Check the order before you propose it again."
 
@@ -18,29 +20,19 @@ UNKNOWN = "The core gave no clear answer, so the action may have run. Check the 
 class CoreGateway:
     def __init__(self, base_url: str, symbol: str = "DEMO", timeout: float = 5.0):
         """timeout: more than the 2 seconds that the core itself waits for a report."""
-        self.url = urllib.parse.urlsplit(base_url)
-        self.port = self.url.port  # a bad port raises ValueError here, not at the first send
-        if self.url.scheme not in ("http", "https") or not self.url.hostname:
-            raise ValueError("the core URL must be http(s)://host[:port]")
-        self.symbol, self.timeout = symbol, timeout
+        check_url(base_url)
+        self.base_url, self.symbol, self.timeout = base_url, symbol, timeout
 
     def submit(self, command: dict) -> dict:
         if command["type"] != "cancel_order":
             raise ValueError("the core has no route for this command")
         order_id = int(command["order_id"])
         query = urllib.parse.urlencode({"symbol": self.symbol, "account": int(command["account"])})
-        # http.client, not urllib: it follows no redirect, uses no proxy setting and never sends a request again.
-        kind = http.client.HTTPSConnection if self.url.scheme == "https" else http.client.HTTPConnection
-        conn = kind(self.url.hostname, self.port, timeout=self.timeout)
         try:
-            conn.request("DELETE", f"{self.url.path.rstrip('/')}/orders/{order_id}?{query}")
-            resp = conn.getresponse()
-            body = resp.read(MAX_REPLY_BYTES)
+            status, body = ask("DELETE", self.base_url, f"/orders/{order_id}?{query}", self.timeout, MAX_REPLY_BYTES)
         except (OSError, http.client.HTTPException) as e:
             return {"status": "unknown", "reason": type(e).__name__, "message": UNKNOWN}
-        finally:
-            conn.close()
-        return _result(resp.status, body, order_id)
+        return _result(status, body, order_id)
 
 
 def _result(status: int, body: bytes, order_id: int) -> dict:

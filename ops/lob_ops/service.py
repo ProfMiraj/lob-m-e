@@ -23,11 +23,11 @@ import sys
 import threading
 import time
 import traceback
-import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from lob_ops import drafter, hitl, retrieval, tools
+from lob_ops.core_http import DeadlineReader
 from lob_ops.gateway import CoreGateway
 from lob_ops.store import Store
 
@@ -79,25 +79,6 @@ def _invalid(message: str) -> ApiError:
     return ApiError(400, "invalid_request", message)
 
 
-class _Request(io.RawIOBase):
-    """The bytes of one request, with one deadline and one size for all of it: a slow client loses its connection."""
-
-    def __init__(self, sock: socket.socket):
-        self._sock, self._end, self._left = sock, time.monotonic() + READ_SECONDS, MAX_REQUEST
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer: Any) -> int:
-        seconds = self._end - time.monotonic()
-        if seconds <= 0 or self._left <= 0:
-            raise TimeoutError
-        self._sock.settimeout(seconds)
-        n = self._sock.recv_into(memoryview(buffer)[:self._left])
-        self._left -= n
-        return n
-
-
 def _strict_json(data: bytes) -> Any:
     def fields(pairs: list) -> dict:
         if len(dict(pairs)) != len(pairs):
@@ -117,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
-        self.rfile = io.BufferedReader(_Request(self.connection))
+        self.rfile = io.BufferedReader(DeadlineReader(self.rfile, self.connection, READ_SECONDS, MAX_REQUEST))
         self._unread = True  # the request can have a body that nobody read
 
     def version_string(self) -> str:

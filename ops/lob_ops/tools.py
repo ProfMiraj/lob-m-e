@@ -14,9 +14,10 @@ import os
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Protocol
+
+from lob_ops.core_http import ask, check_url
 
 ALLOWED_TOOLS = ("get_book", "explain_reject", "search_events", "replay_status", "benchmark_summary")
 
@@ -57,18 +58,15 @@ class HttpBackend:
     """Backend over the core API (docs/api.md). GET only. Talks to the core directly, so the paths have no /api."""
 
     def __init__(self, base_url: str, timeout: float = 2.0):
-        if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
-            raise ValueError(f"core URL must be http(s): {base_url!r}")
-        self.base_url, self.timeout = base_url.rstrip("/"), timeout
+        check_url(base_url)
+        self.base_url, self.timeout = base_url, timeout
 
     def _get(self, path: str, params: dict | None = None) -> Any:
         q = {k: v for k, v in (params or {}).items() if v is not None}
-        url = f"{self.base_url}{path}" + (f"?{urllib.parse.urlencode(q)}" if q else "")
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            body = resp.read(MAX_REPLY_BYTES + 1)
-        if len(body) > MAX_REPLY_BYTES:
-            raise ValueError(f"the core's answer to {path} is over {MAX_REPLY_BYTES} bytes")
+        status, body = ask("GET", self.base_url, path + (f"?{urllib.parse.urlencode(q)}" if q else ""), self.timeout,
+                           MAX_REPLY_BYTES)
+        if status != 200:
+            raise ValueError(f"the core answered {path} with status {status}")
         return json.loads(body.decode("utf-8"))
 
     def book(self, symbol: str, depth: int) -> dict:

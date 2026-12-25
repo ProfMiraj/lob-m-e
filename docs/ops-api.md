@@ -326,7 +326,7 @@ a new approval.
 1. Write the audit line `executing`. If that fails, stop: nothing is sent.
 2. Store the proposal as `executed`, with the result `unknown` and the reason `interrupted`. If that
    fails, stop: nothing is sent.
-3. Send the command to the core, one time, and wait at most 5 seconds for each part of the answer.
+3. Send the command to the core, one time, and wait at most 5 seconds for the whole answer.
 4. Store the real result, then write the audit line `executed`.
 
 Two requests at the same time: the first one takes the approval in step 2, the second one gets 409.

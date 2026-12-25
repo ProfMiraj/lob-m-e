@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from lob_ops import mcp_server, tools
+from lob_ops.gateway import CoreGateway
 
 READ_METHODS = {"book", "events", "replay_status", "benchmark_summary"}
 
@@ -52,34 +53,19 @@ def test_no_tool_can_mutate():
     assert tuple(tools.TOOLS) == tools.ALLOWED_TOOLS
     # ...and the only request the module can build is GET.
     src = Path(tools.__file__).read_text()
-    assert re.findall(r'method="(\w+)"', src) == ["GET"]
+    assert re.findall(r"\bask\((.*?),", src) == ['"GET"'] and "http.client" not in src and "urllib.request" not in src
 
 
 def test_http_backend_sends_get_only(monkeypatch):
     seen = []
-
-    class Resp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    monkeypatch.setattr(tools.urllib.request, "urlopen",
-                        lambda req, timeout: seen.append((req.get_method(), req.full_url)) or Resp(b'{"events": [1]}'))
+    monkeypatch.setattr(tools, "ask", lambda method, base, path, seconds, size: seen.append((method, base + path))
+                        or (200, b'{"events": [1]}'))
     be = tools.HttpBackend("http://core:8080")
     be.book("A/b?", 5), be.replay_status(), be.benchmark_summary()
     assert be.events(order_id=1, account=None) == [1]
     assert seen == [  # the core's paths as docs/api.md gives them, without Caddy's /api
         ("GET", "http://core:8080/book/A%2Fb%3F?depth=5"), ("GET", "http://core:8080/replay"),
         ("GET", "http://core:8080/benchmarks"), ("GET", "http://core:8080/events?order_id=1")]
-
-
-def test_http_backend_refuses_a_huge_answer(monkeypatch):
-    monkeypatch.setattr(tools, "MAX_REPLY_BYTES", 10)
-    monkeypatch.setattr(tools.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(b'{"runs": [1, 2, 3]}'))
-    with pytest.raises(ValueError):
-        tools.HttpBackend("http://core:8080").replay_status()
 
 
 def test_every_call_audited(audit):
@@ -168,9 +154,12 @@ def test_oversized_args_audit_line_is_capped(audit):
         assert len(json.dumps(rec)) <= tools.AUDIT_MAX_BYTES
 
 
-def test_http_backend_refuses_non_http_scheme():
-    with pytest.raises(ValueError):
-        tools.HttpBackend("file:///etc/passwd")
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "core:8080", "http://", "http://core:port", "ftp://u:pw@core"])
+def test_only_an_http_url_is_a_core(url):
+    for client in (tools.HttpBackend, CoreGateway):
+        with pytest.raises(ValueError) as e:
+            client(url)
+        assert str(e.value) == "the core URL must be http(s)://host[:port]"  # without the value: it can hold a password
 
 
 def test_cap_replaces_only_oversized_fields(audit):

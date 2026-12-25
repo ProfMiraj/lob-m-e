@@ -30,6 +30,7 @@ A person proposes an action, another person approves it, and the service sends i
 | `lob_ops/hitl.py` | The queue: evidence, edit, approve or reject, execute, and one audit line for every step, refused ones included |
 | `lob_ops/store.py` | The queue on disk (SQLite) |
 | `lob_ops/gateway.py` | `DELETE /orders/{id}` on the core, one time, and what its answer means |
+| `lob_ops/core_http.py` | The one way to the core for the read tools and the gateway: no redirect, no proxy, no retry, one deadline |
 
 The core's own checks decide the result: no field or route skips one. The proposer, an editor and a machine name cannot approve. An approval counts for the digest that the person read, is good for 15 minutes and works one time.
 
