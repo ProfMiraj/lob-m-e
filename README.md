@@ -33,6 +33,10 @@ again with the address, undefined-behaviour and thread sanitizers.
 | On seeded runs, a replay of the log gives the same state hash as the live run | `core/tests/test_replay.cpp` |
 | After a kill under load, `lob_core` recovers, and no acknowledged order is lost | [`crash-recovery-drill.sh`](docs/runbooks/crash-recovery-drill.sh), `core/tests/test_recovery.cpp` |
 | One order goes from the gateway to its execution report, and no report leaves before the log commit | `core/tests/test_engine.cpp` |
+| The metrics text of the core is valid Prometheus text. It counts rejects by reason and shows the ring depth and the latency, one value for each command | `core/tests/test_metrics.cpp` |
+| The API handler for `GET /metrics` gives this text, and the API counts each request that the gateway refuses (called in the test, without a server) | `core/tests/test_api.cpp` |
+| `lob_core` writes its metrics to a file each second and logs JSON lines without secrets. The health check reads the metrics correctly, also after a crash and a restart | `core/tests/metrics_scrape.sh` |
+| The health check raises a state for old data, overload, a disk that is 90% full and an old backup | `ops/tests/test_health.py` |
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
@@ -79,7 +83,7 @@ values above. The decision rule and the limits are in the
 |---|---|
 | The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
 | A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
-| Metrics and structured logs of the core | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
+| A web address for the metrics. `GET /metrics` has its handler, but it needs the server. Until then the counters of a running `lob_core` stay at zero | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
 | The engine and the ops service in their containers: both images are placeholders | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) for the engine |
 | The approval page | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |

@@ -231,9 +231,13 @@ std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
 // ---- Api
 
 Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
+         lob::metrics::Metrics& metrics, const engine::Stats& stats,
          std::chrono::milliseconds report_timeout)
     : instrument_(std::move(instrument)),
+      ring_(ring),
       model_(model),
+      metrics_(metrics),
+      stats_(stats),
       timeout_(report_timeout),
       gateway_(instrument_, ring) {}
 
@@ -297,7 +301,7 @@ Response Api::command(const C& c) {
     if (const auto why = gateway_.submit(c)) {
       model_.forget(seq);
       const bool overload = *why == RejectReason::Overload;
-      ++(overload ? overload_rejects_ : gateway_rejects_);
+      metrics_.on_gateway_reject(*why, gateway::now_ns());
       throw Error(overload ? 503 : 400, reason_name(*why),
                   "rejected by the gateway; no sequence was used");
     }
@@ -393,21 +397,9 @@ Response Api::position(const Request& r, std::string_view) {
 
 Response Api::metrics(const Request& r, std::string_view) {
   parse_query(r.query, {});
-  Sequence submitted = 0;
-  std::uint64_t rejects = 0, overloads = 0;
-  {
-    const std::lock_guard lock(producer_);
-    submitted = gateway_.next_sequence() - 1;
-    rejects = gateway_rejects_;
-    overloads = overload_rejects_;
-  }
-  return reply(200, Object()
-                        .num("submitted_sequence", submitted)
-                        .num("committed_sequence", model_.committed())
-                        .num("market_data_sequence", model_.market_data_sequence())
-                        .num("gateway_rejects", rejects)
-                        .num("overload_rejects", overloads)
-                        .done());
+  return {200,
+          {{"Content-Type", "text/plain; version=0.0.4; charset=utf-8"}},
+          metrics_.render(ring_.size(), ring_.capacity(), stats_, gateway::now_ns())};
 }
 
 Response Api::health(const Request& r, std::string_view) {

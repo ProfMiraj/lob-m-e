@@ -8,12 +8,14 @@ sequencing, overload reject) and the ring, like any other client's.
 process. Part 2 adds the server: HTTP, WebSocket framing, the listen address and the container
 health probe.
 
-**The examples are tests.** Every `request`, `response` and `ws-*` block in this file runs in
+**The examples are tests.** Every `request`, `response*` and `ws-*` block in this file runs in
 `core/tests/test_api.cpp`, in document order, against a fresh engine with the `DEMO` instrument
 (tick 0.01, price band 0.01 to 10000.00). The test sends each request as written and compares the
 status and the body (JSON whitespace ignored) with the block that follows. If the code or this
 file changes and they no longer agree, `ctest` fails. `{version}` stands for the build's version
-string.
+string. The body of `GET /metrics` changes with time, so its block is a `response-lines` block: the
+status, the `Content-Type`, then some of the body's lines. The test looks for each line as written,
+in this order, and checks that the whole body is valid Prometheus text.
 
 ## Conventions
 
@@ -21,7 +23,7 @@ string.
   (for example `https://host/api/book/DEMO`), and the WebSocket has the prefix `/ws`. Part 2
   makes Caddy strip the prefix (`handle_path`), so core serves these paths as written.
 - **JSON.** Every response is JSON (`Content-Type: application/json`), compact, with no
-  trailing newline.
+  trailing newline. The one exception is the text of `GET /metrics`.
 - **Request bodies.** One flat JSON object of at most 4096 bytes. A field is a string or an
   integer. Strings are printable ASCII without escapes. Integers are whole numbers from
   -9007199254740991 to 9007199254740991 (2^53 - 1, exact in a JavaScript number); a fraction or
@@ -455,25 +457,38 @@ An id the engine issued that is no longer resting gets 422 `already_terminal`.
 
 ## Metrics
 
-`GET /metrics` gives the API's counters. No query parameters. T28 owns the full metric set
-(latency histograms, rejects by reason, ring depth).
+`GET /metrics` gives the core's metrics as Prometheus text (format 0.0.4). No query parameters. The
+`# HELP` line of each metric says what it is. The definitions and their limits, the latencies
+included, are in design-doc/02 section 10.
 
-| Field | Meaning |
-|---|---|
-| `submitted_sequence` | the last sequence the gateway gave a command |
-| `committed_sequence` | the last command whose batch is in the log and whose reports are out |
-| `market_data_sequence` | the last market data diff |
-| `gateway_rejects` | order commands the gateway refused, overload not included |
-| `overload_rejects` | order commands refused because the ring was full |
+An order command that the gateway refuses counts in `lob_rejects_total` with `source="gateway"`.
+These are the 400 answers with a gateway reason and the 503 `overload` (see Errors). A request that
+the API refuses before the gateway, for example malformed JSON or an unknown route, is not counted.
+The metrics name a reason as the core does (`InvalidTick`), not as the `error` code does
+(`invalid_tick`).
+
+After the orders, the amend and the cancels above:
 
 ```request
 GET /metrics
 ```
 
-```response
+```response-lines
 200 OK
-{"submitted_sequence": 8, "committed_sequence": 8, "market_data_sequence": 6,
- "gateway_rejects": 2, "overload_rejects": 0}
+Content-Type: text/plain; version=0.0.4; charset=utf-8
+# TYPE lob_reports_total counter
+lob_reports_total{kind="accepted"} 4
+lob_reports_total{kind="rejected"} 2
+lob_trades_total 2
+lob_rejects_total{source="core",reason="UnknownOrder"} 1
+lob_rejects_total{source="core",reason="PriceCollar"} 1
+lob_rejects_total{source="gateway",reason="InvalidTick"} 1
+lob_rejects_total{source="gateway",reason="DuplicateClientOrderId"} 1
+lob_rejects_total{source="gateway",reason="Overload"} 0
+lob_ring_depth 0
+lob_receipt_to_report_seconds_count 8
+lob_last_sequence 8
+lob_resting_orders 1
 ```
 
 ## After a restart
@@ -493,12 +508,14 @@ routes then show the state after the last command in the log. `restart_keeps_the
   below a number that a client received before the restart. After a restart the number can go up by
   more than 1. It never goes down: a client that kept a higher number would drop new diffs as old.
 - **Diffs** from before the restart are gone, so each client starts again with a `snapshot`.
+- **`GET /metrics`** takes `lob_last_sequence` and `lob_resting_orders` from the log. Its counters and
+  its latency summaries start at zero.
 - A command can be in the log although its client got no answer (for example 504, or a lost
   connection). The routes show its effect.
 
 Not built yet (part 2): the gateway starts at sequence 1 again and does not know the client ids that
-it saw before the restart, and `submitted_sequence` starts at 0. So a core that recovered records
-cannot take an order command yet. No client can send one before part 2 adds the server.
+it saw before the restart. So a core that recovered records cannot take an order command yet. No
+client can send one before part 2 adds the server.
 
 ## Not built yet
 
