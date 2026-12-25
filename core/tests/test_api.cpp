@@ -43,16 +43,17 @@ Instrument demo() {
   return {"DEMO", {1, 2}, 1, {1, 1'000'000}, {10'000, 100'000, 10'000'000'000, 1'000}};
 }
 
-// Recovery, ring, read model, API, feed and engine, wired as lob_core wires them: a second Venue of
-// the same name is a restart on the first one's log, from its snapshot if there is one. Destroyed in
-// reverse: the engine drains into the feed and the feed into the model before the model goes.
+// Recovery, ring, read model, API, feed and engine, wired as lob_core wires them: a second Venue
+// of the same name is a restart on the first one's log, from its snapshot if there is one.
+// Destroyed in reverse: the engine drains into the feed and the feed into the model before it goes.
 struct Venue {
   fs::path log, snap;
   recovery::Recovered recovered = recovery::recover(log, snap);
   std::unique_ptr<gateway::CommandRing> ring = std::make_unique<gateway::CommandRing>();
   api::ReadModel model{recovered.state, recovered.last_trades};
   api::Api api{demo(), *ring, model,
-               {recovered.last_sequence + 1, std::move(recovered.client_ids)}};
+               {recovered.last_sequence + 1, std::move(recovered.client_ids)},
+               api::kReportTimeout, 1'000'000};  // no limit on order commands that a test can meet
   api::Feed feed{[this](const api::Feed::Batch& b) { model.on_batch(b.events, b.reports); }};
   engine::Engine engine{demo(), *ring, log,
                         [this](const engine::ExecutionReport& r) { feed.on_report(r); },
@@ -342,7 +343,55 @@ void overload_and_timeout() {
   CHECK(a.handle({"POST", "/orders", {}, order_body(1, 2)}).status == 504);
   CHECK(a.handle({"GET", "/metrics", {}, {}}).body ==
         R"({"submitted_sequence":2,"committed_sequence":0,"market_data_sequence":0,)"
-        R"("gateway_rejects":0,"overload_rejects":1})");
+        R"("gateway_rejects":0,"overload_rejects":1,"rate_limited":0})");
+}
+
+// The limit on order commands, all clients together: 429 comes before the gateway, so it uses no
+// sequence and no client_id, and the same command goes through in a later second.
+void order_rate_limit() {
+  auto ring = std::make_unique<gateway::CommandRing>();
+  api::ReadModel model;
+  const auto post = [](api::Api& a, ClientOrderId c) {
+    return a.handle({"POST", "/orders", {}, order_body(1, c)});
+  };
+  api::Api closed(demo(), *ring, model, {}, std::chrono::milliseconds(1), 0);
+  CHECK(is_error(post(closed, 1), 429, "rate_limited"));
+  CHECK(is_error(closed.handle({"DELETE", "/orders/1", "symbol=DEMO&account=1", {}}), 429,
+                 "rate_limited"));
+  CHECK(is_error(closed.handle({"PATCH", "/orders/1", {}, R"({"symbol":"DEMO","account":1,)"
+                                                          R"("price":"1.00","quantity":1})"}),
+                 429, "rate_limited"));
+  CHECK(closed.handle({"GET", "/book/DEMO", {}, {}}).status == 200);  // reads have no limit
+  CHECK(!ring->try_pop());
+  CHECK(closed.handle({"GET", "/metrics", {}, {}}).body ==
+        R"({"submitted_sequence":0,"committed_sequence":0,"market_data_sequence":0,)"
+        R"("gateway_rejects":0,"overload_rejects":0,"rate_limited":3})");
+
+  // One command a second. No engine runs, so a command that got through answers 504.
+  api::Api one(demo(), *ring, model, {}, std::chrono::milliseconds(1), 1);
+  const auto begin = std::chrono::steady_clock::now();
+  for (ClientOrderId next = 1; next <= 3;) {
+    const int status = post(one, next).status;
+    CHECK(status == 429 || status == 504);
+    if (status == 504) ++next;
+  }
+  // Three commands in three different seconds: more than one passed from the first to the third.
+  CHECK(std::chrono::steady_clock::now() - begin > std::chrono::seconds(1));
+  for (Sequence s = 1; s <= 3; ++s) CHECK(std::get<NewOrder>(*ring->try_pop()).sequence == s);
+  CHECK(!ring->try_pop());
+}
+
+// Accounts are 0 to 9999: each one that trades costs memory in the core and in each snapshot.
+void account_range() {
+  Venue v("accounts");
+  CHECK(v.send("POST", "/orders", order_body(9999, 1)).status == 200);
+  CHECK(is_error(v.send("POST", "/orders", order_body(10'000, 1)), 400, "invalid_value"));
+  CHECK(is_error(v.send("PATCH", "/orders/1", R"({"symbol":"DEMO","account":10000,)"
+                                              R"("price":"1.00","quantity":1})"),
+                 400, "invalid_value"));
+  CHECK(is_error(v.send("DELETE", "/orders/1", {}, "symbol=DEMO&account=10000"), 400,
+                 "invalid_value"));
+  CHECK(is_error(v.send("GET", "/position", {}, "account=10000"), 400, "invalid_value"));
 }
 
 // Several client threads at once: the gateway still has one producer at a time, and each
@@ -642,6 +691,8 @@ int main() {
   strict_parser();
   body_limit();
   overload_and_timeout();
+  order_rate_limit();
+  account_range();
   concurrent_clients();
   matching_does_not_wait();
   a_book_reader_holds_up_no_report();

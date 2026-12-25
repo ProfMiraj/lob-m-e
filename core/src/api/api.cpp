@@ -78,6 +78,11 @@ std::uint64_t query_id(const std::map<std::string_view, std::string_view>& q,
                 std::string(name) + " must be an integer from 0 to 9007199254740991");
   return *v;
 }
+AccountId account(std::uint64_t id) {
+  if (id > kMaxAccount)
+    throw Error(400, "invalid_value", "account must be from 0 to " + std::to_string(kMaxAccount));
+  return id;
+}
 OrderId path_id(std::string_view text) {
   const auto v = parse_uint(text);
   if (!v)
@@ -253,11 +258,12 @@ std::optional<std::vector<md::Diff>> ReadModel::diffs_after(Sequence s) const {
 // ---- Api
 
 Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model, gateway::Start start,
-         std::chrono::milliseconds report_timeout)
+         std::chrono::milliseconds report_timeout, int orders_per_second)
     : instrument_(std::move(instrument)),
       model_(model),
       timeout_(report_timeout),
-      gateway_(instrument_, ring, std::move(start)) {}
+      gateway_(instrument_, ring, std::move(start)),
+      orders_per_second_(orders_per_second) {}
 
 Response Api::handle(const Request& r) {
   struct Route {
@@ -314,6 +320,18 @@ Response Api::command(const C& c) {
   Sequence seq = 0;
   {
     const std::lock_guard lock(producer_);
+    // shortcut: fixed one-second windows let 2x the limit through across a boundary, as the risk
+    // check's do (risk.hpp).
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch());
+    if (now != second_) orders_in_second_ = 0;
+    second_ = now;
+    if (orders_in_second_ >= orders_per_second_) {
+      ++rate_limited_;
+      throw Error(429, "rate_limited",
+                  "too many order commands; nothing was sent: try again in a second");
+    }
+    ++orders_in_second_;
     seq = gateway_.next_sequence();
     model_.expect(seq);
     if (const auto why = gateway_.submit(c)) {
@@ -345,7 +363,8 @@ Response Api::command(const C& c) {
   if (rejected != RejectReason{}) {
     status = rejected == RejectReason::UnknownOrder ? 404 : 422;
     o.str("error", reason_name(rejected))
-        .str("message", mine.empty() ? "rejected by the core" : "rejected by the core; see reports");
+        .str("message", mine.empty() ? "rejected by the core"
+                                     : "rejected by the core; see reports");
   }
   return reply(status, o.num("sequence", seq).raw("reports", array(mine)).done());
 }
@@ -356,7 +375,7 @@ Response Api::new_order(const Request& r, std::string_view) {
       r.body, {"symbol", "account", "client_id", "side", "type", "tif", "price", "quantity"});
   // Braced initialisation runs in order, so the first bad field is the one reported.
   gateway::NewOrderRequest c{f.text("symbol"),
-                             field_id(f, "account"),
+                             account(field_id(f, "account")),
                              field_id(f, "client_id"),
                              pick("side", f.text("side"), kSides),
                              pick("type", f.text("type"), kTypes),
@@ -371,13 +390,14 @@ Response Api::new_order(const Request& r, std::string_view) {
 Response Api::amend(const Request& r, std::string_view id) {
   parse_query(r.query, {});
   const Fields f = parse(r.body, {"symbol", "account", "price", "quantity"});
-  return command(gateway::AmendRequest{f.text("symbol"), field_id(f, "account"), path_id(id),
-                                       f.text("price"), f.integer("quantity")});
+  return command(gateway::AmendRequest{f.text("symbol"), account(field_id(f, "account")),
+                                       path_id(id), f.text("price"), f.integer("quantity")});
 }
 
 Response Api::cancel(const Request& r, std::string_view id) {
   const auto q = parse_query(r.query, {"symbol", "account"});
-  return command(gateway::CancelRequest{need(q, "symbol"), query_id(q, "account"), path_id(id)});
+  return command(
+      gateway::CancelRequest{need(q, "symbol"), account(query_id(q, "account")), path_id(id)});
 }
 
 Response Api::book(const Request& r, std::string_view symbol) {
@@ -411,7 +431,7 @@ Response Api::trades(const Request& r, std::string_view) {
 }
 
 Response Api::position(const Request& r, std::string_view) {
-  const AccountId a = query_id(parse_query(r.query, {"account"}), "account");
+  const AccountId a = account(query_id(parse_query(r.query, {"account"}), "account"));
   return reply(200, Object().num("account", a).num("position", model_.position(a)).done());
 }
 
@@ -419,12 +439,13 @@ Response Api::metrics(const Request& r, std::string_view) {
   parse_query(r.query, {});
   const Sequence committed = model_.committed();  // first, so it is never past `submitted`
   Sequence submitted = 0;
-  std::uint64_t rejects = 0, overloads = 0;
+  std::uint64_t rejects = 0, overloads = 0, limited = 0;
   {
     const std::lock_guard lock(producer_);
     submitted = gateway_.next_sequence() - 1;
     rejects = gateway_rejects_;
     overloads = overload_rejects_;
+    limited = rate_limited_;
   }
   return reply(200, Object()
                         .num("submitted_sequence", submitted)
@@ -432,6 +453,7 @@ Response Api::metrics(const Request& r, std::string_view) {
                         .num("market_data_sequence", model_.market_data_sequence())
                         .num("gateway_rejects", rejects)
                         .num("overload_rejects", overloads)
+                        .num("rate_limited", limited)
                         .done());
 }
 

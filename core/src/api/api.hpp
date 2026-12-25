@@ -23,6 +23,13 @@ namespace lob::api {
 inline constexpr std::size_t kMaxBody = 4096;    // bytes; a larger body is 413, never parsed
 inline constexpr std::size_t kDiffBuffer = 256;  // diffs kept for WebSocket catch-up
 inline constexpr std::chrono::milliseconds kReportTimeout{2000};
+// Orders need no login, so these two bound what one client can make the core keep. Each order
+// command adds records to the log and, for a new order, a client id to the gateway; an account that
+// trades adds an entry to the risk state, to the read model and to each snapshot (design-doc/02 7).
+// shortcut: one limit for all clients together, so one of them can use it up; give each client its
+// own when requests carry a login.
+inline constexpr int kOrdersPerSecond = 50;
+inline constexpr AccountId kMaxAccount = 9999;
 
 struct Request {
   std::string_view method;  // "GET", "POST", ...
@@ -39,7 +46,7 @@ struct Response {
 // What the API reads, derived from the engine's committed events: never the engine's book.
 // on_batch runs on one thread, the Feed's (feed.hpp); the rest on API threads. The matching thread
 // takes neither of the two locks. mu_ is held only for short steps: what a batch changed, one
-// account, the diffs a reader has not seen. view_mu_ is for the whole book: a reader can hold it for
+// account, the diffs a reader has not seen. view_mu_ is for the whole book: a reader can hold it
 // as long as a large book takes, and that holds up other readers of the book, but no report.
 class ReadModel {
  public:
@@ -86,7 +93,7 @@ class ReadModel {
   // The last kDiffBuffer diffs, and any older one that view_ has not taken yet.
   mutable std::deque<md::Diff> diffs_;
   Sequence sequence_{0};              // of the last diff
-  mutable Sequence view_sequence_{0};  // view_ holds the diffs up to this one, or a reader adds them
+  mutable Sequence view_sequence_{0};  // view_ has the diffs up to here, or its reader adds them
   std::unordered_map<OrderId, AccountId> accounts_;  // open orders: a Trade names only ids
   std::map<AccountId, Quantity> positions_;
   std::map<Sequence, std::vector<engine::ExecutionReport>> waiting_;
@@ -100,7 +107,8 @@ class Api {
  public:
   // Owns the instrument's gateway, which goes on at `start`: no other producer may push to `ring`.
   Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
-      gateway::Start start = {}, std::chrono::milliseconds report_timeout = kReportTimeout);
+      gateway::Start start = {}, std::chrono::milliseconds report_timeout = kReportTimeout,
+      int orders_per_second = kOrdersPerSecond);
   // Any thread. Every failure is a JSON error response (contract: Errors).
   Response handle(const Request& r);
 
@@ -123,8 +131,12 @@ class Api {
   std::chrono::milliseconds timeout_;
   std::mutex producer_;  // the gateway's single producer (design-doc/02 5): one submit at a time
   gateway::Gateway gateway_;
+  int orders_per_second_;
+  std::chrono::seconds second_{0};  // that orders_in_second_ counts
+  int orders_in_second_{0};
   std::uint64_t gateway_rejects_{0};
   std::uint64_t overload_rejects_{0};
+  std::uint64_t rate_limited_{0};
 };
 
 // WebSocket market data messages (contract: WebSocket market data). Part 2 frames and sends them.

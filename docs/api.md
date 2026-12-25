@@ -36,9 +36,15 @@ string.
 - **Ids.** The engine assigns order ids: 1, 2, 3 and so on, one per new order, rejected ones
   included. A restart goes on from the last id. The client chooses `client_id`; the pair
   (`account`, `client_id`) must be unique.
-- **Accounts.** The request names its account. There is no authentication yet: in the
+- **Accounts.** The request names its account, 0 to 9999: each account that trades costs memory in
+  the core, and any client can choose the number. There is no authentication yet: in the
   production-shaped design the session gives the account (design-doc/02 section 4, step 2).
   Cancel and amend do not yet check that the order belongs to the account (decision pending, T15).
+- **Limit on order commands.** The core takes at most 50 order commands a second (`POST /orders`,
+  `PATCH` and `DELETE /orders/{id}`), all clients together, because each one adds to the event log.
+  A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is
+  used, nothing reaches the core, and the same `client_id` can go again a second later. Reads have no
+  such limit.
 - **Not in core.** `/ops/*` belongs to the ops service.
 
 ## Errors
@@ -58,7 +64,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 400 | `missing_field` | A required field or query parameter is missing. |
 | 400 | `wrong_type` | A string where an integer belongs, or the reverse, or `true`, `false`, `null`, an object or an array. |
 | 400 | `invalid_number` | A number with a fraction or an exponent, or outside +-(2^53 - 1). |
-| 400 | `invalid_value` | A value of the right type that is not allowed: an unknown side, type or time in force, a negative account or client id, a price on a market order, a depth outside 1 to 1000, a non-integer order id in the path. |
+| 400 | `invalid_value` | A value of the right type that is not allowed: an unknown side, type or time in force, an account outside 0 to 9999, a negative client id, a price on a market order, a depth outside 1 to 1000, a non-integer order id in the path. |
 | 400 | `invalid_tick`, `invalid_quantity`, `invalid_instrument`, `duplicate_client_order_id` | The gateway refused the command. Nothing reached the core and no sequence was used. |
 | 404 | `not_found` | No such route. |
 | 404 | `unknown_symbol` | No such instrument. |
@@ -66,6 +72,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 405 | `method_not_allowed` | The route exists but not with this method. The `Allow` header lists the methods. |
 | 413 | `body_too_large` | The body is over 4096 bytes. |
 | 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
+| 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
 | 501 | `not_implemented` | `POST /replay` and `GET /benchmarks`, until T17 part 2. |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
@@ -128,7 +135,7 @@ A new order. Fields, all required except `price`:
 | Field | Type | Values |
 |---|---|---|
 | `symbol` | string | `DEMO` |
-| `account` | integer | 0 or more |
+| `account` | integer | 0 to 9999 |
 | `client_id` | integer | 0 or more, unique per account |
 | `side` | string | `buy`, `sell` |
 | `type` | string | `limit`, `market` |
@@ -467,6 +474,7 @@ An id the engine issued that is no longer resting gets 422 `already_terminal`.
 | `market_data_sequence` | the last market data diff |
 | `gateway_rejects` | order commands the gateway refused, overload not included |
 | `overload_rejects` | order commands refused because the ring was full |
+| `rate_limited` | order commands over the limit of each second, which never reached the gateway |
 
 ```request
 GET /metrics
@@ -475,7 +483,7 @@ GET /metrics
 ```response
 200 OK
 {"submitted_sequence": 8, "committed_sequence": 8, "market_data_sequence": 6,
- "gateway_rejects": 2, "overload_rejects": 0}
+ "gateway_rejects": 2, "overload_rejects": 0, "rate_limited": 0}
 ```
 
 ## After a restart

@@ -190,6 +190,16 @@ Frontend responsibilities: formatting ticks to decimal using instrument config, 
 - **The cost:** we own the parsers of bytes that we do not trust. So every limit is fixed (header bytes, header count, body, frame size, time, connections), the server refuses a request outside the subset and never guesses, and tests with malformed input run on the parsers under the sanitizers.
 - **Rejected:** Boost.Beast, the proven choice, because it adds a large set of headers to every build and image. uWebSockets, because it adds its own event loop and a C library to track.
 
+### 7.2 What a client without a login can make the core keep (T17)
+
+Order entry needs no login. So one loop on the internet can send orders without end, and some of what they leave behind stays. Two limits at the API edge (`core/src/api/api.hpp`) hold this down.
+
+- **At most 50 order commands a second,** all clients together (429 `rate_limited`, before the gateway). The window is a fixed second, so up to 100 can pass around a boundary.
+  - Disk: over time, a new order adds at most an accept (147 bytes) and one trade or cancel (115 or 83 bytes), because each trade ends at least one order. That is at most about 1.1 GB of log a day.
+  - Memory: the gateway keeps the client order id of every new order in the log (6.4). That is at most 4.3 million entries a day, about 200 MB at 48 bytes for each entry of the set, not measured.
+- **Accounts 0 to 9999.** Any client can choose an account number. The risk state, the positions of the read model and each snapshot hold one entry for each account that traded, so these stop at 10,000 entries. The rate alone would allow millions a day, and the matching thread writes them all into each snapshot.
+- **What stays open.** The limits slow the growth of the log and of the ids, but do not end it. At the full rate, day and night, the 2 GB of the `core` container last about ten days, and a restart reads all ids again. An operator must watch the disk and the memory, and move the log and the snapshot away in time. One client can also use up the limit for all others, because the limit has no login to tell them apart.
+
 ## 8. LLM ops wiring
 
 ```text
