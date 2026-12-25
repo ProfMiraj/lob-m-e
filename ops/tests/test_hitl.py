@@ -677,6 +677,21 @@ def test_a_second_service_cannot_open_the_same_queue(tmp_path):
     Store(str(tmp_path / "q")).close()
 
 
+@pytest.mark.parametrize("use", [
+    lambda s: s.load(), lambda s: s.new_number(), lambda s: s.save(1, {}), lambda s: s.take_model_call("day", 1),
+    lambda s: s.close()])
+def test_one_thread_at_a_time_uses_the_database(use):
+    """A call to the model counts outside the lock of the queue, and not every SQLite serialises its threads."""
+    store = Store()
+    with store._lock:
+        other = threading.Thread(target=use, args=(store,))
+        other.start()
+        other.join(0.1)
+        waits = other.is_alive()
+    other.join(5)
+    assert waits and not other.is_alive()
+
+
 def test_view_is_the_contract_and_its_digest_belongs_to_its_action(audit):
     q = queue(FakeGateway())
     p = q.draft(TRIGGER)
