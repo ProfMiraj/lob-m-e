@@ -62,7 +62,7 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 37 tests, then `100% tests passed`. It takes about 80 seconds.
+On the screen: 37 tests, then `100% tests passed`. It takes about 90 seconds.
 
 > "The matching, risk, gateway, log and recovery rules each have tests. Three of the 37 also start the Python service of step 9, with the real engine behind it. One sends an order through all parts, one attacks the order routes, and one kills the parts while orders flow. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
