@@ -45,7 +45,7 @@ a[aria-current='page'] kbd { color: inherit; }
 main { padding: 4px; }
 h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 4px; }
-.panel { background: var(--panel); border: 1px solid var(--line); min-height: 96px; }
+.panel { background: var(--panel); border: 1px solid var(--line); min-height: 96px; overflow-x: auto; }
 .panel.wide { grid-column: 1 / -1; }
 .panel h2 { margin: 0; padding: 2px 6px; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--line); }
 .panel table { width: 100%; border-collapse: collapse; }
@@ -59,6 +59,16 @@ h1 { margin: 0 0 4px; font-size: 11px; color: var(--dim); text-transform: upperc
 .book table { table-layout: fixed; }
 .book th, .book td { text-align: right; }
 .book td[colspan] { text-align: left; }
+
+/* Page actions and forms (T24). */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 4px; }
+.verdict { margin: 0 0 4px; font-size: 18px; }
+button.act, .panel button.act {
+  font: inherit; color: var(--info); background: var(--panel); border: 1px solid var(--line); padding: 2px 8px;
+  cursor: pointer; text-transform: uppercase;
+}
+button.act:hover { border-color: var(--info); }
+button.act:disabled, .panel button.act:disabled { color: var(--stale); border-color: var(--line); cursor: default; }
 
 /* /design (T24): document picker and the rendered design record. */
 .panel button { font: inherit; color: var(--dim); background: none; border: 0; padding: 0; cursor: pointer; }

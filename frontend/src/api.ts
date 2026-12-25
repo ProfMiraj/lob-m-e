@@ -1,0 +1,49 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+// HTTP to the backend, same origin: Caddy sends /api to the core and /ops-api to the ops service.
+// status 0: no answer. body null: an answer that is not a JSON object. Each page checks the shape it needs.
+export type Answer = { status: number; body: Record<string, unknown> | null };
+type Options = { json?: unknown; token?: string; timeout?: number };
+
+export async function request(method: string, path: string, { json, token, timeout = 10000 }: Options = {}): Promise<Answer> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeout);
+  const headers: Record<string, string> = {};
+  if (json !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  try {
+    const res = await fetch(path, {
+      method, headers, signal: abort.signal, cache: 'no-store', body: json === undefined ? undefined : JSON.stringify(json),
+    });
+    const body = await res.json().catch(() => null);
+    return { status: res.status, body: typeof body === 'object' ? body : null };
+  } catch {
+    return { status: 0, body: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The backend said no, in the error form of the contract. Any other failure leaves the result of a command open.
+export const refused = ({ status, body }: Answer) => status >= 400 && status < 500 && typeof body?.error === 'string';
+
+// Why there is no data: the backend's own words if it gave any.
+export function problem(answer?: Answer): string {
+  if (!answer) return 'LOADING';
+  const { status, body } = answer;
+  if (typeof body?.error === 'string') return `${body.error} · ${body.message}`;
+  return status ? `UNREADABLE ANSWER, HTTP ${status}` : 'NO ANSWER';
+}
+
+// GET when the page opens and on each load(). undefined: no answer yet.
+export function useGet(path: string): [Answer | undefined, () => Promise<void>] {
+  const [answer, setAnswer] = useState<Answer>();
+  const loads = useRef(0);
+  const load = useCallback(async () => {
+    const n = ++loads.current;
+    const next = await request('GET', path);
+    if (n === loads.current) setAnswer(next); // an old answer never replaces a newer one
+  }, [path]);
+  useEffect(() => { load(); }, [load]);
+  return [answer, load];
+}
