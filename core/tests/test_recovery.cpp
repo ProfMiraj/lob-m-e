@@ -263,6 +263,7 @@ int load(std::uint64_t seed) {
   std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
   const fs::path log = eventlog::default_dir() / "DEMO.log";
   const fs::path snap = snapshot::default_dir() / "DEMO.snap";
+  const eventlog::Lock lock(log);  // the kill must end it, or lob_core cannot start after it
   auto rec = recovery::recover(log, snap);
   OrderId ids = rec.state.last_id;  // also the last client id: each new order takes the next
   const Instrument ins = demo();

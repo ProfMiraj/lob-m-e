@@ -1,8 +1,8 @@
 #!/bin/sh
 # Crash recovery drill (T12, crash-recovery.md in this directory). Three times on one log: kill the
 # engine with SIGKILL in the middle of a load, restart lob_core on the same files, check that every
-# acknowledgement the client received is in the recovered log, and that the recovered state equals
-# a full replay from record 1. Then damage the log and check that lob_core refuses to start.
+# acknowledgement the client received is in the recovered log, that the recovered state equals
+# a full replay from record 1, and that a second lob_core on the same log does not start. Then damage the log and check that lob_core refuses to start.
 # Works in a temp directory only. ctest runs it (crash_recovery_drill).
 # Usage: crash-recovery-drill.sh <build directory of core/>
 set -eu
@@ -30,6 +30,7 @@ await() {
 }
 under_load() { [ -s "$LOB_SNAPSHOT_DIR/DEMO.snap" ] && [ "$(wc -l <"$dir/acks")" -ge "$1" ]; }
 core_spoke() { [ -s "$dir/core.out" ] || [ -s "$dir/core.err" ]; }
+second_spoke() { [ -s "$dir/second.out" ] || [ -s "$dir/second.err" ]; }
 start_core() {
   # Emptied before the start: await must not see what the core before this one printed.
   : >"$dir/core.out"
@@ -61,10 +62,22 @@ for cycle in 1 2 3; do
   "$build/lob_replay" "$log" --live-hash "$(field state_hash)" --report "$dir/replay.json" ||
     fail "the recovered state differs from a full replay"
   echo "cycle $cycle: a full replay from record 1 gives the same state hash"
+  # The core above still runs: a second one on the same log must end by itself, with 3.
+  "$build/lob_core" >"$dir/second.out" 2>"$dir/second.err" &
+  second=$!
+  await second_spoke
+  [ ! -s "$dir/second.out" ] || {
+    kill -9 "$second"
+    fail "a second lob_core started on the same log"
+  }
+  status=0
+  wait "$second" || status=$?
+  [ "$status" -eq 3 ] || fail "the second lob_core ended with status $status, not 3"
   kill -TERM "$pid"
   wait "$pid" || fail "lob_core did not stop cleanly"
   pid=
 done
+echo "a second lob_core on the log of a running one: exited with 3, in each cycle"
 echo "commit $(sed -n 's/.*"git_sha": "\(.*\)".*/\1/p' "$dir/replay.json")"
 
 # Byte 100 is inside the first two records.

@@ -28,6 +28,8 @@ int main() {
     auto ring = std::make_unique<lob::gateway::CommandRing>();  // slots are inline: heap
     const auto log = lob::eventlog::default_dir() / (ins.symbol + ".log");
     const auto snapshot = lob::snapshot::default_dir() / (ins.symbol + ".snap");
+    // Held until this process ends, so no other one cuts or appends to the log.
+    const lob::eventlog::Lock lock(log);
     // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
     const auto start = std::chrono::steady_clock::now();
     auto recovered = lob::recovery::recover(log, snapshot);
@@ -58,6 +60,9 @@ int main() {
     engine.stop();
     std::cout << "signal " << sig << ": ring drained, log committed, matching thread stopped"
               << " (last order id " << engine.last_id() << ")" << std::endl;
+  } catch (const lob::eventlog::Locked& e) {
+    std::cerr << "lob-m-e core: " << e.what() << "; not started" << std::endl;
+    return 3;
   } catch (const std::exception& e) {
     std::cerr << "lob-m-e core: " << e.what() << std::endl;
     return 1;

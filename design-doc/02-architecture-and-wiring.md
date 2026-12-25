@@ -148,7 +148,7 @@ Code `core/src/log/snapshot.{hpp,cpp}` (namespace `lob::snapshot`, in library `l
 
 Code `core/src/log/recovery.{hpp,cpp}` (namespace `lob::recovery`, in library `lob_log`), the snapshot schedule in `core/src/engine/engine.cpp`; tests `core/tests/test_recovery.cpp`; runbook and drill in `docs/runbooks/crash-recovery.md`.
 
-- **Order at start.** `lob_core` calls `recovery::recover(log, snapshot)`, then builds the API read model from the state it returns (section 7) and starts `Engine` on that state, then may open the gateway. If recovery throws, the process prints the reason and exits with 1: no engine runs and no gateway opens.
+- **Order at start.** `lob_core` takes the lock of the log (below), calls `recovery::recover(log, snapshot)`, then builds the API read model from the state it returns (section 7) and starts `Engine` on that state, then may open the gateway. If recovery throws, the process prints the reason and exits with 1: no engine runs and no gateway opens.
   1. Read the snapshot. An invalid one (6.3) is not used: the log holds every record, so recovery replays it from record 1 and reports why.
   2. Scan the log, apply the records after the snapshot (`State::apply`, 6.3), and note the last record that ends a command.
   3. Refuse to start if acknowledged records may be gone (below).
@@ -160,7 +160,7 @@ Code `core/src/log/recovery.{hpp,cpp}` (namespace `lob::recovery`, in library `l
 - **Snapshot schedule.** The matching thread writes `<symbol>.snap` after the commit that takes the log past a multiple of 10,000 records, after that batch's reports. The thread waits for the write. A failed write ends the process, as a failed log write does. The number is not tuned.
 - **Recovery time.** `lob_core` measures it from the start of recovery until the matching thread runs, and prints it as `recovery_us`. A start reads the whole log three times (steps 2 and 5, and the `Writer`), so the time grows with the log. The snapshot saves only the matching work.
 - **The gateway goes on where the log ends.** Its next sequence is the log's last sequence + 1. It knows the client order id of every new order in the log, accepted or rejected, so it refuses a second use after a restart too (section 4, step 4). The ids come from step 2: that scan reads every record from 1 in any case, also the records that the snapshot covers. The snapshot holds no client order ids. So the ids cost no extra read. They cost memory: one set entry for each new order since record 1, for as long as the process runs. The id of an order that step 4 cuts off is free again.
-- **Not built here:** no lock stops a second process on the same log.
+- **One process for each log.** `lob_core` takes `eventlog::Lock` before recovery, which can cut the log, and holds it until it ends. The lock is an `flock` on `<log>.lock`, not on the log: a restore replaces the log file, and a lock on the old file protects nothing. The kernel ends the lock with the process, also after a kill, so there is no stale lock to remove. A second `lob_core` on the same log prints the reason and exits with 3. The lock holds between the processes and the containers of one machine; a network file system can ignore it.
 
 ## 7. API and frontend wiring
 

@@ -4,7 +4,7 @@
 
 ## Restart after a crash
 
-1. Make sure that the old `lob_core` process is gone. Recovery can cut the end of the log, so two processes must never share a log.
+1. Make sure that the old `lob_core` process is gone. Recovery can cut the end of the log, so two processes must never share a log. `lob_core` holds a lock on `DEMO.log.lock` while it runs, and a second one on the same log does not start (exit code 3). The lock ends with the process, also after a kill. Do not delete the file.
 2. Start `lob_core` with the same `LOB_LOG_DIR` and `LOB_SNAPSHOT_DIR`.
 3. Wait for this line on stdout. The drill record below has real ones:
 
@@ -31,6 +31,8 @@ It prints the reason on stderr, exits with 1 and changes no file. Each reason me
 | `committed records are missing` | The log ends before the snapshot was taken, or it is gone | Look for the full log. After a restore, the backup can hold a snapshot that is newer than its log: move the snapshot away and start again, and the state is the one at the end of that log |
 | `differs from the matching code` | The log and this build disagree | Start the build that wrote the log |
 
+`is in use by another process` with exit code 3 is another case: a `lob_core` runs on this log. Nothing is wrong with the log. Stop that process first.
+
 `replayed the whole log instead` on stderr is not a refusal. The snapshot was invalid, so it was not used, and the state is complete. The engine replaces the snapshot later.
 
 To start with an empty book on purpose, move the log and the snapshot away together.
@@ -49,6 +51,7 @@ sh docs/runbooks/crash-recovery-drill.sh build > drill.txt; echo $?; cat drill.t
 3. Start `lob_core` on the same files. It must print the `recovered` line and start from the snapshot.
 4. Compare the client's file with the log: every report must be there, in the same order, with the same values.
 5. Replay the whole log from record 1 with `lob_replay`. Its state hash must equal the one that `lob_core` printed.
+6. Start a second `lob_core` while the first one runs. It must refuse and exit with 3. The load of step 1 holds the same lock, so step 3 also shows that a kill ends it.
 
 Then the script changes one byte of the log and starts `lob_core` again. It must refuse and exit with 1.
 
@@ -56,7 +59,7 @@ What the drill does not prove: `SIGKILL` stops the process, not the machine, so 
 
 ## Drill record
 
-One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The output of the script, unchanged:
+One run on an Apple M2 with macOS, Release build, while other builds ran on the same machine. The run is older than step 6, so its output has no line for it. The output of the script, unchanged:
 
 ```text
 crash recovery drill, 2026-12-24T22:37:30Z, Darwin arm64

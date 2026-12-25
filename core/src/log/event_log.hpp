@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 #include "lob/model.hpp"
@@ -44,6 +45,27 @@ std::uint32_t crc32(const void* data, std::size_t size);
 
 // $LOB_LOG_DIR, or ./event-log when it is not set.
 std::filesystem::path default_dir();
+
+struct Locked : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+// One process at a time may write a log. Take the lock before recovery, which can cut the log
+// (T12), and keep it until the Writer is gone. It is an flock on <log>.lock, so the kernel ends it
+// with the process, also after a kill; the empty file stays. It is not on the log itself, because
+// a restore replaces that file and a lock on the old one protects nothing.
+// shortcut: holds between the processes and containers of one machine; a network file system can
+// ignore it.
+class Lock {
+ public:
+  // Throws Locked if another holder has it, std::system_error if the lock file cannot be opened.
+  explicit Lock(const std::filesystem::path& log);
+  ~Lock();
+  Lock(const Lock&) = delete;
+  Lock& operator=(const Lock&) = delete;
+
+ private:
+  int fd_;
+};
 
 // Group commit: append buffers a command's events, commit writes and fsyncs everything buffered.
 // A command may be acknowledged only once committed() reaches the number append returned for it.

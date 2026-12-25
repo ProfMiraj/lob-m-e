@@ -3,6 +3,7 @@
 // symbol, the event struct's bytes. Host byte order, which the build pins to little-endian.
 #include "log/event_log.hpp"
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -150,6 +151,23 @@ std::filesystem::path default_dir() {
   const char* d = std::getenv("LOB_LOG_DIR");
   return d && *d ? d : "event-log";
 }
+
+Lock::Lock(const std::filesystem::path& log) {
+  if (log.has_parent_path()) std::filesystem::create_directories(log.parent_path());
+  const std::string file = log.string() + ".lock";
+  fd_ = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  if (fd_ < 0) fail("open " + file);
+  if (::flock(fd_, LOCK_EX | LOCK_NB) == 0) return;
+  const int err = errno;
+  ::close(fd_);
+  if (err == EWOULDBLOCK)
+    throw Locked("event log " + log.string() + " is in use by another process (it holds " + file +
+                 ")");
+  errno = err;
+  fail("lock " + file);
+}
+
+Lock::~Lock() { ::close(fd_); }
 
 Writer::Writer(const std::filesystem::path& file, std::string_view symbol) {
   if (symbol.empty() || symbol.size() > symbol_.size())
