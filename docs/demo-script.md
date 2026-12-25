@@ -95,9 +95,9 @@ Then compare both books with a second matcher:
 core/build/test_differential 3000 7
 ```
 
-On the screen: a line that ends with `core on Book A, core on Book B and reference agree after every command`. Then a self-test with the word `DIVERGED`. This is correct: the test puts a bug in the reference on purpose. The last lines show a `minimal stream: 5 commands`.
+On the screen: a line that ends with `core on Book A, core on Book B and reference agree after every command`. Then a self-test with the word `DIVERGED`. This is correct: the test puts a bug in the reference on purpose. The last lines show a `minimal stream: 3 commands`.
 
-> "The reference is a simple matcher, written from the design document and not from the core. Both books agree with it after every command. The self-test shows that the test finds a real difference and cuts it down to 5 commands."
+> "The reference is a simple matcher, written from the design document and not from the core. Both books agree with it after every command. The self-test shows that the test finds a real difference and cuts it down to 3 commands."
 
 ### 5. Follow one order from start to finish (terminal A)
 
@@ -260,14 +260,14 @@ Then show the tests of these rules, in terminal B:
 python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: 13 tests, then `12 passed, 1 skipped`. Point at these four:
+On the screen: 14 tests, then `13 passed, 1 skipped`. Point at these four:
 
 - `test_unapproved_proposal_cannot_execute`
 - `test_approval_cannot_bypass_backend_risk_checks`
 - `test_audit_shows_actor_proposal_approval_result`
 - `test_a_kill_during_the_send_never_sends_again`
 
-> "Each test starts the real ops service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
+> "Each test starts the real ops service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order still rests and is of the account in the action. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
 
 > "The core in these tests is a stand-in, because some of them need a fault in the core. The skipped test compares the stand-in with the real core, and it runs when I give it the address of one. The three tests of step 2 that start this service use the real core."
 
@@ -319,7 +319,7 @@ Then show the verdict table in [the report that compares Book A and Book B](benc
 
 > "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
 
-> "Still to come: a machine in the cloud. The orders of the pages have a login, one account for each person, an owner check and a limit for each person. The engine itself has none of these, so a program that reaches its port can act for each account. The first order of this demo did that. The limits on open orders and on connections are for all people together. The approval queue has no owner check, so each person with a token can read the events of every order there. So this is a demo and not a venue."
+> "Still to come: a machine in the cloud. The orders of the pages have a login, one account for each person, an owner check and a limit for each person. The engine itself has only the owner check: it refuses a cancel or a change with the wrong account. It has no login, so a program that reaches its port can name each account. The first order of this demo did that. The limits on open orders and on connections are for all people together. The approval queue has no owner check, so each person with a token can read the events of every order there. So this is a demo and not a venue."
 
 At the end, press Ctrl-C in the terminals C, D and E. The engine writes a line with `"event":"stopped"` and its last sequence.
 

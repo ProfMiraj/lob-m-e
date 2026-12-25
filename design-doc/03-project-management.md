@@ -44,7 +44,7 @@ Status: derived from locked design 2026-12-24 (`01-parts-and-inner-machinery.md`
 | T37 | The switch: the pages log in, and their orders go through the Python service | G9 End-to-end product | Login of the pages, and the way of their orders | T24,T25,T35,T36 | Page tests, `test_stack.py`, health check of Caddy in CI |
 | T38 | A limit on order commands for each person | G9 End-to-end product | Fair use of the order routes | T36 | Tests with a clock that the test moves |
 | T39 | Proof of the order path: security tests, failure tests, measured cost, demo | G9 End-to-end product | Proof of the whole path | T35,T36,T37,T38 | Attack and failure tests, report of the measured cost |
-| T40 | Owner check in the C++ core as well (on hold until T39 is done) | G9 End-to-end product | Account ownership in the core | T39, then a new decision | Differential and replay tests |
+| T40 | Owner check in the C++ core as well | G9 End-to-end product | Account ownership in the core | T39 | Differential and replay tests |
 | T41 | Core server: a stop keeps the answers that are on their way, and docs/api.md names the edge cases | G3 Gateway & market data | HTTP server of the core | T17 | New tests in `core/tests/test_server.cpp` |
 
 ## Ticket detail
@@ -528,7 +528,7 @@ The details are in the GitHub issues #82 to #88. #81 has the design of G9.
 6. G6 deployment/operability T25-T29 — Compose shape early, Oracle proof after core service exists.
 7. G7 LLM ops T30-T33 — only after core correct and measured; MCP tools first.
 8. G8 presentation T34 — demo/rehearsal from measured artefacts.
-9. G9 end-to-end product T35-T39 — one start command first, then the order routes, then the switch of the pages, then the proof. T40 is on hold.
+9. G9 end-to-end product T35-T40 — one start command first, then the order routes, then the switch of the pages, then the proof, then the owner check in the core.
 
 ## Cut lines
 

@@ -17,6 +17,11 @@ The two paths are the same as in the [Book A baseline report](2026-12-24-book-a-
 **Time per command** is the elapsed time of one repetition divided by its 1,000,000 commands. It is not
 the latency of one command.
 
+## Before the owner check
+
+The numbers in this report are from before the owner check in the core (T40), which compares the account of each cancel and
+amend with the account of the order: the check came after the runs, and nobody measured what it costs.
+
 ## Verdicts
 
 In ns per command. The difference is Book B minus Book A, computed before rounding.
