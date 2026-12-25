@@ -119,7 +119,9 @@ jobs:
     # T07: the seeded property test (core/tests/test_property.cpp) at 100000
     # commands per seed; ctest runs it at 3000. Each seed's line is logged. A
     # failure prints its seed and command index; replay it locally with
-    # build/test_property 100000 <seed>.
+    # build/test_property 100000 <seed>. T08: the differential test (core vs
+    # reference matcher, core/tests/test_differential.cpp) on the same seeds and
+    # size; a divergence also prints a shrunk stream that reproduces it.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -129,15 +131,49 @@ jobs:
       - name: Configure
         run: cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build --parallel --target test_property
+        run: cmake --build build --parallel --target test_property test_differential
       - name: Property test, 100000 commands per seed
         run: build/test_property 100000 101 102 103 104 105
+      - name: Differential test, 100000 commands per seed
+        run: build/test_differential 100000 101 102 103 104 105
 
   bench-smoke:
-    # PLACEHOLDER, disabled until T18 (benchmark harness and workload generator).
-    # T18 replaces the step below with a short seeded run that fails only on a
-    # harness error. No latency numbers are claimed from shared CI runners.
-    if: false
+    # T18: a run of a few seconds of the benchmark harness, on one seed. It fails only if the
+    # harness fails or the JSON lacks a method field or a latency section. It asserts no latency
+    # or throughput value: runner hardware is unknown, so no numbers are claimed from CI.
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - run: echo "benchmark smoke lands with T18"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build lob_bench (Release)
+        run: |
+          cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target lob_bench --parallel
+      - name: Run a short seeded benchmark
+        run: >-
+          build/lob_bench --mix balanced --seed 1 --commands 20000 --warmup 1 --reps 3
+          --log-dir "$RUNNER_TEMP/bench-log" --json "$RUNNER_TEMP/bench-smoke.json"
+      - name: Check the JSON records the method and both latency sections
+        run: |
+          python3 -I - "$RUNNER_TEMP/bench-smoke.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          m = d["method"]
+          need = ["mix", "seed", "commands", "warmup", "reps", "rate_cmds_per_s", "stream_hash",
+                  "clock", "clock_resolution_ns", "percentiles", "cpu", "cores", "os",
+                  "compiler", "build_type", "flags", "git_sha", "invariants", "log_fsync",
+                  "log_dir", "pinning", "started_utc"]
+          missing = [k for k in need if k not in m]
+          empty = [k for k, v in m.items() if v in ("", None)]
+          assert not missing and not empty, f"missing {missing}, empty {empty}"
+          assert m["invariants"] is False, "benchmark built with the invariant checker on"
+          for s in ("core", "end_to_end"):
+              for k in ("p50_ns", "p90_ns", "p99_ns", "p99_9_ns", "max_ns", "throughput_cmds_per_s"):
+                  assert isinstance(d[s][k], int), (s, k)
+              assert len(d[s]["per_rep"]) == m["reps"], s
+          print(f"bench-smoke: {len(m)} method fields, none empty; core and end_to_end each have "
+                f"percentiles, throughput and {m['reps']} per_rep entries; stream {m['stream_hash']}, "
+                f"counts {d['counts']}")
+          EOF
