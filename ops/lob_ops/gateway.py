@@ -45,13 +45,14 @@ def _result(status: int, body: bytes, order_id: int) -> dict:
     more = {"sequence": answer["sequence"]} if isinstance(answer.get("sequence"), int) else {}
     if reports:
         more["reports"] = reports
-    if status == 200 and any(isinstance(r, dict) and r.get("kind") == "cancelled" and r.get("order_id") == order_id
-                             for r in reports):
+    cancelled = any(isinstance(r, dict) and r.get("kind") == "cancelled" and r.get("order_id") == order_id
+                    for r in reports)
+    if status == 200 and cancelled:
         return {"status": "accepted", **more}
     reason = answer.get("error")
     if not isinstance(reason, str) or not reason:
         return {"status": "unknown", "reason": f"http_{status}", "message": UNKNOWN, **more}
     # 503 overload is the one 5xx answer with which the core says that it did not take the command.
-    if 400 <= status < 500 or (status, reason) == (503, "overload"):
+    if not cancelled and (400 <= status < 500 or (status, reason) == (503, "overload")):
         return {"status": "rejected", "reason": reason, "message": str(answer.get("message", "")), **more}
     return {"status": "unknown", "reason": reason, "message": UNKNOWN, **more}

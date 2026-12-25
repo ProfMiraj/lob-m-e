@@ -65,6 +65,10 @@ def error(code, **more):
     ((500, b'{"sequence": 2, "reports": [{"kind": "cancelled", "order_id": 1}]}'), "unknown", "http_500"),
     ((503, error("starting")), "unknown", "starting"),  # only overload says that nothing reached the core
     ((422, b'{"error": 5}'), "unknown", "http_422"),
+    # A reject whose report shows the cancel says two things: no person may read "nothing changed".
+    ((404, error("unknown_order", reports=[{"kind": "cancelled", "order_id": 1}])), "unknown", "unknown_order"),
+    ((503, error("overload", reports=[{"kind": "cancelled", "order_id": 1}])), "unknown", "overload"),
+    ((404, error("unknown_order", reports=[{"kind": "cancelled", "order_id": 8}])), "rejected", "unknown_order"),
     ((200, b"[" * 60_000), "unknown", "http_200"),
 ])
 def test_only_a_clear_answer_is_a_success_or_a_reject(core, answer, status, reason):

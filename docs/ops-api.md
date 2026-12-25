@@ -216,7 +216,7 @@ POST /ops-api/proposals/P1/execute
 |---|---|---|
 | `accepted` | The core's report shows the cancel. | `sequence`, `reports` |
 | `rejected` | The core, or its gateway, refused the command. Nothing changed. | `reason` (a code of [api.md](api.md)), `message`, and `sequence`, `reports` if the core logged it |
-| `unknown` | No clear answer: a timeout, a broken connection, or a stop of the service. The action may have run. Also: the order belongs to another `account` than the action says. The core has no owner check yet, so it cancels the order, and its answer (`http_200`) has no report. | `reason`, `message`, sometimes `sequence` |
+| `unknown` | No clear answer: a timeout, a broken connection, a stop of the service, an answer that is not in the form of [api.md](api.md), or a refusal with a report that shows the cancel. The action may have run. Also: the order belongs to another `account` than the action says. The core has no owner check yet, so it cancels the order, and its answer (`http_200`) has no report. | `reason`, `message`, sometimes `sequence` |
 | `noted` | The proposal has no action. Nothing was sent. | |
 
 ### POST /ops-api/proposals/{id}/edit
