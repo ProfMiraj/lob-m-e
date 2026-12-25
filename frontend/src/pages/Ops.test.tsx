@@ -234,10 +234,32 @@ describe('/ops: a decision is for the action and the digest on the screen', () =
       return [200, proposals[0]];
     };
     fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
+    await wait(500); // the tick opens Approve
     await click('Approve', 1);
     await click('Execute action', 2); // it is in the place of Approve on a narrow screen
     await click('Execute action', 1);
     expect(backend.sent('POST').map((c) => c.route)).toEqual([DECIDE]);
+  });
+
+  it.each([100, 300, 700])('Approve, answer after %s ms: a second click soon after it does not execute, a later one does', async (delay) => {
+    const place = { clientX: 1000 + delay, clientY: 100 }; // no other test clicked there
+    const click = (name: string) => fireEvent.click(button(name), { detail: 1, ...place });
+    backend.routes[DECIDE] = async () => {
+      await new Promise((resolve) => { setTimeout(resolve, delay); });
+      proposals = [{ ...PROPOSAL, state: 'approved', approver: 'alice' }, NOTE];
+      return [200, proposals[0]];
+    };
+    fireEvent.click(screen.getByLabelText('I have read this action and its digest'));
+    await wait(500);
+    click('Approve');
+    await wait(delay);
+    await wait(); // the queue was read again: now the page changes
+    await wait(450);
+    click('Execute action');
+    expect(backend.sent('POST').map((c) => c.route)).toEqual([DECIDE]);
+    await wait(50);
+    click('Execute action');
+    expect(backend.sent('POST').map((c) => c.route)).toEqual([DECIDE, EXECUTE]);
   });
 
   it('takes no other step while a decision is on its way', async () => {

@@ -308,6 +308,7 @@ describe('/trade: one gesture sends at most one command, also when the core answ
     backend.routes[NEW] = ACCEPTED;
     type('Price', '100.00');
     type('Quantity', '3');
+    await wait(500); // the page has just opened
     await click('Send order', 1);
     await click('Send order', second);
     expect(backend.sent('POST')).toHaveLength(1);
@@ -316,18 +317,50 @@ describe('/trade: one gesture sends at most one command, also when the core answ
     expect(backend.sent('POST')).toHaveLength(2);
   });
 
-  it('Cancel: the second click does not cancel the order that moved under the pointer', async () => {
+  it.each([5, 300, 700])('Cancel, answer after %s ms: a click soon after the page changed does not cancel the next order', async (delay) => {
     setOrders(ORDER, { ...ORDER, order_id: 5 });
     await useAccount();
-    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = () => {
+    await wait(500);
+    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = async () => {
+      await new Promise((resolve) => { setTimeout(resolve, delay); });
       setOrders({ ...ORDER, order_id: 5 });
       return [200, { sequence: 7, reports: [{ ...accepted, kind: 'cancelled', remaining: 0 }] }];
     };
-    await click('Cancel order 4', 1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel order 4' }), { detail: 1, ...at });
+    await wait(delay); // now the page changes
+    await wait(370);
+    await click('Cancel order 5', 1);
+    await click('Cancel order 5', 1, { clientX: 100, clientY: 160 }); // another place: the button refuses this too
+    expect(backend.sent('DELETE')).toHaveLength(1);
+    await click('Cancel order 5', 1);
+    expect(backend.sent('DELETE')).toHaveLength(2);
+  });
+
+  it('a key works at once, also on a button that has just come', async () => {
+    setOrders(ORDER);
+    await useAccount();
+    await click('Cancel order 4', 0); // a key gives a click with detail 0
+    expect(backend.sent('DELETE')).toHaveLength(1);
+  });
+
+  it('Cancel: a row that a read moves under the pointer refuses a click for a moment, a scroll changes nothing', async () => {
+    let scrolled = 0;
+    const place = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: (this.closest('tr')?.rowIndex ?? 0) * 22 - scrolled } as DOMRect;
+    });
+    vi.stubGlobal('scrollY', 0);
+    setOrders(ORDER, { ...ORDER, order_id: 5 });
+    await useAccount();
+    await wait(1700);
+    setOrders({ ...ORDER, order_id: 5 }); // order 4 filled
+    await wait(300);
+    await click('Cancel order 5', 1);
+    expect(backend.sent('DELETE')).toHaveLength(0);
+    vi.stubGlobal('scrollY', scrolled = 100);
+    await wait(1880); // the next read finds the row at the same place of the page
     await click('Cancel order 5', 1);
     expect(backend.sent('DELETE')).toHaveLength(1);
-    await click('Cancel order 5', 1, { clientX: 100, clientY: 160 }); // another place: a new gesture
-    expect(backend.sent('DELETE')).toHaveLength(2);
+    place.mockRestore();
   });
 
   it('Enter held down: the key repeats, the order does not', () => {
