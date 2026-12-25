@@ -4,8 +4,8 @@ React + TypeScript + Vite finance terminal (T22): seven locked routes, keys `1`-
 
 Rules for all pages:
 
-- **One gesture sends at most one command.** The buttons use `Act` (`src/form.tsx`): it refuses the second click of a double click, and a second tap in the same place within 0.5 seconds. A held `Enter` counts one time.
-- **The keyboard focus stays.** When the control that has the focus leaves the page, the focus goes to the panel around it (`src/focus.ts`), and a digit that was meant for a lost field does not open another page.
+- **One gesture sends at most one command.** The buttons use `Act` (`src/form.tsx`): it refuses the second click of a double click, and a second tap in the same place within 0.5 seconds. It also refuses a click in the first 0.5 seconds after the button appeared, moved up or down on the page, or was free again, because that click was meant for what stood there before. Keys work at once, and a held `Enter` counts one time. Limit: the button does not see a move that comes from scrolling, for example when the page gets shorter while you are at its end.
+- **The keyboard focus stays.** When the control that has the focus leaves the page, the focus goes to the panel around it (`src/focus.ts`), and for 2 seconds a digit that was meant for a lost field does not open another page.
 - **A bad answer closes only its own box** (`src/Boundary.tsx`). The page then says so and has a button to open it again.
 
 `/book` (T23) shows the core's WebSocket feed (`src/feed.ts`, contract in `docs/api.md`). A sequence gap, a closed socket or an unanswered snapshot request marks the data `NOT LIVE` until the next snapshot. A dead link that does not close can show as live for up to about 30 seconds.
@@ -17,14 +17,15 @@ Rules for all pages:
 - The working orders come from `GET /api/orders`, after each command and every 2 seconds, never from a guess. If a read fails, the last known orders stay, marked `NOT CURRENT`.
 - The reason and the message of a reject are the words of the backend. A price goes out as the text that was typed.
 - After 503 `overload` or 429 `rate_limited`, `Send again` sends the same command with the same client id. It is only there while the page has the account and the symbol of that command.
-- After 504 `report_timeout`, or without a readable answer, the page says `RESULT NOT KNOWN` and offers no `Send again`. The client id that was sent stays in the form, so the core refuses a second copy of the order. It also stays after `duplicate_client_order_id`. `New id` gives another one, for an order that is new on purpose.
+- After 504 `report_timeout`, or without a readable answer, the page says `RESULT NOT KNOWN` and offers no `Send again`. The client id that was sent stays in the form, so the core refuses a second copy of the order. If you use another account and come back, the warning and the client id come back too, until a later answer shows that the core has this id.
+- The form gets a new client id only after the core used the old one: the order was accepted, or a reject has a `sequence`. A refusal by the gateway, for example `invalid_tick` or `duplicate_client_order_id`, keeps the id. `New id` gives another one, for an order that is new on purpose.
 - The results live in the memory of the tab: a change of page keeps them, a reload loses them.
 
 `/replay` (T24) starts a replay and lists the runs since the core started. `MATCH` needs the flag of the core and two equal hashes. Without both hashes the page says `NO HASHES TO COMPARE`.
 
 `/benchmarks` (T24) shows `docs/benchmarks/summary.json` through `GET /api/benchmarks`: each run of Book A and Book B, and the report in its own words, with its method, the state of the machine and its limits. It computes no average. `research/benchmark_summary.py` writes that file.
 
-`/ops` (T24, T32) is the approval queue of the ops service. The token is in the memory of the page only, and it is gone when you leave the page. The page reads the queue only when you act, so the action on the screen does not change while you read it. A decision carries the digest on the screen. If the service changed the title or the summary, the page shows the words of the proposer too. It warns when the events are of another order than the action.
+`/ops` (T24, T32) is the approval queue of the ops service. The token is in the memory of the page only, and it is gone when you leave the page. The page reads the queue only when you act, so the action on the screen does not change while you read it. While a step runs the page says `STEP RUNNING`, because one step can take 60 seconds. A decision carries the digest on the screen. If the service changed the title or the summary, the page shows the words of the proposer too. It warns when the events are of another order than the action.
 
 `npm ci && npm run dev` · `npm test` (vitest, jsdom) · `npm run build`.
 
