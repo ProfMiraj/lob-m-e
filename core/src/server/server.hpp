@@ -54,7 +54,8 @@ class Server {
   std::uint16_t port() const { return port_; }
   // Takes no new connection and no new request, answers the requests that it has, and returns when
   // every thread has ended. Then nothing pushes to the ring any more, so the engine can stop after
-  // it without losing a command. Takes at most the report timeout and one second.
+  // it without losing a command. Takes at most the report timeout and two seconds: one to send an
+  // answer that is on its way, and one to read what the client still sends (Connection::finish).
   void stop();
 
  private:

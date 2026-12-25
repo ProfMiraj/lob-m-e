@@ -70,7 +70,7 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
 
 | Limit | Value | A client over it |
 |---|---|---|
-| Request line and headers | 8192 bytes, 64 headers | 431 `headers_too_large` |
+| Request line and headers | 8192 bytes with the empty line after them, 64 headers | 431 `headers_too_large` |
 | Body | 4096 bytes, and only with a `Content-Length` | 413 `body_too_large`, 411 `length_required` |
 | From the first byte of a request to its last one | 10 seconds | 408 `request_timeout` |
 | From the connection to the first byte | 10 seconds | The connection closes without an answer. |
@@ -86,14 +86,16 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
   but those to `/ws/*` still reach the core (design-doc/02, section 7.1).
 - **Each answer** has the header `X-Content-Type-Options: nosniff`.
 - **What the server refuses** with 400 `bad_request`: a line that does not end with CR LF, another
-  control character, a target that is not a path of printable ASCII, a folded header, a space before
-  the colon, a request without exactly one `Host`, and a `Content-Length` that is not one plain
-  number.
+  control character (only a tab in the value of a header passes), a method that is not only upper-case
+  letters, a target that is not a path of printable ASCII, a header that is not `Name: value`, a folded
+  header, a space before the colon, a request without exactly one `Host`, two `Transfer-Encoding` or
+  two `Expect` headers, and a `Content-Length` that is not one plain number.
 - **Web pages of other sites** get 403 `forbidden_origin`, on each route and on `/ws/`, and nothing
   happens: no order, no WebSocket, no use of a limit. A browser lets a page of any site send orders
   here from its visitor's machine, and names that site in the `Origin` header. So a request with an
   `Origin` passes only if it is `http://` or `https://` with the host `localhost`, `127.0.0.1` or
-  the value of `LOB_DOMAIN`, on any port. `null`, an empty value, two `Origin` headers and any other
+  the value of `LOB_DOMAIN`, on any port. The number of the port can be over 65535: no browser sends
+  that, and the host decides. `null`, an empty value, two `Origin` headers and any other
   text are refused. A request without `Origin` passes: it comes from a program, for example `curl` or
   the ops service. The server never compares `Origin` with `Host`, because after DNS rebinding both
   have the name of the other site (`pages_of_other_sites_are_refused`).
@@ -113,9 +115,12 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
   for a wrong WebSocket handshake on `/ws/` does not close it, and the 503 for WebSocket 65 does not:
   the server read these requests.
 - **A stop** (`SIGINT` or `SIGTERM`): the server takes no new request, answers the requests that it
-  has, and closes each connection. A request that did not arrive whole gets no answer, and nothing
-  happened to it. Every order command that got through has its report in the log and its answer
-  (`stop_answers_what_it_took`).
+  has started, and closes each connection. A request that it did not start gets no answer, also if it
+  arrived whole, and nothing happened to it. Every order command that got through has its report in
+  the log and its answer (`stop_answers_what_it_took`), also if the client sent more requests behind it
+  (`stop_keeps_the_answers_on_their_way`). At a stop, the server waits at most one second for a client
+  that does not read its answers, and at most one second more for a client that still sends or keeps
+  its connection open.
 - **The status line has no reason phrase:** `HTTP/1.1 200 `. The examples below show one for the
   reader.
 - **The health check of the container** is `lob_core --probe http://127.0.0.1:8080/health`. It exits
@@ -159,12 +164,12 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 408 | `request_timeout` | The request did not arrive whole within 10 seconds. |
 | 409 | `replay_running` | A replay runs already (section Replay). |
 | 411 | `length_required` | The request has a `Transfer-Encoding`. A body needs a `Content-Length`. |
-| 413 | `body_too_large` | The body is over 4096 bytes. The answer does not wait for the body. |
+| 413 | `body_too_large` | The body is over 4096 bytes, or its `Content-Length` has more than 16 digits, also with zeros in front. The answer does not wait for the body. |
 | 417 | `expectation_failed` | The request has an `Expect` header. |
 | 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
 | 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. |
 | 429 | `rate_limited` | On `POST /replay`: the last replay ended too short a time ago. The message says how many seconds are left. |
-| 431 | `headers_too_large` | The request line and the headers are over 8192 bytes, or there are more than 64 headers. |
+| 431 | `headers_too_large` | The request line, the headers and the empty line after them are over 8192 bytes together, or there are more than 64 headers. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
 | 500 | `replay_failed` | `POST /replay` has no result. The message says why (section Replay). |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |

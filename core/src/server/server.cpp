@@ -60,7 +60,7 @@ Fd::~Fd() {
   if (fd_ >= 0) ::close(fd_);
 }
 
-// ---- One connection: every wait in it has an end, and stop() ends it earlier.
+// ---- One connection: every wait in it has an end, and stop() ends it earlier, but not finish().
 
 enum class Got { Data, Closed, Timeout, Stop };
 
@@ -129,6 +129,7 @@ class Connection {
   // destroy the last answer before the client reads it. So send the end, then read until the
   // client ends too, or for that long.
   void finish(milliseconds patience) {
+    stop_ = -1;  // a stop must not end this reading: the close would then be that reset
     ::shutdown(fd_.get(), SHUT_WR);
     const auto until = Clock::now() + patience;
     while (receive(until) == Got::Data && Clock::now() < until) in.clear();

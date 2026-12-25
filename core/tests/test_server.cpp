@@ -122,6 +122,7 @@ void pages_of_other_sites_are_refused() {
       "http://localhost/",
       "http://localhost:",
       "http://localhost, http://evil.example",
+      "http://evil.example:65536",
       "localhost",
       "//localhost",
       "x://localhost",
@@ -148,6 +149,7 @@ void pages_of_other_sites_are_refused() {
        {std::string{}, std::string("Origin: http://localhost\r\n"),
         std::string("Origin: https://localhost:8443\r\n"),
         std::string("Origin: http://127.0.0.1:5173\r\n"),
+        std::string("Origin: http://localhost:65536\r\n"),  // no port, but the host decides
         std::string("Origin: https://lob.example.org\r\n")}) {
     const auto a = c.ask(request("POST", "/orders", order_body(1, ++next), headers));
     CHECK(a && a->status == 200 && field(a->body, "sequence") == ++orders);  // no refused one took it
@@ -459,6 +461,48 @@ void stop_with_open_connections() {
   core.server.stop();  // does nothing
 }
 
+// A program can send many requests in one write and read no answer until the server has stopped. The
+// kernel still holds requests that the server did not read. A close would then be a reset, which
+// destroys the answers that are on their way. So the server first reads what is left.
+void stop_keeps_the_answers_on_their_way() {
+  constexpr ClientOrderId kOrders = 100;
+  constexpr int kReads = 400;  // about 19 kB for each answer: more than the kernel holds for a client
+  Core core("late");
+  Client late(core.server.port(), 4096);
+  std::string all;
+  for (ClientOrderId i = 0; i < kOrders; ++i) all += load_order(0, i);
+  for (int i = 0; i < kReads; ++i) all += request("GET", "/events?limit=1000");
+  all += load_order(0, kOrders);  // it arrives whole, but the server does not start it
+  CHECK(late.send(all));
+  await([&] { return core.venue.model.committed() >= kOrders; });
+  const auto start = Clock::now();
+  core.server.stop();
+  CHECK(Clock::now() - start < 5s);  // `late` keeps its end open
+  for (Sequence s = 1; s <= kOrders; ++s) {
+    const auto a = late.answer();
+    CHECK(a && a->status == 200 && field(a->body, "sequence") == s);
+  }
+  int reads = 0;
+  for (; const auto a = late.answer(); ++reads) CHECK(a->status == 200);
+  CHECK(!late.reset);
+  CHECK(reads <= kReads - 100);  // so more was left than the 4096 bytes that the server reads at once
+  core.venue.engine.stop();
+  CHECK(eventlog::scan(core.venue.log).last_sequence == kOrders);
+}
+
+// The same for a WebSocket: a ping that the server did not read must not destroy the close code.
+void stop_after_a_ping() {
+  Limits limits;
+  limits.tick = 10s;  // so the server reads nothing between the ping and the stop
+  Core core("ping", limits);
+  Client ws = core.websocket();
+  CHECK(ws.frame()->first == 0x81);
+  CHECK(ws.send(client_frame(0x89, "are you there")));
+  core.server.stop();
+  std::this_thread::sleep_for(20ms);  // a reset can come a moment after the normal end
+  CHECK(is_close(ws.frame(), 1001) && ws.ended() && !ws.reset);
+}
+
 // Clause 2: "health and metrics respond under load". Four clients send orders as fast as the core
 // answers them, two WebSockets follow the market, one more does not read, and four connections do
 // nothing. Meanwhile every GET /health and GET /metrics answers 200 within kBound. The bound is the
@@ -562,6 +606,8 @@ int main() {
   a_flood_waits_for_the_ticks();
   stop_answers_what_it_took();
   stop_with_open_connections();
+  stop_keeps_the_answers_on_their_way();
+  stop_after_a_ping();
   health_and_metrics_under_load();
   the_probe();
   CHECK(next_descriptor() == descriptors);  // no connection left one open
