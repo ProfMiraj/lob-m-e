@@ -32,8 +32,9 @@ UNKNOWN_ORDER = _error(404, "unknown_order", "you have no open order with this i
 OWNER_UNKNOWN = _error(409, "owner_unknown", "you have more open orders than the core lists, and this id is not in the list; "
                                              "nothing was sent")
 UNAVAILABLE = _error(503, "core_unavailable", "the core cannot be reached or gives no clear answer; no command was sent")
-UNKNOWN = _error(504, "result_unknown", "the core gave no clear answer, so the command may have run; read the open orders "
-                                        "before you repeat it")
+UNKNOWN = _error(504, "result_unknown", "the core gave no clear answer, so the command may have run; before you repeat it, read "
+                                        "the open orders and the position: an order that traded at once is not in the open "
+                                        "orders; a new order with the same client_id never executes twice")
 
 
 def _ask(core_url: str, method: str, path: str, fields: dict | None = None) -> Answer:

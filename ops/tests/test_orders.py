@@ -221,6 +221,17 @@ def test_a_200_without_reports_is_no_answer_to_a_command(api, core):
         assert api(*command)[1]["error"] == "result_unknown"
 
 
+def test_the_advice_after_an_unknown_result_prevents_a_second_trade(api, core, monkeypatch):
+    """An order that traded at once is not in the open orders. Who reads only them sends it again."""
+    core.fault = "drop"
+    answers = [api(*command)[1] for command in COMMANDS]
+    monkeypatch.setattr(orders, "new", None)  # a fault of the service
+    answers.append(api("POST", "/api/orders", NEW)[1])
+    assert [answer["error"] for answer in answers] == ["result_unknown"] * 3 + ["internal_error"]
+    for answer in answers:
+        assert "open orders" in answer["message"] and "position" in answer["message"] and "client_id" in answer["message"]
+
+
 def test_no_connection_to_the_core_is_a_503(api, core, monkeypatch):
     core.close()
     for route in ROUTES:

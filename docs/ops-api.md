@@ -74,11 +74,11 @@ refuses a setting where two people have one account. It cannot know who had a nu
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
 | 409 | `owner_unknown` | Order routes: the account has more open orders than the core lists (1000), and the id is not in the list. So the owner check has no answer, and nothing was sent. |
 | 413 | `body_too_large` | The body is over 65536 bytes, or over 4096 bytes on an order route. It was not read. |
-| 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal, or the open orders, again before you repeat the step. |
+| 500 | `internal_error` | A fault, for example the audit log cannot be written. Before you repeat the step, read the proposal again. On an order route, read the open orders and the position, as after a 504. |
 | 503 | `auth_not_configured` | No token is configured. Every route but health is closed. |
 | 503 | `core_unavailable` | Queue: the events of the order could not be read from the core. Nothing was proposed. Without `order_id`, a proposal works while the core is down. Order routes: the service cannot connect to the core, or a read has no clear answer, also the read of the owner check. No command was sent. |
 | 503 | `busy` | All 32 connections are in use. Nothing was sent. |
-| 504 | `result_unknown` | Order routes: the command went out, but no clear answer of the core came back. It may have run, or it can still run. Read the open orders before you repeat it. |
+| 504 | `result_unknown` | Order routes: the command went out, but no clear answer of the core came back. It may have run, or it can still run. Before you repeat it, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. |
 
 A refusal by the core is not an error in the queue. It is the `result` of the execution, with status 200. On
 an order route, it passes on with its own status and its own JSON, so there each error of
@@ -471,7 +471,7 @@ through for an order of another person.
 |---|---|
 | 200 | The core took the command. The body has the `sequence` and the `reports`. |
 | 4xx, or 503 with an `error` | The command did nothing, and it will do nothing later. |
-| 500 or 504 | The result is not known. Read the open orders before you repeat the command. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
+| 500 or 504 | The result is not known. Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
 
 A command goes to the core one time. The service never repeats it. If the core sends an answer that is not in the
 form of [api.md](api.md), or a status that is not there, the answer to a command is a 504.
