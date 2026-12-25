@@ -6,12 +6,18 @@ services:
     ports: !override
       - "8080:80"
       - "8443:443"
-    # Healthy in CI means more (T17): Caddy reaches the core and the ops service, and it hides the
-    # event log. This test replaces the one of docker-compose.yml; the times stay. Caddy's own CA
-    # signed the certificate for localhost, so wget does not check it. $$ is a $ for the shell.
+    # Healthy in CI means more (T17, T35): Caddy reaches the core and the ops service, it hides the
+    # event log, and an order goes through it and rests in the book. Only the first run adds the
+    # order to the log. Later ones get a 400 for the used client_id, so the answer does not count.
+    # This test replaces the one of docker-compose.yml; the times stay. Caddy's own CA signed the
+    # certificate for localhost, so wget does not check it. $$ is a $ for the shell.
     healthcheck:
       test:
         - CMD-SHELL
         - >-
-          get() { wget -q -O /dev/null --no-check-certificate "https://localhost$$1"; };
-          get /api/health && get /ops-api/health && get /api/events 2>&1 | grep -q ' 404 '
+          get() { wget -q -O - --no-check-certificate "https://localhost$$1"; };
+          wget -q -O /dev/null --no-check-certificate --header 'Origin: https://localhost' --post-data
+          '{"symbol":"DEMO","account":9999,"client_id":1,"side":"buy","type":"limit","tif":"gtc","price":"0.01","quantity":1}'
+          https://localhost/api/orders;
+          get /api/health && get /ops-api/health && get /api/events 2>&1 | grep -q ' 404 ' &&
+          get '/api/orders?account=9999' | grep -q '"client_id":1,'

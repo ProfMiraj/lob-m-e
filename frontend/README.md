@@ -37,4 +37,4 @@ Its Latency panel (T28, `src/latency.tsx`) shows p50, p99, p99.9, the maximum an
 
 `npm ci && npm run dev` · `npm test` (vitest, jsdom) · `npm run build`.
 
-`npm run dev` needs no Docker. It sends `/api` (without this prefix) and `/ws` to a core on `127.0.0.1:8080`, and `/ops-api` to an ops service on `127.0.0.1:8000` (`vite.config.ts`). While one of them does not run, the pages say `NO CONNECTION TO THE SERVER` or `FEED NOT CONNECTED`, and the terminal shows `proxy error` lines.
+`npm run dev` needs no Docker. It sends `/api` (without this prefix) and `/ws` to a core on `127.0.0.1:8080`, and `/ops-api` to an ops service on `127.0.0.1:8000` (`vite.config.ts`). `LOB_LISTEN` and `LOB_OPS_LISTEN` give other addresses. While one of them does not run, the pages say `NO CONNECTION TO THE SERVER` or `FEED NOT CONNECTED`, and the terminal shows `proxy error` lines. `run.py` in the root starts all parts, with `vite preview` on the production build.

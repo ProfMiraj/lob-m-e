@@ -430,7 +430,8 @@ that it makes, not for files that are already there.
   again, propose the action again and get a new approval.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
-- The tests in CI use a stand-in core. The end-to-end test also runs against a real `lob_core` when
+- The tests in `ops/` use a stand-in core. `test_stack.py`, which `ctest` runs, sends one approved cancel to a real
+  `lob_core`. The end-to-end test also runs against a real `lob_core` when
   `LOB_TEST_CORE_URL` names one, and then compares the answers of the two. Two of its tests need a fault in
   the core, so they run with the stand-in only.
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The

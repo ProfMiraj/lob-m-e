@@ -4,7 +4,7 @@ Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM
 
 | Service | What runs today | Health check |
 |---|---|---|
-| `caddy` | HTTPS reverse proxy: `/api/*` to core:8080 without `/api`, `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80. `/api/events` is 404: it names the accounts of all clients | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, and `/api/events` is 404 (`docker-compose.ci.yml`) |
+| `caddy` | HTTPS reverse proxy: `/api/*` to core:8080 without `/api`, `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80. `/api/events` is 404: it names the accounts of all clients | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, `/api/events` is 404, and one order goes through and rests in the book (`docker-compose.ci.yml`) |
 | `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
 | `core` | `lob_core` on port 8080 (T17), built in `core/Dockerfile`; event log and snapshots on volumes | `GET /health`, asked by `lob_core --probe` |
 | `ops` | the approval queue on port 8000 (T32); closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |

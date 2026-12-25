@@ -1,7 +1,7 @@
 # Project Management — Goals, Features and Ticket Breakdown
-Status: derived from locked design 2026-12-24 (`01-parts-and-inner-machinery.md`, `02-architecture-and-wiring.md`). Tickets are implementation units for GitHub issues; GitHub issues #1-#34 mirror this table. Sequence is dependency order. Cut lines at the end.
+Status: derived from locked design 2026-12-24 (`01-parts-and-inner-machinery.md`, `02-architecture-and-wiring.md`). Tickets are implementation units for GitHub issues. The GitHub issues #1 to #34 are T01 to T34. #81 is the goal G9 with the design of its tickets, #82 to #87 are T35 to T40, and #88 is T41. Sequence is dependency order. Cut lines at the end.
 ## Goals
-- **G1 Core correctness** — Deterministic price-time matching core that is provably correct before it is fast.- **G2 Determinism & recovery** — Events are truth: log, snapshot, replay and crash recovery reproduce identical state.- **G3 Gateway & market data** — Sequenced ingress through SPSC ring, execution reports, snapshot+diff market data, API edge.- **G4 Performance proof** — Measured latency/throughput with stated method; Book A baseline, Book B optimisation, honest A/B.- **G5 Finance-terminal frontend** — Dense Bloomberg/FactSet-style terminal (original UI) displaying backend truth only.- **G6 Deployment & operability** — £0 always-on Oracle deployment, Compose+Caddy, CI, observability, backups, optional Kafka downstream.- **G7 LLM ops at edges** — Retrieval, MCP read tools, HITL incident flow and post-trade narration that never touch matching.- **G8 Presentation & proof** — Demo and interview pack proving hardest decisions and measured outcomes, honest claim boundary.
+- **G1 Core correctness** — Deterministic price-time matching core that is provably correct before it is fast.- **G2 Determinism & recovery** — Events are truth: log, snapshot, replay and crash recovery reproduce identical state.- **G3 Gateway & market data** — Sequenced ingress through SPSC ring, execution reports, snapshot+diff market data, API edge.- **G4 Performance proof** — Measured latency/throughput with stated method; Book A baseline, Book B optimisation, honest A/B.- **G5 Finance-terminal frontend** — Dense Bloomberg/FactSet-style terminal (original UI) displaying backend truth only.- **G6 Deployment & operability** — £0 always-on Oracle deployment, Compose+Caddy, CI, observability, backups, optional Kafka downstream.- **G7 LLM ops at edges** — Retrieval, MCP read tools, HITL incident flow and post-trade narration that never touch matching.- **G8 Presentation & proof** — Demo and interview pack proving hardest decisions and measured outcomes, honest claim boundary.- **G9 End-to-end product** — A person logs in on the web page, and the order goes through the Python service to the C++ core for the account of this person. One command starts all parts, and tests prove the whole path.
 ## Ticket breakdown
 | ID | Ticket | Goal | Feature | Dependencies | Proof / test |
 |---|---|---|---|---|---|
@@ -39,6 +39,13 @@ Status: derived from locked design 2026-12-24 (`01-parts-and-inner-machinery.md`
 | T32 | HITL incident drafting and approval queue | G7 LLM ops at edges | HITL ops | T24,T30,T31 | End-to-end approval test |
 | T33 | Post-trade / backtest analysis narration | G7 LLM ops at edges | Analysis | T11,T21,T31 | Analysis report artefact |
 | T34 | Demo script, README proof and interview rehearsal pack | G8 Presentation & proof | Presentation | T21,T24,T26,T32 | Recorded/walked demo checklist |
+| T35 | One start command and one test of the whole stack | G9 End-to-end product | Run and test the whole stack | T17,T24,T25,T32 | `test_stack.py`, ctest `stack` |
+| T36 | Python service: order routes with a login, one account for each person, and an owner check | G9 End-to-end product | Order routes of the Python service | T17,T32 | `ops/tests/` with a stand-in core, end-to-end tests with a real core |
+| T37 | The switch: the pages log in, and their orders go through the Python service | G9 End-to-end product | Login of the pages, and the way of their orders | T24,T25,T35,T36 | Page tests, `test_stack.py`, health check of Caddy in CI |
+| T38 | A limit on order commands for each person | G9 End-to-end product | Fair use of the order routes | T36 | Tests with a clock that the test moves |
+| T39 | Proof of the order path: security tests, failure tests, measured cost, demo | G9 End-to-end product | Proof of the whole path | T35,T36,T37,T38 | Attack and failure tests, report of the measured cost |
+| T40 | Owner check in the C++ core as well (on hold until T39 is done) | G9 End-to-end product | Account ownership in the core | T39, then a new decision | Differential and replay tests |
+| T41 | Core server: a stop keeps the answers that are on their way, and docs/api.md names the edge cases | G3 Gateway & market data | HTTP server of the core | T17 | New tests in `core/tests/test_server.cpp` |
 
 ## Ticket detail
 
@@ -507,6 +514,10 @@ Acceptance criteria:
 - [ ] Every locked decision explainable without notes
 - [ ] No production-experience or benchmark overclaim
 
+### T35 to T41
+
+The details are in the GitHub issues #82 to #88. #81 has the design of G9.
+
 ## Sequencing
 
 1. G1 core correctness T01-T08 — nothing else matters if matching is wrong.
@@ -517,6 +528,7 @@ Acceptance criteria:
 6. G6 deployment/operability T25-T29 — Compose shape early, Oracle proof after core service exists.
 7. G7 LLM ops T30-T33 — only after core correct and measured; MCP tools first.
 8. G8 presentation T34 — demo/rehearsal from measured artefacts.
+9. G9 end-to-end product T35-T39 — one start command first, then the order routes, then the switch of the pages, then the proof. T40 is on hold.
 
 ## Cut lines
 

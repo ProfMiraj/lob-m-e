@@ -49,13 +49,14 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The page `/replay` shows the live hash next to the replay hash, with `MATCH` or `MISMATCH` (tested with a stand-in server) | `frontend/src/pages/Replay.test.tsx` |
 | The page `/benchmarks` puts the hardware, the compiler, the method and the commit next to the numbers (tested with a stand-in server). Its data file is a copy of the committed results | `frontend/src/pages/Benchmarks.test.tsx`, `research/test_benchmark_summary.py` |
 | The page `/ops` shows the action and its digest before an approval, sends that digest with the decision, and keeps the token in memory only (tested with a stand-in service) | `frontend/src/pages/Ops.test.tsx` |
+| The real parts work together, without containers: an order, an amend and a cancel show on `/ws/`, a cancel runs only after a second person approves it, and after a stop and a new start the open orders and the approval queue are the same. `python3 test_stack.py` goes through the page server, as a browser does. `ctest` and CI run it without the page server | `test_stack.py` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
 | Over HTTP, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
 | The Kafka copy catches up from the log after an outage (tested with synthetic records) | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
-| The containers start healthy, and a backup restores on an Arm runner | CI workflow `compose` |
+| The containers start healthy, an order goes through Caddy and rests in the book, and a backup restores on an Arm runner | CI workflow `compose` |
 
 **Limits of crash recovery.** The drill kills the process, not the machine, and no
 test cuts the power of a real disk. `lob_core` refuses to start on a damaged log,
@@ -95,7 +96,7 @@ values above. The decision rule and the limits are in the
 |---|---|
 | A login for orders, and a limit for each client. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
-| A test that sends an order through the containers, and a restore of a log with orders. CI starts the containers and restores a backup set, but it sends no order | - |
+| In CI: a page in a browser, the page server of `run.py`, `/ws/` through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
@@ -168,6 +169,8 @@ core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
 frontend/     React + TypeScript + Vite finance terminal
 ops/          Python ops layer (retrieval, read-only MCP tools, approval service, Kafka publisher)
 research/     Result summaries from benchmark and replay files; order-flow placeholder
+run.py        Builds and starts everything on this machine, without Docker
+test_stack.py Sends an order through all the parts
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
 docs/         Demo script, API contract, approval service contract, benchmark reports, crash recovery runbook and drill
 .github/      CI workflow
@@ -176,6 +179,28 @@ docs/         Demo script, API contract, approval service contract, benchmark re
 ## Build and test
 
 Run each block from the repo root.
+
+Everything, without Docker (requires all the tools that the parts below name):
+
+```bash
+python3 run.py          # builds and starts the core, the approval service and the pages, until Ctrl-C
+```
+
+- **Open** http://127.0.0.1:5173/. For `/ops`, `run.py` prints a token for `alice` and one for `bob`, new at each start.
+  It does not use a `LOB_OPS_TOKENS` of your own.
+- **The data** stays in `event-log/`, `snapshots/` and `ops-data/`, and the next start goes on with it. To start
+  empty, stop `run.py` and move or delete all three folders together.
+- **Other ports:** `LOB_LISTEN` (core, `127.0.0.1:8080`), `LOB_OPS_LISTEN` (approval service, `127.0.0.1:8000`) and
+  `LOB_PAGES_LISTEN` (pages, `127.0.0.1:5173`). `LOB_LOG_DIR`, `LOB_SNAPSHOT_DIR`, `LOB_OPS_DB` and
+  `LOB_OPS_AUDIT_LOG` give the data other places.
+- **After a `kill -9` of `run.py`** the parts still run. This shows them:
+  `lsof -nP -iTCP:8080 -iTCP:8000 -iTCP:5173 -sTCP:LISTEN`
+
+The test of all parts together uses free ports and a data folder of its own:
+
+```bash
+python3 test_stack.py
+```
 
 Core (requires CMake ≥ 3.20 and a C++20 compiler):
 
@@ -213,9 +238,10 @@ docker compose -f deploy/docker-compose.yml config --quiet   # checks the config
 
 ## Frontend routes
 
-The pages show live data when `lob_core` runs, and `/ops` when the approval service runs
-([how to start it](ops/README.md)). Without them, the pages say so, and they never show
+The pages show live data when `lob_core` runs, and `/ops` when the approval service runs.
+`python3 run.py` starts both. Without them, the pages say so, and they never show
 sample numbers. `/design` needs neither. The tests of the pages use a stand-in server.
+`test_stack.py` uses the real parts, but it opens no page in a browser.
 
 | Route | Purpose |
 |---|---|
