@@ -58,7 +58,7 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 27 tests, then `100% tests passed`.
+On the screen: 28 tests, then `100% tests passed`.
 
 > "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
