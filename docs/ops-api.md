@@ -177,7 +177,8 @@ POST /ops-api/proposals/P1/decision
 ### POST /ops-api/proposals/{id}/execute
 
 No body, or `{}`. It sends an approved action to the core, one time. An approval is good for 15
-minutes. After that, execute is refused and the proposal becomes `void`.
+minutes, also if the clock of the machine is set back. After that, execute is refused and the proposal
+becomes `void`.
 
 ```request as alice
 POST /ops-api/proposals/P1/execute
@@ -397,6 +398,8 @@ the next execute or start. Until the log works again, no other action runs.
 - Wrong tokens are not logged, because an open route must not let a stranger fill the disk.
 - A restored backup brings back an older queue. An approval in it is still good until 15 minutes after it
   was given, also if its action was sent after the backup.
+- After a restart, only the clock of the machine tells the age of an approval. If it was set back in the
+  meantime, the approval is good for that much longer. If the approval is then in the future, it is refused.
 - No test cuts the power of a disk. The tests stop and kill the process.
 - One person with two tokens can approve their own proposal. The person who hands out the tokens must
   prevent that.

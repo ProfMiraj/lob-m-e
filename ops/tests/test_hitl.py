@@ -326,6 +326,42 @@ def test_queue_survives_a_restart(audit, tmp_path):
     assert len(gw.received) == 1
 
 
+@pytest.fixture
+def clocks(monkeypatch):
+    """The wall clock, which somebody can set, and the clock that only goes on."""
+    class Clocks:
+        wall, steady = hitl.time.time(), hitl.time.monotonic()
+
+        def wait(self, seconds, wall_shows=None):
+            self.steady += seconds
+            self.wall += seconds if wall_shows is None else wall_shows
+
+    c = Clocks()
+    monkeypatch.setattr(hitl.time, "time", lambda: c.wall)
+    monkeypatch.setattr(hitl.time, "monotonic", lambda: c.steady)
+    return c
+
+
+def test_an_approval_is_good_for_15_minutes(audit, clocks):
+    q = queue(FakeGateway())
+    in_time, late = approved(q), approved(q)
+    clocks.wait(15 * 60)
+    assert q.execute(in_time.id, "alice") == {"status": "accepted"}
+    clocks.wait(1)
+    with pytest.raises(hitl.HitlError, match="expired"):
+        q.execute(late.id, "alice")
+
+
+def test_a_clock_that_goes_back_does_not_extend_an_approval(audit, clocks):
+    gw = FakeGateway()
+    q = queue(gw)
+    p = approved(q)
+    clocks.wait(27 * 60, wall_shows=14 * 60)
+    with pytest.raises(hitl.HitlError, match="expired"):
+        q.execute(p.id, "alice")
+    assert gw.received == [] and p.state == "void"
+
+
 def test_approval_expires_across_a_restart(audit, tmp_path, monkeypatch):
     q = on_disk(tmp_path / "q", FakeGateway())
     late, early = approved(q), approved(q)

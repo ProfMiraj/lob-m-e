@@ -145,6 +145,7 @@ class Queue:
         self.store = store or Store()
         self._lock = threading.Lock()
         self._sending: set[str] = set()  # sent by this process, no answer yet
+        self._approved: dict[str, float] = {}  # when this process approved it, on a clock that nobody can set back
         self.proposals: dict[str, Proposal] = {}
         for body in self.store.load():
             self.proposals[body["id"]] = Proposal(**body)
@@ -278,6 +279,7 @@ class Queue:
             if approve:
                 changes |= {"approved_digest": digest, "approved_at": time.time()}
             self._commit(event, approver, p, changes, digest=digest)
+            self._approved[pid] = time.monotonic()
             return p
 
     def execute(self, pid: str, actor: str) -> dict:
@@ -287,10 +289,11 @@ class Queue:
             p = self._get(pid, actor, "executed")
             if p.state != "approved" or p.approved_digest is None:
                 self._deny("executed", actor, p, f"only an approved proposal executes; this one is {p.state}")
-            why = None
+            why, age = None, time.time() - p.approved_at
+            here = time.monotonic() - self._approved.get(pid, time.monotonic())  # 0 if approved before a restart
             if p.digest() != p.approved_digest:
                 why = "the action changed after approval; it needs a new review"
-            elif not 0 <= time.time() - p.approved_at <= APPROVAL_TTL:  # below 0: the clock went back
+            elif age < 0 or max(age, here) > APPROVAL_TTL:  # below 0: the clock went back
                 why = "the approval expired; draft it again"
             else:
                 try:
