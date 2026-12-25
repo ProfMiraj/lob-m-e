@@ -2,7 +2,7 @@
 
 For the person who gives the demo live. Each step has a command, what appears on the screen, and what to say.
 
-The demo shows an engine whose rules are tested. It does not show a live order in the web page: the HTTP and WebSocket server is not built yet, so nothing feeds the running engine or the web page. Say this early.
+The demo shows an engine whose rules are tested, and then a live order in the web pages. Everything runs on your machine. Steps 1 to 12 need no Docker.
 
 ## Before the audience arrives
 
@@ -37,12 +37,14 @@ You need these tools:
    (cd frontend && npm ci)
    ```
 
-4. Open three terminals, all at the repo root.
+4. Open five terminals, all at the repo root. The ports 8080, 8000 and 5173 must be free.
    - **Terminal A** stays at the root.
    - **Terminal B**: run `cd ops`.
-   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`. When you open a page, this terminal shows `proxy error` lines: it looks for the servers that do not exist yet.
+   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`. It sends the requests of the pages to the engine and to the approval service. While one of them does not run, this terminal can show `proxy error` lines.
+   - **Terminal D** is for the engine (step 7).
+   - **Terminal E** is for the approval service (step 11). Run `cd ops`.
 
-5. Do every step below one time. If a step fails now, leave it out of the demo.
+5. Do every step below one time. If a step fails now, leave it out of the demo. Then stop the engine and the approval service with Ctrl-C. Step 7 starts with a new, empty log each time, so the order numbers below come out the same.
 
 ## The demo
 
@@ -58,7 +60,7 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 30 tests, then `100% tests passed`.
+On the screen: 34 tests, then `100% tests passed`. It takes about 40 seconds.
 
 > "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
@@ -121,30 +123,40 @@ On the screen: `"start_record": 0` and a `replay_hash`, then a `start_record` of
 
 > "An engine under load wrote this log, and it stopped in the middle. The first replay starts at the first record, the second one at a snapshot. Both end with the same hash of the book, the risk state and the trades. One of the tests in step 2 also compares a replay with the live run."
 
-### 7. Start and stop the engine (terminal A)
+### 7. Start the engine and send an order (terminals D, A and B)
+
+In terminal D:
 
 ```bash
-core/build/lob_core
+DATA=$(mktemp -d)
+LOB_LOG_DIR=$DATA LOB_SNAPSHOT_DIR=$DATA core/build/lob_core
 ```
 
-On the screen: three JSON lines. The first one has `"event":"recovered","records":0`, the second one has `"event":"started"`, the third one has `"event":"listening"` and `"port":8080`.
+On the screen: three JSON lines. The first one has `"event":"recovered"` and `"records":0`, the second one has `"event":"started"`, the third one has `"event":"listening"` and `"port":8080`.
 
 > "This is the real process. It recovers from its log on every start, and this log is empty. Each log line is JSON, and a test checks that no secret gets into it."
 
-Leave it running. In terminal B:
+Leave it running until the end. In terminal A, send two orders:
+
+```bash
+curl -s http://127.0.0.1:8080/orders -d '{"symbol":"DEMO","account":1,"client_id":1,"side":"sell","type":"limit","tif":"gtc","price":"100.50","quantity":10}'; echo
+curl -s http://127.0.0.1:8080/orders -d '{"symbol":"DEMO","account":1,"client_id":2,"side":"sell","type":"limit","tif":"gtc","price":"100.505","quantity":10}'; echo
+```
+
+On the screen: `"sequence":1` and a report with `"kind":"accepted"` and `"order_id":1`. Then `"error":"invalid_tick"`.
+
+> "The first order rests in the book. Its answer came after the write to the log, not before. The second price is between two ticks, so the gateway refuses it, and it never reaches the engine."
+
+In terminal B:
 
 ```bash
 curl -s http://127.0.0.1:8080/metrics | grep -E '^lob_(ring_depth|receipt_to_report)'
 LOB_CORE_URL=http://127.0.0.1:8080 python3 -m lob_ops.health
 ```
 
-On the screen: `lob_ring_depth 0`, the latency quantiles with the value `NaN` and a count of 0. Then one JSON line with `"ok": true`, `"overload": false` and `"stale": false`.
+On the screen: `lob_ring_depth 0`, the latency quantiles in seconds and a count of 1. Then one JSON line with `"ok": true`, `"overload": false` and `"stale": false`.
 
-> "The engine gives its metrics as text, and the health check asks for them over HTTP. Nobody sent an order yet, so there is no latency to show, and it says so. It does not show a sample number."
-
-Go back to terminal A and press Ctrl-C. On the screen: a line with `"event":"stopped"` and `"last_order_id":0`. In terminal B, run only the last command again. Now it says `"ok": false` and `"stale": true`, and the `"error"` ends with `Connection refused`.
-
-> "The process is gone, so the check has nothing to judge. It says so, and it never calls that healthy."
+> "The engine gives its metrics as text, and the health check asks for them over HTTP. The count is 1, because one order reached the engine. One value is not a measurement: the measured numbers come at the end."
 
 ### 8. Kill the engine and recover (terminal A)
 
@@ -152,21 +164,51 @@ Go back to terminal A and press Ctrl-C. On the screen: a line with `"event":"sto
 sh docs/runbooks/crash-recovery-drill.sh core/build
 ```
 
-On the screen, in a few seconds: three cycles. Each one shows `Killed`, a `recovered` line, the number of acknowledgements `all in the recovered log`, and `a full replay from record 1 gives the same state hash`. Then `damaged log: lob_core refused to start and exited with 1` and `DRILL PASSED`.
+On the screen, in a few seconds: three cycles. Each one shows `Killed`, a `recovered` line, the number of acknowledgements `all in the recovered log`, and `a full replay from record 1 gives the same state hash`. Then `damaged log: lob_core refused to start and exited with 1` and `DRILL PASSED`. The drill has a log of its own, so the engine in terminal D goes on.
 
 > "A test program runs the engine under load, and the drill kills it three times. Each time, `lob_core` recovers from the snapshot and the log, and every order that the client had an answer for is still in the log."
 
 > "There are limits. The drill kills the process, not the machine, and no test cuts the power of a real disk. If the log is damaged, the engine refuses to start, and there is no automatic repair."
 
-### 9. Show the web terminal (browser)
+### 9. Trade in the web terminal (browser, terminals A and D)
 
-Open `http://localhost:5173/design`. Then press `2`, `1` and `3`.
+The number keys open the pages. They do not work while the cursor is in a field: click on an empty place first.
 
-On the screen: the design documents, the decision log D1 to D12 and the failure modes. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right. Then the Overview page, where the core is `UNREACHABLE`. Then the Trade page, with the order form and no orders. Do not send an order: no server can answer it.
+1. Open `http://localhost:5173/`. On the screen: the core is `OK`, `FEED LIVE` at the top right, the ask `100.50` of your order, and the latency of one command.
 
-> "The design page shows the real design documents. The other pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no data. They never show sample numbers."
+2. Press `3` for the Trade page. Type the account `2` and press **Use account**. Then type the price `100.50` and the quantity `4`, and press **Send order**.
 
-The keys `4`, `5` and `6` open the Replay, Benchmarks and Ops pages. Without a server, their panels show `NO DATA · NO CONNECTION TO THE SERVER, HTTP 500`. The Replay page also shows its two buttons, and the Ops page a field for a token. Do not use them.
+   On the screen: `accepted, fill · ORDER 2 · SEQUENCE 2`, and the fill of 4 at `100.50`.
+
+   > "This order meets the one from the terminal. The page shows what the engine said and nothing else. It does no matching of its own."
+
+3. Change the price to `20000.00` and press **Send order**. On the screen: `REJECTED · price_collar`, also in the last panel.
+
+   > "The risk check stops a price that is far away from the market. The page shows the reason in the words of the engine."
+
+4. Change the price to `99.50` and press **Send order**. The order appears under the working orders, with buttons to amend and to cancel it.
+
+5. Press `2` for the Book page. On the screen: bid `99.50` with 4, ask `100.50` with 6 left, and one trade.
+
+6. Press `4` for the Replay page, then press **Run replay**. On the screen: `RUN 1 · MATCH` and two equal hashes.
+
+   > "The engine makes a hash of its live state. A second one reads the log from the first record and builds the state again. The hashes are equal, so the log holds the truth."
+
+7. Press `1`. In terminal A, kill the engine:
+
+   ```bash
+   pkill -9 lob_core
+   ```
+
+   On the screen, after some seconds: `FEED NOT CONNECTED`, the core is `UNREACHABLE`, and the last numbers have the mark `LAST KNOWN DATA, NOT LIVE`. In terminal B, run the health check of step 7 again. It says `"ok": false` and `"stale": true`, and the `"error"` ends with `Connection refused`.
+
+   > "Old data never looks like live data, and the check never calls a dead engine healthy."
+
+8. In terminal D, run the second line of step 7 again, with the same `$DATA`. On the screen: `"records":5`. In the browser, after some seconds: `FEED LIVE`, the same bid and ask, and `THE CORE RESTARTED · THE NUMBERS BEGIN AGAIN` at the latencies.
+
+   > "I killed it without a warning. It read its log and goes on with the same book and the next sequence number."
+
+9. Press `5` and then `7`. On the screen: the benchmark runs with the machine and the method next to the numbers, then the design documents, the decision log D1 to D12 and the failure modes.
 
 ### 10. Call the read-only tools (terminal B)
 
@@ -180,13 +222,41 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 
 > "A language model can use these tools to investigate. It cannot change the book: no tool can write. A refused call is also in the audit log."
 
-### 11. Show the human approval rule (terminal B)
+### 11. Show the human approval rule (terminals E and B, browser)
+
+In terminal E, start the approval service with a token for each of two people:
+
+```bash
+dir=$(mktemp -d)
+export LOB_OPS_DB="$dir/queue.sqlite3" LOB_OPS_AUDIT_LOG="$dir/audit.log" LOB_CORE_URL=http://127.0.0.1:8080
+ALICE=$(openssl rand -hex 32) BOB=$(openssl rand -hex 32)
+export LOB_OPS_TOKENS="alice:$ALICE,bob:$BOB"
+echo "alice $ALICE"; echo "bob   $BOB"
+python3 -m lob_ops.service
+```
+
+On the screen: two tokens, then `listening on 127.0.0.1:8000, 2 token(s)`. The tokens are good only for this process on your machine.
+
+In the browser:
+
+1. Press `6` for the Ops page. Paste the token of alice and press **Use token**.
+2. Under **New proposal**, type a title and a summary. Type `1` in **Events of order**. Choose the action `cancel_order`, the order `1` and the account `1`. Press **Propose**. On the screen: the proposal `P1`, with the two events of order 1 from the log of the engine, the action and its digest.
+3. Tick `I have read this action and its digest` and press **Approve**. On the screen: `refused · approval needs a human who neither proposed nor edited it`.
+
+   > "Alice proposed it, so she cannot approve it."
+
+4. Press **Forget token** and paste the token of bob. Press `P1` in the queue, tick the box and press **Approve**, then **Execute action**. On the screen: `P1 · executed · accepted`, the answer of the engine, and the audit log with each step and each name.
+5. Press `2`. The ask side of the book is empty.
+
+> "The approval service has no way of its own into the book. It sent the same cancel that every client can send. If the engine says no, the answer is no."
+
+Then show the tests of these rules, in terminal B:
 
 ```bash
 python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: 10 tests, then `10 passed`. Point at these four:
+On the screen: 11 tests, then `10 passed, 1 skipped`. Point at these four:
 
 - `test_unapproved_proposal_cannot_execute`
 - `test_approval_cannot_bypass_backend_risk_checks`
@@ -195,7 +265,7 @@ On the screen: 10 tests, then `10 passed`. Point at these four:
 
 > "Each test starts the real approval service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
 
-> "The core in these tests is a stand-in, because the server of the real core is not built."
+> "The core in these tests is a stand-in, because some of them need a fault in the core. The skipped test compares the stand-in with the real core, and it runs when I give it the address of one."
 
 ### 12. Search the documents (terminal B)
 
@@ -211,17 +281,23 @@ Do not write one of these queries in a file under `docs/`. The search indexes th
 
 ### 13. Optional: start the deployment (terminal A)
 
-Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml).
+Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). **Nobody ran this step with the real core yet.** So do it before the audience arrives, also because the first build takes minutes.
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d --build --wait
 docker compose -f deploy/docker-compose.yml ps
+curl -sk https://localhost/api/health
+```
+
+On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy. Then the answer of the core, with `"status":"ok"`.
+
+Open `https://localhost/`. The browser warns, because the certificate is from a local authority of Caddy: accept it. On the screen: the same pages, with `FEED LIVE` and an empty book. This core has a log of its own. Send an order on `/trade`, as in step 9. Then stop the containers:
+
+```bash
 docker compose -f deploy/docker-compose.yml down
 ```
 
-On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy.
-
-> "This is the shape of the deployment. The core container is a placeholder: the engine does not run in it yet. The ops container runs the approval service, and it is closed because no person has a token. No cloud machine runs this today."
+> "This is the shape of the deployment. Caddy is the only one that listens outside, and only on this machine. The engine runs in its own container, as a user without special rights. The approval service is closed, because no person has a token. No cloud machine runs this today."
 
 ### 14. Close with the numbers and the limits
 
@@ -235,16 +311,10 @@ Then show the verdict table in [the report that compares Book A and Book B](benc
 
 > "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
 
-> "Still to come: the server."
+> "Still to come: a machine in the cloud, a login for orders and a limit for each client. Today any client can send an order for any account, so this is a demo and not a venue."
 
-## When a pull request merges, change these places
+At the end, press Ctrl-C in the terminals C, D and E. The engine writes a line with `"event":"stopped"` and its last sequence.
 
-None of this works on `main` today. The list covers this script and the [README](../README.md). For each line, also move the item in the README from "What is not built yet" to "What is proven today".
+## Before each demo
 
-| When this is on `main` | Change |
-|---|---|
-| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Enter an order on `/trade`, and one with the price `20000.00` to show a reject reason. Run a replay on `/replay`. Show `/benchmarks`. This needs no Docker: `npm run dev` sends `/api` and `/ws` to a core on port 8080 of this machine. Remove "no server" in this script and in the README. |
-| Issue #32, the ops service | Step 11: approve on the `/ops` page. `npm run dev` sends `/ops-api` to an ops service on port 8000 of this machine. |
-| The test of the approval service against the real core | Step 11 and the README: remove "stand-in core". |
-
-The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.
+The numbers of tests in steps 2 and 11 and the number of files in step 3 change with the code. Read them again.
