@@ -1,9 +1,11 @@
 // T06 acceptance: pre-trade risk checks (lob::submit, lob::RiskState) and STP cancel-newest
-// (lob::match), over Book A. "Clause N" is issue #6's Nth acceptance criterion.
+// (lob::match). "Clause N" is issue #6's Nth acceptance criterion. T20: every scenario runs on
+// Book A and on Book B (its band the instrument's).
 #include <cstdint>
 #include <limits>
 #include <variant>
 #include <vector>
+#include "books.hpp"
 #include "check.hpp"
 #include "lob/risk.hpp"
 using namespace lob;
@@ -22,9 +24,10 @@ constexpr TimestampNs kT0 = 1'800'000'000 * kSecond;  // the start of a second
 
 // One instrument (band 90..110, no limits unless a test sets them). Each command takes the next
 // sequence, and its order id is that sequence; every event it causes carries that sequence.
+template <class B>
 struct Core {
   Instrument ins{"TEST", {1, 2}, 1, {90, 110}, {kNoLimit, kNoLimit, kNoLimit, kNoLimit}};
-  MapBook book;
+  B book = test::make_book<B>(ins.band);
   RiskState risk;
   Sequence seq = 0;
 
@@ -89,8 +92,9 @@ bool stp_cancelled(const Event& e, OrderId id, Quantity remaining) {
 
 // Clauses 1 and 3: every check runs before any mutation. Each rejected buy would otherwise have
 // traded with the resting ask or rested, yet the book and the risk state stay as they were.
+template <class B>
 void rejects_change_nothing() {
-  Core c;
+  Core<B> c;
   c.ins.limits = {10, 15, 1000, kNoLimit};
   c.submit(2, kSell, kLimit, kGtc, 100, 5);  // id 1: the ask a rejected buy would trade with
   c.submit(2, kBuy, kLimit, kGtc, 95, 8);    // id 2: account 2 has 8 lots open to buy
@@ -115,8 +119,9 @@ void rejects_change_nothing() {
 }
 
 // Clause 3, boundaries: the band and each limit are inclusive.
+template <class B>
 void orders_at_the_limits_pass() {
-  Core c;
+  Core<B> c;
   c.ins.limits = {10, 15, 1000, kNoLimit};
   CHECK(c.accepted(1, kBuy, kLimit, kGtc, 90, 1));    // band bottom
   CHECK(c.accepted(1, kSell, kLimit, kGtc, 110, 1));  // band top
@@ -126,8 +131,9 @@ void orders_at_the_limits_pass() {
 }
 
 // Clause 3, rate: accepted orders per account per second of gateway ingress time.
+template <class B>
 void rate_limit_per_second() {
-  Core c;
+  Core<B> c;
   c.ins.limits.max_orders_per_second = 2;
   CHECK(c.accepted(1, kBuy, kLimit, kGtc, 95, 1, kT0));
   CHECK(c.accepted(1, kBuy, kLimit, kGtc, 95, 1, kT0 + 1));
@@ -138,8 +144,9 @@ void rate_limit_per_second() {
 
 // Clause 3, position: the limit bounds the worst case, position plus every open order on that
 // side, so no later fill can breach it. A fill moves lots from open to position.
+template <class B>
 void position_counts_open_orders() {
-  Core c;
+  Core<B> c;
   c.ins.limits.max_position = 10;
   CHECK(c.accepted(1, kBuy, kLimit, kGtc, 95, 6));                // id 1 rests
   CHECK(c.rejected(R::RiskLimit, 1, kBuy, kLimit, kGtc, 95, 5));  // 6 + 5 > 10, position 0
@@ -171,8 +178,9 @@ void position_counts_open_orders() {
 // would trade an account with itself, the incoming order's remainder is cancelled (reason
 // SelfTradePrevention) and the resting order stays as it was. Fills before it stand; orders
 // behind the own order are never reached. Any time in force, either side.
+template <class B>
 void stp_cancel_newest() {
-  Core c;
+  Core<B> c;
   c.submit(1, kSell, kLimit, kGtc, 100, 3);  // id 1: account 1's own ask
   c.submit(2, kSell, kLimit, kGtc, 100, 4);  // id 2: behind it at the same price
   const auto asks = c.book.orders(kSell);
@@ -208,13 +216,18 @@ void stp_cancel_newest() {
   CHECK(es.size() == 2 && std::holds_alternative<OrderAmended>(es[0]));
   CHECK(stp_cancelled(es[1], 13, 2) && !c.book.find(13) && c.book.orders(kSell) == asks);
 }
+template <class B>
+void all_scenarios() {
+  rejects_change_nothing<B>();
+  orders_at_the_limits_pass<B>();
+  rate_limit_per_second<B>();
+  position_counts_open_orders<B>();
+  stp_cancel_newest<B>();
+}
 }  // namespace
 
 int main() {
-  rejects_change_nothing();
-  orders_at_the_limits_pass();
-  rate_limit_per_second();
-  position_counts_open_orders();
-  stp_cancel_newest();
+  all_scenarios<MapBook>();
+  all_scenarios<ArrayBook>();
   return 0;
 }
