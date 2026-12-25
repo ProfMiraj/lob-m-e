@@ -240,6 +240,16 @@ void invalid_snapshot_rejected() {
   std::memcpy(x.data() + kFirstOrder + kOrderBytes, &one, sizeof one);
   rehash(x);
   CHECK(rejected(x, "twice"));
+  // Lots that no sum can hold: of one account at two prices, and of two accounts at one price.
+  for (const Order& second : {order(2, 1, kBuy, 98), order(2, 2, kBuy, 99)}) {
+    x = written(state({order(1, 1, kBuy, 99), second}));
+    constexpr Quantity kMost = std::numeric_limits<Quantity>::max();
+    for (const std::size_t at : {kFirstOrder, kFirstOrder + kOrderBytes})
+      for (const std::size_t field : {kRemainingAt - sizeof kMost, kRemainingAt})  // quantity first
+        std::memcpy(x.data() + at + field, &kMost, sizeof kMost);
+    rehash(x);
+    CHECK(rejected(x, "too many lots"));
+  }
 }
 
 // A log that disagrees with the matching code is refused, not applied.

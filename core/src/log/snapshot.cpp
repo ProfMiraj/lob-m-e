@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <string>
 #include <system_error>
@@ -93,6 +94,8 @@ Loaded decode(const Bytes& b) {
     r(*x);
   s.risk.halted = r.get<std::uint8_t>() != 0;
   std::map<AccountId, std::pair<Quantity, Quantity>> open;  // buy, sell lots resting per account
+  // All buy, all sell lots. If these fit, so does the sum of each account and of each price level.
+  std::pair<Quantity, Quantity> side_lots;
   for (auto n = r.get<std::uint64_t>(); n > 0; --n) {
     Order o{};
     order_fields(o, r);
@@ -101,6 +104,10 @@ Loaded decode(const Bytes& b) {
         o.tif != TimeInForce::GoodTillCancelled || !is_live(o.state) || o.remaining <= 0 ||
         o.remaining > o.quantity || o.id == 0 || o.id > s.last_id)
       throw Invalid("order " + id + " cannot rest on the book");
+    Quantity& lots = o.side == Side::Buy ? side_lots.first : side_lots.second;
+    if (o.remaining > std::numeric_limits<Quantity>::max() - lots)
+      throw Invalid("order " + id + " brings too many lots to its side");
+    lots += o.remaining;
     if (!s.book.add(o)) throw Invalid("order " + id + " twice");
     (o.side == Side::Buy ? open[o.account].first : open[o.account].second) += o.remaining;
     s.risk.live.emplace(o.id, RiskState::Live{o.account, o.side, o.remaining});
