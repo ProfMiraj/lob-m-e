@@ -2,15 +2,12 @@
 #include "log/recovery.hpp"
 #include <fcntl.h>
 #include <unistd.h>
-#include <algorithm>
 #include <cerrno>
-#include <cstddef>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <variant>
-#include "lob/market_data.hpp"
 #include "log/replay.hpp"
 namespace lob::recovery {
 namespace fs = std::filesystem;
@@ -104,9 +101,7 @@ Recovered recover(const fs::path& log, const fs::path& snapshot_file,
   out.state_hash = replay::hex(replay::hash(r));
   out.records = r.records;
   out.last_sequence = r.last_sequence;
-  // A copy: moving r.trades would keep the memory of every trade in the log.
-  const auto kept = std::min(r.trades.size(), md::kTapeLength);
-  out.last_trades.assign(r.trades.end() - static_cast<std::ptrdiff_t>(kept), r.trades.end());
+  out.last_trades.assign(r.last_trades.begin(), r.last_trades.end());
   out.state = std::move(r.state);
   return out;
 }

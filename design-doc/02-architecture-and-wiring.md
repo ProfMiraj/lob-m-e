@@ -207,19 +207,27 @@ As built, in `core/src/server/`. The limits, with their numbers, are in `docs/ap
 
 ### 7.2 What a client without a login can make the core keep (T17)
 
-Order entry needs no login. So one loop on the internet can send orders without end, and some of what they leave behind stays. Three limits at the API edge (`core/src/api/api.hpp`) hold this down.
+Order entry needs no login. So one loop on the internet can send orders without end, and some of what they leave behind stays. The limits at the API edge (`core/src/api/api.hpp`) hold this down.
+
+| What grows | Size of each | What limits it |
+|---|---|---|
+| The event log, on disk | at most 262 bytes for each new order: an accept (147 bytes) and one trade or cancel (115 or 83), because each trade ends at least one order | 50 order commands a second: at most about 1.1 GB a day. The total has no limit |
+| Client order ids, in memory (6.4) | about 50 bytes for each new order since record 1 | 50 order commands a second: at most 4.3 million ids and about 220 MB a day. The total has no limit |
+| Open orders, in memory and in each snapshot | about 1,600 bytes when each order has its own price, 1,000 at one price | 100,000 in the whole core |
+| Accounts that traded, in the risk state, in the read model and in each snapshot | one entry | accounts 0 to 9999 |
+| Trades, in memory | 80 bytes | the last 100, also while recovery or a replay reads a long log |
+| Records for `GET /events`, in memory | about 150 bytes | the last 10,000 |
+| WebSockets that do not read | about 5 MB with a book of 100,000 open orders at their own prices | 64 |
+| Replays (7.3) | one more book and risk state: about 25 MB with 100,000 open orders | one at a time |
 
 - **At most 50 order commands a second,** all clients together (429 `rate_limited`, before the gateway). The window is a fixed second, so up to 100 can pass around a boundary.
-  - Disk: over time, a new order adds at most an accept (147 bytes) and one trade or cancel (115 or 83 bytes), because each trade ends at least one order. That is at most about 1.1 GB of log a day.
-  - Memory: the gateway keeps the client order id of every new order in the log (6.4), about 50 bytes each. That is at most 4.3 million ids and about 220 MB a day.
 - **At most 100,000 open orders** in the whole core. Over it, a new order that can rest (a `gtc` limit order) gets 503 `too_many_open_orders`, before the gateway: no sequence is used and nothing happens. Cancels, amends, market orders and `ioc` orders always pass, because they make room or take none. The check reads the count of the last batch, so the orders on their way at that moment, at most one from each connection, can go over the limit. A core that recovers more open orders than the limit starts, and refuses new resting orders until there is room (`open_order_limit` in `test_api.cpp`).
-  - Without this limit, the resting orders would be the first to fill the 2 GB of the `core` container: about 1,300 bytes each when each one has its own price, 800 at one price. That is 9 to 15 hours at 50 a second.
+  - Without this limit, the resting orders would be the first to fill the 2 GB of the `core` container, in 8 to 12 hours at 50 a second.
   - One client can fill the limit in about 33 minutes, and nobody else can then rest an order until some of them fill or are cancelled. This demo accepts that.
-- **Accounts 0 to 9999.** Any client can choose an account number. The risk state, the positions of the read model and each snapshot hold one entry for each account that traded, so these stop at 10,000 entries. The rate alone would allow millions a day, and the matching thread writes them all into each snapshot.
-- **What stays open.** The limits slow the growth of the log and of the ids, but do not end it. An operator must watch the disk and the memory, and move the log and the snapshot away in time.
-  - Running: 100,000 open orders at their own prices take about 130 MB. 64 WebSockets that do not read a book of this size take 270 MB more. The ids add 220 MB a day. So at the full rate, day and night, 2 GB last about 8 days.
-  - A restart needs more, because recovery reads every trade of the log into memory (6.4): 130 MB for each million orders of which half take the other half. At the full rate, a restart after about 3 days can need more than 2 GB. Then the core cannot start until the log is moved away.
-  - These numbers are the memory in use (RSS) of a Release build on the development Mac, one run each, on logs of 100,000 resting orders and of 1,000,000 cancelled or traded ones. The days are computed from them.
+- **Accounts 0 to 9999.** Any client can choose an account number. The rate alone would allow millions of accounts a day, and the matching thread writes them all into each snapshot.
+- **What stays open.** The limits slow the growth of the log and of the ids, but do not end it. An operator must watch the disk and the memory, and move the log and the snapshot away in time. With 100,000 open orders and 64 WebSockets that do not read, the core takes about 470 MB, and the ids come on top. So at the full rate, day and night, 2 GB last about a week.
+- **A restart needs no more than this.** The numbers are those after a start, and recovery keeps no trades but the last 100. It takes 2 seconds for each million orders in the log (6.4), so about one minute after a week at the full rate.
+- **Where the numbers come from:** the memory in use (RSS) of a Release build on the development Mac, one run each, after a start on a log of 100,000 resting orders and on logs of 1,000,000 and 2,000,000 cancelled or traded ones. The days are computed from them. The sizes in the log are those of its records.
 - **The log has no size limit (a stated limit of this version).** Matching must not lose a command, so a full disk is a stop: the write fails and the process ends (6.2). Nothing that was acknowledged is lost. The health check raises `disk` when the disk is 90% full (section 10), which is the warning before the stop.
 - **The limits are for all clients together (a stated limit of this demo).** Nothing tells the clients apart without a login. So one client can use up the order commands of each second, the open orders, or the connections (7.1), for all others.
 
@@ -228,7 +236,7 @@ Order entry needs no login. So one loop on the internet can send orders without 
 `POST /replay` replays the log that the core writes at that moment, and compares the state hash of the result with the live one (`core/src/api/replays.*`). Orders go on meanwhile. The contract is in `docs/api.md`, section Replay.
 
 - **Both hashes are of the same record.** The matching thread makes the live hash itself, between two batches, and gives the number of the last log record with it (`Engine::live_hash`). At that moment the state is that of the log on disk, up to this record: the batch is committed. The replay reads the log from record 1 up to exactly this record and applies each one to an empty state (6.3). Records that arrive later do not matter, and the replay never reads the end of the file, where a write can be half done. `replays_match_the_live_core` runs 25 replays while four clients trade.
-- **The hash has no trades.** The live core would have to keep every trade of the log for it. Nothing is lost: the replay checks each trade record against the trade that the matching code makes (6.3). The live hash covers the book, the risk state and the last order id.
+- **The hash has no trades.** With them, the matching thread would have to hash each trade while it matches. Nothing is lost: the replay checks each trade record against the trade that the matching code makes (6.3). The live hash covers the book, the risk state and the last order id.
 - **The pause.** The matching thread does nothing else while it makes the hash, because no other thread may read the book. Each answer has the time as `pause_us`. A lock or a copy would not be better: a copy of the book takes the same walk through the same orders.
   - Measured with `pause_us` on logs of resting orders, each at its own price (Release build, development Mac, one run each): 0.4 ms with 1,000 orders, 4 ms with 10,000 and 41 ms with 100,000. More than about 100,000 are not possible (7.2). The snapshot (6.4) causes a pause of the same kind.
 - **A client cannot cause it at will.** One replay runs at a time (409), and the next one can start only 1 second after the end of the last one, or after 20 times the time that it took, if that is longer (429). The pause is a part of that time. So however many clients ask, the pauses and the processor time of the replays each stay under 1/20 of the time.

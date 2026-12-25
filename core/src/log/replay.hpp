@@ -5,17 +5,18 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <functional>
-#include <span>
 #include <string>
-#include <vector>
 #include "lob/state_hash.hpp"
 #include "log/snapshot.hpp"
 namespace lob::replay {
 struct Result {
   snapshot::State state;      // after the log's last record
-  std::vector<Trade> trades;  // every Trade record of the log, in order
+  TradeHash trades;           // of every Trade record of the log, in order
+  // The last of them, at most md::kTapeLength: all trades of a long log would fill the memory.
+  std::deque<Trade> last_trades;
   std::uint64_t start{0};     // records 1..start came from the snapshot; 0: replayed from record 1
   std::uint64_t records{0};   // records in the log
   Sequence first_sequence{0};  // of record 1; 0 for an empty log
@@ -33,7 +34,7 @@ Result run(const std::filesystem::path& log, const std::filesystem::path& snapsh
            const std::function<void(const eventlog::Record&)>& on_record = {});
 
 inline std::uint64_t hash(const Result& r) {
-  return state_hash(r.state.book, r.state.risk, r.state.last_id, std::span<const Trade>(r.trades));
+  return state_hash(r.state.book, r.state.risk, r.state.last_id, r.trades);
 }
 // A hash as each report shows it: 16 lowercase hex digits.
 inline std::string hex(std::uint64_t h) {

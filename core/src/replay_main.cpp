@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
   j << "{\n  \"log\": " << str(log) << ",\n  \"snapshot\": "
     << (snapshot.empty() ? "null" : str(snapshot)) << ",\n  \"start_record\": " << r.start
     << ",\n  \"records\": " << r.records << ",\n  \"first_sequence\": " << r.first_sequence
-    << ",\n  \"last_sequence\": " << r.last_sequence << ",\n  \"trades\": " << r.trades.size()
+    << ",\n  \"last_sequence\": " << r.last_sequence << ",\n  \"trades\": " << r.trades.count()
     << ",\n  \"replay_hash\": " << str(lob::replay::hex(h))
     << ",\n  \"live_hash\": " << (live ? str(lob::replay::hex(*live)) : "null")
     << ",\n  \"match\": " << (match ? (*match ? "true" : "false") : "null")
