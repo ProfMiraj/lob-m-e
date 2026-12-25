@@ -34,8 +34,8 @@ from lob_ops.store import Store
 
 log = logging.getLogger("lob_ops")
 
-MAX_BODY = 16 * 1024
-MAX_REQUEST = 64 * 1024  # request line, headers and body
+MAX_BODY = 64 * 1024  # the longest texts below fit: a character is at most 12 bytes of JSON
+MAX_REQUEST = 128 * 1024  # request line, headers and body
 READ_SECONDS = 10.0  # for the whole request, not for each read
 WRITE_SECONDS = 10.0
 MAX_CONNECTIONS = 32

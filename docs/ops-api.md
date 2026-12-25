@@ -14,12 +14,12 @@ stand-in that follows [api.md](api.md). In it, order 1 of account 3 rests with 5
 - **Paths.** The service listens on port 8000. Caddy sends `/ops-api/*` to it without a change to
   the path.
 - **JSON.** Every answer is JSON, errors included. A request body is one JSON object of at most
-  16384 bytes. An unknown field, a missing field, a field that appears two times and a value of the
+  65536 bytes. An unknown field, a missing field, a field that appears two times and a value of the
   wrong type are refused. `null` is a value only for `action`.
 - **HTTP.** One request for each connection. A POST needs one `Content-Length`, also when it has no
   body (`0`). `Transfer-Encoding` is refused. The service checks the token and the length before it
   reads the body.
-- **Limits.** 10 seconds for the whole request to arrive, 64 KiB for request line, headers and body
+- **Limits.** 10 seconds for the whole request to arrive, 128 KiB for request line, headers and body
   together, 32 open connections. Past the first two, the connection closes.
 
 ## Who may do what
@@ -49,7 +49,7 @@ So an approval needs two people, and the service needs at least two tokens to be
 | 404 | `not_found` | No such route. |
 | 405 | `method_not_allowed` | The `Allow` header lists the methods. |
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
-| 413 | `body_too_large` | The body is over 16384 bytes. It was not read. |
+| 413 | `body_too_large` | The body is over 65536 bytes. It was not read. |
 | 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal again before you repeat the step. |
 | 503 | `auth_not_configured` | No token is configured. Every route but health is closed. |
 | 503 | `core_unavailable` | The events of the order could not be read from the core. Nothing was proposed. Without `order_id`, a proposal works while the core is down. |

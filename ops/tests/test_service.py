@@ -330,6 +330,13 @@ def post(*lines, body=b"", path="/ops-api/proposals"):
     return "\r\n".join([f"POST {path} HTTP/1.1", "Host: x", f"Authorization: Bearer {ALICE}", *lines, "", ""]).encode() + body
 
 
+def test_the_longest_texts_fit_into_a_body(api):
+    longest = {name: "\U0001f600" * limit for name, limit in service.TEXT_LIMITS.items()}  # 12 bytes each as JSON
+    for body in (json.dumps(longest).encode(), json.dumps(longest, ensure_ascii=False).encode()):
+        status, answer, _ = api("POST", "/ops-api/proposals", body)
+        assert status == 201 and answer["given"] == {k: longest[k] for k in ("title", "summary")}
+
+
 def test_a_large_body_is_refused_before_it_is_read(api):
     for size in (service.MAX_BODY + 1, 10 ** 15):
         start_at = time.monotonic()
