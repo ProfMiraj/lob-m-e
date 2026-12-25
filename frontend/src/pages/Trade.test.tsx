@@ -327,14 +327,12 @@ describe('/trade: the login', () => {
     await signIn(BOB);
     backend.routes[ORDERS] = NEVER;
     const drawn: string[] = [];
-    const observer = new MutationObserver((changes) => {
-      changes.forEach((c) => c.addedNodes.forEach((node) => drawn.push(node.textContent!)));
+    // Each button measures itself each time that React has changed the page (form.tsx), so this sees every picture of it.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => {
+      drawn.push(document.body.textContent!);
+      return { top: 0 } as DOMRect;
     });
-    observer.observe(document.body, { childList: true, subtree: true });
-    fireEvent.keyDown(document.body, { key: '3' });
-    drawn.push(document.body.textContent!); // the first picture of the page
-    await wait();
-    observer.disconnect();
+    await visit('3');
     expect(drawn.join()).toContain('SIGNED IN AS bob');
     expect(drawn.join()).not.toMatch(/123\.45|20000|price_collar/);
     expect(rows(WORKING)).toEqual([['NO DATA · LOADING']]);
