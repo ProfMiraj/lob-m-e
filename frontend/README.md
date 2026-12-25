@@ -4,9 +4,10 @@ React + TypeScript + Vite finance terminal (T22): seven locked routes, keys `1`-
 
 Rules for all pages:
 
-- **One gesture sends at most one command.** The buttons use `Act` (`src/form.tsx`): it refuses the second click of a double click, and a second tap in the same place within 0.5 seconds. It also refuses a click in the first 0.5 seconds after the button appeared, moved up or down on the page, or was free again, because that click was meant for what stood there before. Keys work at once, and a held `Enter` counts one time. Limit: the button does not see a move that comes from scrolling, for example when the page gets shorter while you are at its end.
+- **One gesture sends at most one command.** The buttons use `Act` (`src/form.tsx`): it refuses the second click of a double click, and a second tap in the same place within 0.5 seconds. It also refuses a click in the first 0.5 seconds after the button appeared, moved up or down on the page, or was free again, because that click was meant for what stood there before. Keys work at once, and a held `Enter` counts one time. Limits: the button does not see a move that comes from scrolling, for example when the page gets shorter while you are at its end. And two separate clicks count as two gestures when the button has stood there for 0.5 seconds: if the answers are fast, a second click 0.7 seconds after `Approve` can press `Execute action`.
 - **The keyboard focus stays.** When the control that has the focus leaves the page, the focus goes to the panel around it (`src/focus.ts`), and for 2 seconds a digit that was meant for a lost field does not open another page.
 - **A bad answer closes only its own box** (`src/Boundary.tsx`). The page then says so and has a button to open it again.
+- **A refusal did nothing.** A 4xx or a 503 with an error code is a refusal, for each code (`refused` in `src/api.ts`). A 503 without an error code comes from the proxy, so the result is not known.
 
 `/book` (T23) shows the core's WebSocket feed (`src/feed.ts`, contract in `docs/api.md`). A sequence gap, a closed socket or an unanswered snapshot request marks the data `NOT LIVE` until the next snapshot. A dead link that does not close can show as live for up to about 30 seconds.
 
@@ -14,9 +15,9 @@ Rules for all pages:
 
 `/trade` (T24) sends new orders, amends and cancels (`src/trade.ts`, contract in `docs/api.md`).
 
-- The working orders come from `GET /api/orders`, after each command and every 2 seconds, never from a guess. If a read fails, the last known orders stay, marked `NOT CURRENT`.
+- The working orders come from `GET /api/orders`, after each command and every 2 seconds, never from a guess. If a read fails, the last known orders stay, marked `NOT CURRENT`. The core gives at most the newest 1000 orders of an account. If there are `more`, the list says that it is not complete.
 - The reason and the message of a reject are the words of the backend. A price goes out as the text that was typed.
-- After 503 `overload` or 429 `rate_limited`, `Send again` sends the same command with the same client id. It is only there while the page has the account and the symbol of that command.
+- After a 503 with an error code, for example `overload`, or 429 `rate_limited`, nothing reached the core. `Send again` sends the same command with the same client id. It is only there while the page has the account and the symbol of that command.
 - After 504 `report_timeout`, or without a readable answer, the page says `RESULT NOT KNOWN` and offers no `Send again`. The client id that was sent stays in the form, so the core refuses a second copy of the order. If you use another account and come back, the warning and the client id come back too, until a later answer shows that the core has this id.
 - The form gets a new client id only after the core used the old one: the order was accepted, or a reject has a `sequence`. A refusal by the gateway, for example `invalid_tick` or `duplicate_client_order_id`, keeps the id. `New id` gives another one, for an order that is new on purpose.
 - The results live in the memory of the tab: a change of page keeps them, a reload loses them.
