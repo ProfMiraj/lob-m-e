@@ -592,11 +592,17 @@ def test_store_failure_changes_nothing_and_sends_nothing(audit, monkeypatch):
     with pytest.raises(sqlite3.Error):
         q.draft(TRIGGER)
     with pytest.raises(sqlite3.Error):
+        q.edit(p.id, "bob", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
+    with pytest.raises(sqlite3.Error):
         q.decide(p.id, "alice", True, p.digest())
     with pytest.raises(sqlite3.Error):
         q.execute(ready.id, "alice")
     assert len(q.proposals) == 2 and p.state == "drafted" and ready.state == "approved" and gw.received == []
     assert [r["outcome"] for r in audit() if r.get("kind") == "hitl"][-2:] == ["ok", "failed"]
+    # what each step tried to set, not what the proposal has
+    assert [(r["event"], r["state"], r["approver"], r["action"]["args"]["order_id"]) for r in audit()
+            if r["outcome"] == "failed"] == [("drafted", "drafted", None, 7), ("edited", "drafted", None, 8),
+                                             ("approved", "approved", "alice", 7), ("executing", "executed", "alice", 7)]
 
 
 def test_result_survives_an_audit_failure_after_the_send(audit, tmp_path, monkeypatch):

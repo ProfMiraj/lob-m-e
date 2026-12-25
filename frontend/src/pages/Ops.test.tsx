@@ -144,6 +144,19 @@ describe('/ops: the token', () => {
   });
 });
 
+describe('/ops: the evidence', () => {
+  it('does not say that an order without events in the memory of the core has none', async () => {
+    const looked = (order_id: number | null) => ({ ...PROPOSAL, evidence: { ...PROPOSAL.evidence, events: [], order_id } });
+    proposals = [looked(4)];
+    await signIn();
+    await press('P2');
+    expect(detail().Events).toBe("NONE IN THE CORE'S MEMORY (AT MOST THE NEWEST 100)");
+    proposals = [looked(null)];
+    await press('Reload');
+    expect(detail().Events).toBe('NONE');
+  });
+});
+
 describe('/ops: the service is closed or away', () => {
   const reload = async (reply?: [number, unknown]) => {
     if (reply) backend.routes[LIST] = reply;

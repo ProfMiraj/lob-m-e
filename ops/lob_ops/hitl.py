@@ -66,8 +66,10 @@ class TemplateDrafter:
     def write(self, trigger: dict, evidence: dict) -> tuple[str, str]:
         cites = "; ".join(evidence["citations"]) or "none"
         note = " Retrieval below gate: verify by hand." if evidence["low_confidence"] else ""
-        order = evidence["order_id"]
-        events = "no order was looked up" if order is None else f"{len(evidence['events'])} event(s) of order {order}"
+        order, n = evidence["order_id"], len(evidence["events"])
+        events = "no order was looked up" if order is None else f"{n} event(s) of order {order}"
+        if order is not None and n in (0, tools.EVENT_LIMIT):  # the log can hold more: 0 is not "no such order"
+            events += f" in the core's memory (at most the newest {tools.EVENT_LIMIT})"
         return trigger["title"], f"{trigger['summary']} Evidence: {events}; docs: {cites}.{note}"
 
 
@@ -239,6 +241,8 @@ class Queue:
             try:
                 evidence["events"] = tools.call(self.backend, "search_events",
                                                 {"order_id": trigger["order_id"]}, actor=proposer)
+            except tools.AuditError:
+                raise
             except Exception as e:  # never a proposal that looks as if the order had no events
                 raise EvidenceError("the events of the order could not be read, so nothing was proposed") from e
         given = {"title": trigger["title"], "summary": trigger["summary"]}

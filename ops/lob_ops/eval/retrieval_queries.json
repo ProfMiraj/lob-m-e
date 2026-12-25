@@ -69,6 +69,10 @@
    {
     "path": "design-doc/03-project-management.md",
     "heading": "T12 — Crash recovery drill"
+   },
+   {
+    "path": "docs/runbooks/crash-recovery.md",
+    "heading": "Restart after a crash"
    }
   ]
  },

@@ -59,7 +59,8 @@ def parse_tokens(setting: str) -> dict[str, bytes]:
         name, _, token = entry.strip().partition(":")
         digest = hashlib.sha256(token.encode()).digest()
         if not _NAME.fullmatch(name) or name in hitl.MACHINE_ACTORS:
-            why = "the name must be a person's: 1 to 32 of a-z 0-9 . _ - (name:token,name:token)"
+            why = ("the name must be 1 to 32 of a-z 0-9 . _ - and start with a letter or a digit, and "
+                   f"{', '.join(sorted(hitl.MACHINE_ACTORS))} are reserved (name:token,name:token)")
         elif not _TOKEN.fullmatch(token):
             why = "the token must have at least 32 characters, only A-Z a-z 0-9 . _ ~ + / = -"
         elif name in people or digest in people.values():
@@ -85,6 +86,7 @@ class Handler(BaseHTTPRequestHandler):
     """protocol_version stays HTTP/1.0, so each connection carries one request and nothing waits behind its body."""
 
     server: "Server"
+    default_request_version = "HTTP/1.0"  # of a line that cannot be read; HTTP/0.9 would give no status line
 
     def setup(self) -> None:
         super().setup()
@@ -99,8 +101,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """The errors of the base class (a malformed request, another method), in the form of the contract."""
-        if code == 501:
-            self._send_error(ApiError(405, "method_not_allowed", "the service takes GET and POST", Allow="GET, POST"))
+        if code == 501:  # no route takes this method: each one refuses it, after the token
+            self._answer()
         else:
             self._send_error(_invalid("the request is not valid HTTP"))
 
@@ -258,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         for name in TEXT_LIMITS.keys() & body.keys():
             text = body[name]
             if not isinstance(text, str) or not text.strip() or len(text) > TEXT_LIMITS[name]:
-                raise _invalid(f"{name} must be a string of 1 to {TEXT_LIMITS[name]} characters")
+                raise _invalid(f"{name} must be a string of 1 to {TEXT_LIMITS[name]} characters, not only white space")
         order_id = body.get("order_id", 0)
         if type(order_id) is not int or not 0 <= order_id <= hitl.MAX_ARG:
             raise _invalid(f"order_id must be an integer from 0 to {hitl.MAX_ARG}")
@@ -337,10 +339,16 @@ def main() -> None:
         listen = re.fullmatch(r"(.+):([0-9]{1,5})", env.get("LOB_OPS_LISTEN", "127.0.0.1:8000"))
         if not listen or int(listen[2]) > 65535:  # no error shows a value: it can be a token, in the wrong variable
             raise ValueError("LOB_OPS_LISTEN must be host:port")
-        core_url = env.get("LOB_CORE_URL", "http://core:8080")
-        gateway = CoreGateway(core_url, env.get("LOB_OPS_SYMBOL", "DEMO"))
+        core_url, symbol = env.get("LOB_CORE_URL", "http://core:8080"), env.get("LOB_OPS_SYMBOL", "DEMO")
+        if not symbol.strip():
+            raise ValueError("LOB_OPS_SYMBOL must name an instrument")
+        gateway = CoreGateway(core_url, symbol)
         if not env.get("LOB_OPS_DB"):
             raise ValueError("LOB_OPS_DB must name the file of the approval queue")
+        try:
+            tools._append(b"")  # each step of a line, without a line
+        except OSError as e:
+            raise ValueError(f"LOB_OPS_AUDIT_LOG must name a file that the service can write: {e.strerror}") from None
         store = Store(env["LOB_OPS_DB"])
         queue = hitl.Queue(tools.HttpBackend(core_url), gateway, retrieval.Index(retrieval.load_corpus()),
                            drafter.from_env(store), store)

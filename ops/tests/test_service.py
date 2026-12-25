@@ -111,7 +111,7 @@ def test_closed_when_no_token_is_configured(core, audit):
         api = Client(server)
         assert api("GET", "/ops-api/health", who=None)[0] == 200
         for who in (None, "alice"):
-            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit")):
+            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit"), ("DELETE", "/ops-api/proposals")):
                 status, answer, _ = api(method, path, who=who)
                 assert (status, answer["error"]) == (503, "auth_not_configured")
         server.shutdown()
@@ -149,6 +149,7 @@ def test_every_configured_token_is_compared(api, monkeypatch):
     (f"alice:{ALICE},", 2), (f"alice:{ALICE},,bob:{BOB}", 2),
     (f"alice:{ALICE},alice:{BOB}", 2), (f"alice:{ALICE},bob:{ALICE}", 2),
     (f"Alice:{ALICE}", 1), (f"al ice:{ALICE}", 1), (f"llm:{ALICE}", 1), (f"drafter:{ALICE}", 1),
+    (f"-alice:{ALICE}", 1), (f"system:{ALICE}", 1), (f"mcp-client:{ALICE}", 1), (f"unknown:{ALICE}", 1),
     (f"alice:{ALICE} {BOB}", 1), (f"alice:{ALICE}é", 1), (f"alice:{ALICE};bob:{BOB}", 1),
 ])
 def test_a_malformed_token_setting_stops_the_start(setting, entry):
@@ -208,6 +209,20 @@ def test_proposals_are_newest_first_with_the_events_of_the_order(api):
     assert listed[0]["evidence"]["events"][0]["type"] == "OrderAccepted" and listed[1]["evidence"]["events"] == []
 
 
+def test_the_evidence_says_when_it_can_be_incomplete(api, core):
+    """The core has its last 10,000 records in memory, and gives 100 of an order: an old order can show no event."""
+    evidence = lambda order_id: re.search(r"Evidence: (.*?); docs: ", api.propose(order_id=order_id)["summary"])[1]
+    assert evidence(99) == "0 event(s) of order 99 in the core's memory (at most the newest 100)"
+    for _ in range(98):
+        core._event("OrderAmended", 1, 3, 1)
+    assert evidence(1) == "99 event(s) of order 1"
+    for _ in range(5):
+        core._event("OrderAmended", 1, 3, 1)
+    assert evidence(1) == "100 event(s) of order 1 in the core's memory (at most the newest 100)"
+    events = api("GET", "/ops-api/proposals")[1]["proposals"][0]["evidence"]["events"]
+    assert [e["record"] for e in events] == list(range(5, 105))
+
+
 def test_nothing_is_proposed_when_the_core_is_down(audit):
     core = StandInCore()
     core.close()
@@ -218,6 +233,16 @@ def test_nothing_is_proposed_when_the_core_is_down(audit):
     assert api.propose(action=None)["id"] == "P1"  # an incident note still works
     server.shutdown()
     server.server_close()
+
+
+@pytest.mark.parametrize("core_is_up", [True, False])
+def test_an_audit_log_that_cannot_be_written_is_not_a_core_that_is_down(api, core, tmp_path, monkeypatch, caplog, core_is_up):
+    if not core_is_up:
+        monkeypatch.setattr(api.queue.backend, "base_url", "http://127.0.0.1:1")
+    monkeypatch.setenv("LOB_OPS_AUDIT_LOG", str(tmp_path))  # a folder: every write fails
+    status, answer, _ = api("POST", "/ops-api/proposals", {**INCIDENT, "order_id": 1})
+    assert (status, answer["error"]) == (500, "internal_error") and api.queue.list() == []
+    assert "POST failed: AuditError at tools.py" in caplog.text and str(tmp_path) not in caplog.text
 
 
 @pytest.mark.parametrize("answer", [b'{"events": "abc"}', b'{"events": 5}', b'{"events": {"a": 1}}', b'{"events": null}',
@@ -302,6 +327,24 @@ def test_unknown_proposals_routes_and_methods(api):
         status, answer, headers = api(method, path)
         assert (status, answer["error"], headers["Allow"]) == (405, "method_not_allowed", allow)
     assert api("GET", "/ops-api/proposals?limit=1")[0] == 400
+
+
+def test_a_method_that_no_route_takes_does_nothing(api, core, audit):
+    ready, drafted = api.propose(), api.propose()
+    api("POST", f"/ops-api/proposals/{ready['id']}/decision", {"approve": True, "digest": ready["digest"]}, "bob")
+    before, lines = api.queue.list(), audit()
+    for method in ("DELETE", "PUT", "PATCH", "OPTIONS", "TRACE", "post", "get"):
+        for path, body, allow in [
+                ("/health", None, "GET"), ("/audit", None, "GET"), ("/proposals", INCIDENT, "GET, POST"),
+                (f"/proposals/{drafted['id']}/edit", {"action": None}, "POST"),
+                (f"/proposals/{drafted['id']}/decision", {"approve": True, "digest": drafted["digest"]}, "POST"),
+                (f"/proposals/{ready['id']}/execute", None, "POST")]:
+            status, answer, headers = api(method, f"/ops-api{path}", body, "bob")
+            assert (status, answer["error"], headers["Allow"]) == (405, "method_not_allowed", allow), (method, path)
+            if path != "/health":
+                assert api(method, f"/ops-api{path}", body, who=None)[1]["error"] == "unauthorized"
+        assert api(method, "/ops-api/nope")[1]["error"] == "not_found"
+    assert api.queue.list() == before and audit() == lines and core.cancels == []
 
 
 def test_audit_route(api):
@@ -390,8 +433,10 @@ def test_a_get_with_a_body_and_broken_http_are_refused(api):
     get = "GET /ops-api/health HTTP/1.1\r\n"
     for data in (get + "Content-Length: 2\r\n\r\n{}", get + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
                  "GET /ops-api/health HTTP/9.9.9\r\n\r\n", "nonsense\r\n\r\n", "GET / x y z\r\n\r\n",
-                 get + "no colon here\r\n\r\n"):
-        assert b"invalid_request" in api.raw(data.encode())
+                 get + "no colon here\r\n\r\n", "GET /ops-api/health HTTP/2.0\r\n\r\n", "POST /ops-api/health\r\n\r\n",
+                 "\x16\x03\x01\x02\x00\x01\r\n\r\n"):  # the last one: the start of TLS
+        answer = api.raw(data.encode())
+        assert answer.startswith(b"HTTP/1.0 400 ") and b"invalid_request" in answer, data
 
 
 def test_only_one_request_for_each_connection(api):
@@ -420,11 +465,14 @@ def test_an_endless_header_loses_its_connection(api, monkeypatch):
         pass  # the service closed while the client still sent
 
 
-def test_connections_are_limited(core, audit, monkeypatch):
-    monkeypatch.setattr(service, "MAX_CONNECTIONS", 3)
+def test_connections_are_limited(core, audit):
     server = start(core)
     api = Client(server)
-    held = [socket.create_connection(api.address, timeout=5) for _ in range(3)]
+    held = [socket.create_connection(api.address, timeout=5) for _ in range(31)]
+    time.sleep(0.3)
+    assert api("GET", "/ops-api/health", who=None)[0] == 200  # connection 32
+    time.sleep(0.3)
+    held.append(socket.create_connection(api.address, timeout=5))
     time.sleep(0.3)
     assert api("GET", "/ops-api/health", who=None)[:2] == (
         503, {"error": "busy", "message": "too many open connections; try again"})

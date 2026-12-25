@@ -161,7 +161,7 @@ def test_the_stand_in_answers_as_the_real_core(core_url):
         answers = [("POST", request("POST", f"{url}/orders", b)) for b in bad]
         answers += [(path, request(method, url + path)) for method, path in steps]
         assert request("GET", url + events)[1]["oldest_record"] >= 1
-        names = [path.replace(str(order_id), "N") for path, _ in answers]
+        names = [re.sub(r"(/orders/|order_id=)\d+", r"\1N", path) for path, _ in answers]
         return [own(first), *((name, status, own(answer)) for name, (_, (status, answer)) in zip(names, answers))]
 
     stand_in = StandInCore()
@@ -343,14 +343,20 @@ def test_only_the_owner_can_read_the_files(service, tmp_path):
     assert names == dict.fromkeys(["audit.log", "queue.sqlite3", "queue.sqlite3-journal"], "-rw-------")
 
 
-def test_a_bad_setting_stops_the_start_without_its_value(service):
+def test_a_bad_setting_stops_the_start_without_its_value(service, tmp_path):
     secret = "sk-secret"  # a person can put a key or a token into the wrong variable
+    folder = tmp_path / secret
+    folder.mkdir()
     for change, text in [({"LOB_OPS_TOKENS": f"alice:{secret}"}, "LOB_OPS_TOKENS entry 1: the token must have at least 32"),
                          ({"LOB_OPS_DB": ""}, "LOB_OPS_DB must name"), ({"LOB_CORE_URL": secret}, "core URL must be"),
                          ({"LOB_OPS_LISTEN": secret}, "LOB_OPS_LISTEN must be host:port"),
                          ({"LOB_OPS_LISTEN": "127.0.0.1:65536"}, "LOB_OPS_LISTEN must be host:port"),
                          ({"LOB_OPS_LISTEN": ":0"}, "LOB_OPS_LISTEN must be host:port"),  # no host would mean every address
                          ({"LOB_OPS_LLM_DAILY_CALLS": secret}, "LOB_OPS_LLM_DAILY_CALLS must be"),
+                         ({"LOB_OPS_SYMBOL": ""}, "LOB_OPS_SYMBOL must name"),
+                         ({"LOB_OPS_AUDIT_LOG": ""}, "LOB_OPS_AUDIT_LOG must name a file that the service can write"),
+                         ({"LOB_OPS_AUDIT_LOG": str(folder)}, "can write: Is a directory"),
+                         ({"LOB_OPS_AUDIT_LOG": str(folder / "none" / "audit.log")}, "can write: No such file or directory"),
                          ({"LOB_OPS_LISTEN": service.url[7:].removesuffix("/ops-api")}, "Address already in use"),
                          ({"LOB_OPS_DB": service.env["LOB_OPS_DB"]}, "database is locked")]:  # a second service
         change = {"LOB_OPS_DB": ":memory:", **change}

@@ -48,7 +48,7 @@ So an approval needs two people, and the service needs at least two tokens to be
 | 401 | `unauthorized` | No token, or a wrong one. |
 | 404 | `unknown_proposal` | No proposal has this id. |
 | 404 | `not_found` | No such route. |
-| 405 | `method_not_allowed` | The route does not take this method. For `GET` and `POST`, the `Allow` header lists the methods of the route. For each other method it is always `GET, POST`, the methods of the service. |
+| 405 | `method_not_allowed` | The route does not take this method. The `Allow` header lists the methods of the route. |
 | 409 | `refused` | A rule of the queue. The message says which one. Nothing changed. |
 | 413 | `body_too_large` | The body is over 65536 bytes. It was not read. |
 | 500 | `internal_error` | A fault, for example the audit log cannot be written. Read the proposal again before you repeat the step. |
@@ -77,10 +77,10 @@ GET /ops-api/health
 
 | Field | Type | Values |
 |---|---|---|
-| `title` | string, required | 1 to 200 characters |
-| `summary` | string, required | 1 to 4000 characters |
-| `query` | string | 1 to 500 characters. The service searches the documents with it, and cites up to 3 sections |
-| `order_id` | integer | 0 to 9007199254740991. The service reads the events of this order from the core |
+| `title` | string, required | 1 to 200 characters, not only white space |
+| `summary` | string, required | 1 to 4000 characters, not only white space |
+| `query` | string | 1 to 500 characters, not only white space. The service searches the documents with it, and cites up to 3 sections |
+| `order_id` | integer | 0 to 9007199254740991. The service reads the newest 100 events of this order from the core. The core has only its last 10,000 records in memory, so an old order can show no event and still rest |
 | `action` | object or `null` | below. `null` or no field: an incident note, with nothing to send |
 
 The one action is `cancel_order`, with exactly two integers: `order_id`, from 0 to 9007199254740991, and
@@ -187,7 +187,7 @@ POST /ops-api/proposals/P1/decision
 
 No body, or `{}`. It sends an approved action to the core, one time. An approval is good for 15
 minutes, also if the clock of the machine is set back. After that, execute is refused and the proposal
-becomes `void`.
+becomes `void`. The same happens at once if the clock is set back to a time before the approval.
 
 ```request as alice
 POST /ops-api/proposals/P1/execute
@@ -217,7 +217,7 @@ POST /ops-api/proposals/P1/execute
 |---|---|---|
 | `accepted` | The core's report shows the cancel. | `sequence`, `reports` |
 | `rejected` | The core, or its gateway, refused the command. Nothing changed. | `reason` (a code of [api.md](api.md)), `message`, and `sequence`, `reports` if the core logged it |
-| `unknown` | No clear answer: a timeout, a broken connection, a stop of the service, an answer that is not in the form of [api.md](api.md), or a refusal with a report that shows the cancel. The action may have run. Also: the order belongs to another `account` than the action says. The core has no owner check yet, so it cancels the order, and its answer (`http_200`) has no report. | `reason`, `message`, sometimes `sequence` |
+| `unknown` | No clear answer: no connection to the core, a timeout, a broken connection, a stop of the service, an answer that is not in the form of [api.md](api.md), or a refusal with a report that shows the cancel. The action may have run. Also: the order belongs to another `account` than the action says. The core has no owner check yet, so it cancels the order, and its answer (`http_200`) has no report. | `reason`, `message`, sometimes `sequence` |
 | `noted` | The proposal has no action. Nothing was sent. | |
 
 ### POST /ops-api/proposals/{id}/edit
@@ -394,7 +394,7 @@ the next execute or start. Until the log works again, no other action runs.
 
 | Variable | Meaning |
 |---|---|
-| `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. A token must be random: make it with `openssl rand -hex 32`. |
+| `LOB_OPS_TOKENS` | `name:token,name:token`. A name is 1 to 32 of `a-z 0-9 . _ -`, and the first one is a letter or a digit. `llm`, `drafter`, `system`, `mcp-client` and `unknown` are reserved. A token has at least 32 characters of `A-Z a-z 0-9 . _ ~ + / = -`. Empty: the service is closed. A mistake stops the start with the number of the bad entry. A token must be random: make it with `openssl rand -hex 32`. |
 | `LOB_OPS_DB` | The file of the queue. Required. |
 | `LOB_OPS_AUDIT_LOG` | The audit log, default `ops-audit.log`. |
 | `LOB_OPS_LISTEN` | `host:port`, default `127.0.0.1:8000`. The host is required: `:8000` stops the start. For every IPv4 address, write `0.0.0.0:8000`. |
