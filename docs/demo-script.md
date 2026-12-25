@@ -40,7 +40,7 @@ You need these tools:
 4. Open three terminals, all at the repo root.
    - **Terminal A** stays at the root.
    - **Terminal B**: run `cd ops`.
-   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`.
+   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`. When you open a page, this terminal shows `proxy error` lines: it looks for the servers that do not exist yet.
 
 5. Do every step below one time. If a step fails now, leave it out of the demo.
 
@@ -151,7 +151,7 @@ On the screen: the design documents, the decision log D1 to D12 and the failure 
 
 > "The design page shows the real design documents. The other pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no data. They never show sample numbers."
 
-The keys `4`, `5` and `6` open the Replay, Benchmarks and Ops pages. Without a server, each one shows only `NO DATA` and the reason.
+The keys `4`, `5` and `6` open the Replay, Benchmarks and Ops pages. Without a server, their panels show `NO DATA · NO CONNECTION TO THE SERVER, HTTP 500`. The Replay page also shows its two buttons, and the Ops page a field for a token. Do not use them.
 
 ### 10. Call the read-only tools (terminal B)
 
@@ -222,7 +222,7 @@ None of this works on `main` today. The list covers this script and the [README]
 | When this is on `main` | Change |
 |---|---|
 | PR #62, metrics | Step 7: show the metrics and the health state. |
-| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Enter an order on `/trade`, and one with the price `20000.00` to show a reject reason. Run a replay on `/replay`. Show `/benchmarks`. Remove "no server" in this script and in the README. |
-| Issue #32, the ops service | Step 11: approve on the `/ops` page. |
+| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Enter an order on `/trade`, and one with the price `20000.00` to show a reject reason. Run a replay on `/replay`. Show `/benchmarks`. This needs no Docker: `npm run dev` sends `/api` and `/ws` to a core on port 8080 of this machine. Remove "no server" in this script and in the README. |
+| Issue #32, the ops service | Step 11: approve on the `/ops` page. `npm run dev` sends `/ops-api` to an ops service on port 8000 of this machine. |
 
 The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.
