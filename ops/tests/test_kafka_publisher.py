@@ -1,4 +1,7 @@
 """T29: the publisher catches up from the log after a Kafka outage with no gap, and never skips records."""
+import re
+from pathlib import Path
+
 from lob_ops import kafka_publisher as kp
 
 FR = len(kp.encode_frame(1, "TEST", 1))  # bytes per synthetic frame
@@ -86,6 +89,14 @@ def test_lock_file_of_the_core_is_no_log(tmp_path):
 def test_frames_carry_documented_fields(tmp_path):
     recs, status = kp.read_frames(kp.encode_frame(42, "VOD", 7, etype=2), 0, 41, 6)
     assert status == "clean" and (recs[0].number, recs[0].symbol, recs[0].sequence, recs[0].etype) == (42, "VOD", 7, 2)
+
+
+def test_the_versions_are_those_of_the_core():
+    """With another one, the publisher calls each log of the core corrupt."""
+    core = Path(__file__).resolve().parents[2] / "core"
+    for file, name, ours in [("include/lob/model.hpp", "kEventSchemaVersion", kp.EVENT_SCHEMA),
+                             ("src/log/event_log.hpp", "kFormatVersion", kp.FORMAT_VERSION)]:
+        assert re.findall(rf"\b{name} = (\d+);", (core / file).read_text()) == [str(ours)], name
 
 
 def test_shrink_or_rewrite_stops_the_file_until_reset(tmp_path):

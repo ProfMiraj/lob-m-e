@@ -21,7 +21,10 @@ def core():
 
 
 def test_cancel_goes_out_as_any_client_sends_it(core):
+    requests, answer = [], core.answer
+    core.answer = lambda method, path, *rest: requests.append((method, path)) or answer(method, path, *rest)
     result = CoreGateway(core.url).submit(CANCEL)
+    assert requests == [("DELETE", "/orders/1")]  # and nothing else
     assert core.cancels == ["/orders/1?symbol=DEMO&account=3"]  # one request, and no field that skips a check
     assert result["status"] == "accepted" and result["sequence"] == 2
     assert result["reports"][0]["kind"] == "cancelled" and result["reports"][0]["quantity"] == 5

@@ -161,7 +161,7 @@ def test_the_stand_in_answers_as_the_real_core(core_url):
         answers = [("POST", request("POST", f"{url}/orders", b)) for b in bad]
         answers += [(path, request(method, url + path)) for method, path in steps]
         assert request("GET", url + events)[1]["oldest_record"] >= 1
-        names = [path.replace(str(order_id), "N") for path, _ in answers]
+        names = [re.sub(r"(/orders/|order_id=)\d+", r"\1N", path) for path, _ in answers]
         return [own(first), *((name, status, own(answer)) for name, (_, (status, answer)) in zip(names, answers))]
 
     stand_in = StandInCore()

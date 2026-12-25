@@ -465,11 +465,14 @@ def test_an_endless_header_loses_its_connection(api, monkeypatch):
         pass  # the service closed while the client still sent
 
 
-def test_connections_are_limited(core, audit, monkeypatch):
-    monkeypatch.setattr(service, "MAX_CONNECTIONS", 3)
+def test_connections_are_limited(core, audit):
     server = start(core)
     api = Client(server)
-    held = [socket.create_connection(api.address, timeout=5) for _ in range(3)]
+    held = [socket.create_connection(api.address, timeout=5) for _ in range(31)]
+    time.sleep(0.3)
+    assert api("GET", "/ops-api/health", who=None)[0] == 200  # connection 32
+    time.sleep(0.3)
+    held.append(socket.create_connection(api.address, timeout=5))
     time.sleep(0.3)
     assert api("GET", "/ops-api/health", who=None)[:2] == (
         503, {"error": "busy", "message": "too many open connections; try again"})
