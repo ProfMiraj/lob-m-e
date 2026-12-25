@@ -1,6 +1,8 @@
 """The container files of the ops service, and the Caddyfile in front of it, read as text: no test builds an image."""
 import inspect
 import re
+import subprocess
+import sys
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -9,8 +11,8 @@ from lob_ops import drafter, orders, service, tools
 OPS = Path(__file__).resolve().parents[1]
 
 
-def compose_service(name):
-    text = (OPS.parent / "deploy/docker-compose.yml").read_text()
+def compose_service(name, file="docker-compose.yml"):
+    text = (OPS.parent / "deploy" / file).read_text()
     return re.search(rf"^  {name}:\n((?:    .*\n)+)", text, re.M)[1]
 
 
@@ -56,6 +58,27 @@ def test_caddy_sends_orders_to_the_ops_service_and_a_fixed_list_to_the_core():
         "reverse_proxy ops:8000": {f"request_buffers {service.MAX_BODY // 1024}KiB": None}}
     # Caddy sorts the blocks of one level, so a second one for /api/ could take a path from the first.
     assert [line for line in site if line.startswith("handle")] == ["handle /api/*", "handle /ws/*", "handle /ops-api/*", "handle"]
+
+
+def test_the_load_of_the_ci_containers(tmp_path):
+    """What it proves needs Docker, so only CI runs it. This compares its lines with each other and with the script."""
+    ci = "docker-compose.ci.yml"
+    load = compose_service("load", ci)
+    setting = re.search(r"LOB_OPS_TOKENS: &people >-\n((?: {8}\S.*\n)+)", compose_service("ops", ci))[1]
+    accounts = {name: account for name, (_, account) in service.parse_tokens(" ".join(setting.split())).items()}
+    assert "LOB_OPS_TOKENS: *people\n" in load
+    # The script takes the first person as the writer and the next 20 as the readers. The health check of Caddy has the last one.
+    assert len(accounts) == 22 and list(accounts.items())[-1] == ("ci", 9999)
+    file = re.search(r'"--stay", "(/tmp/[^"]+)"\]\n', load)[1]
+    assert f'test: ["CMD", "test", "-f", "{file}"]\n' in load and 'tmpfs: ["/tmp"]\n' in load
+    assert int(re.search(r"start_period: (\d+)s", load)[1]) > 60 and "--seconds" not in load  # 60 is the default of the script
+    cpus = {(name, file): float(re.search(r'cpus: "([\d.]+)"', compose_service(name, file))[1])
+            for name, file in (("core", "docker-compose.yml"), ("core", ci), ("load", ci))}
+    assert cpus["core", ci] + cpus["load", ci] == cpus["core", "docker-compose.yml"]  # so check_caps.py finds the same sum
+    # In the container the script is alone, without the repo.
+    alone = tmp_path / "page_load.py"
+    alone.write_text((OPS.parent / "research/page_load.py").read_text())
+    subprocess.run([sys.executable, "-I", alone, "--help"], check=True, capture_output=True)
 
 
 def in_image(path):

@@ -130,11 +130,14 @@ add_test(NAME crash_recovery_drill
          COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../docs/runbooks/crash-recovery-drill.sh
                  $<TARGET_FILE_DIR:lob_core>)
 set_tests_properties(crash_recovery_drill PROPERTIES TIMEOUT 300)
-# The core and the approval service together (T35). 77 is the exit code for "skipped".
-add_test(NAME stack COMMAND sh -c
-         "command -v python3 >/dev/null || { echo 'skipped: no python3'; exit 77; }; exec python3 \"$0\" \"$1\""
-         ${CMAKE_CURRENT_SOURCE_DIR}/../test_stack.py $<TARGET_FILE:lob_core>)
-set_tests_properties(stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+# The core and the Python service together: an order through both (T35), attacks on the order routes, and a part that is
+# killed or stands still (T39). 77 is the exit code for "skipped".
+foreach(t stack attacks failures)
+  add_test(NAME ${t} COMMAND sh -c
+           "command -v python3 >/dev/null || { echo 'skipped: no python3'; exit 77; }; exec python3 \"$0\" \"$1\""
+           ${CMAKE_CURRENT_SOURCE_DIR}/../test_${t}.py $<TARGET_FILE:lob_core>)
+  set_tests_properties(${t} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endforeach()
 target_link_libraries(test_bench PRIVATE lob_bench_lib)
 # test_bench.cpp again, on Book B (T21): it must give the same pinned streams and counts.
 add_executable(test_bench_b tests/test_bench.cpp)

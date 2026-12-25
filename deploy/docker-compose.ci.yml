@@ -2,10 +2,56 @@
 # are sometimes already taken ("address already in use"). The workflow selects it
 # with COMPOSE_FILE; production keeps 80/443 from docker-compose.yml.
 services:
+  core:
+    deploy:
+      resources:
+        limits: { cpus: "0.8" }  # `load` has the other 0.2, so the sum that check_caps.py sees stays the one of production
   ops:
     environment:
-      # Not a secret: it opens nothing outside of CI. The account is one that nothing else uses.
-      LOB_OPS_TOKENS: ci:ci-only-not-a-secret-0123456789abcdef:9999
+      # Not secrets: they open nothing outside of CI. The first 21 are for `load`: one sends orders, 20 read. The last
+      # one is for the health check of Caddy, and nothing else uses its account.
+      LOB_OPS_TOKENS: &people >-
+        load00:ci-only-not-a-secret-load-person-00:9100, load01:ci-only-not-a-secret-load-person-01:9101,
+        load02:ci-only-not-a-secret-load-person-02:9102, load03:ci-only-not-a-secret-load-person-03:9103,
+        load04:ci-only-not-a-secret-load-person-04:9104, load05:ci-only-not-a-secret-load-person-05:9105,
+        load06:ci-only-not-a-secret-load-person-06:9106, load07:ci-only-not-a-secret-load-person-07:9107,
+        load08:ci-only-not-a-secret-load-person-08:9108, load09:ci-only-not-a-secret-load-person-09:9109,
+        load10:ci-only-not-a-secret-load-person-10:9110, load11:ci-only-not-a-secret-load-person-11:9111,
+        load12:ci-only-not-a-secret-load-person-12:9112, load13:ci-only-not-a-secret-load-person-13:9113,
+        load14:ci-only-not-a-secret-load-person-14:9114, load15:ci-only-not-a-secret-load-person-15:9115,
+        load16:ci-only-not-a-secret-load-person-16:9116, load17:ci-only-not-a-secret-load-person-17:9117,
+        load18:ci-only-not-a-secret-load-person-18:9118, load19:ci-only-not-a-secret-load-person-19:9119,
+        load20:ci-only-not-a-secret-load-person-20:9120,
+        ci:ci-only-not-a-secret-0123456789abcdef:9999
+  # The load of #86 (T39): 20 people with an open trade page and one who sends 10 orders a second, for 60 seconds, against
+  # an ops service with 0.2 CPU. It gets healthy only if the bounds hold. If not, it ends with 1, and then so does
+  # `docker compose up --wait`. The numbers, in both cases: docker compose logs load
+  load:
+    image: lob-m-e/ops:local  # built by the service ops
+    pull_policy: never
+    init: true  # else a stop waits 10 seconds: process 1 gets no SIGTERM that it does not ask for
+    network_mode: service:caddy  # so https://localhost is Caddy
+    depends_on:
+      caddy: { condition: service_healthy }
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp"]
+    volumes:
+      - ../research/page_load.py:/page_load.py:ro
+    environment:
+      LOB_OPS_TOKENS: *people
+    command: ["python", "/page_load.py", "https://localhost", "--stay", "/tmp/bounds-held"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/bounds-held"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 90s  # longer than the run
+    deploy:
+      resources:
+        limits: { cpus: "0.2", memory: 128M }
   caddy:
     ports: !override
       - "8080:80"
@@ -15,14 +61,15 @@ services:
     # path reaches an order route or the event log of the core, which has no login:
     # - Only the ops service answers 401. The core never does.
     # - To a GET with the account, those routes of the core answer 200 and never 404.
-    # - Each path also gets an order with the client_id 2 for the account 9999. An order route of the
+    # - /apiorders is no path under /api/, so it gives the page.
+    # - Each other path also gets an order with the client_id 2 for the account 9999. An order route of the
     #   core would take it, and then it would stand in the list of the last line.
     # wget sends a path as it is. With the dots taken out, /api/book%2Fx/../orders would get 401, not 404.
     # Only the first run adds an order to the log. Later ones get a 400 for the used client_id, so the
     # answer to it does not count. Caddy's own CA signed the certificate for localhost, so wget does not
     # check it. This test replaces the one of docker-compose.yml. $$ is a $ for the shell.
     healthcheck:
-      timeout: 20s  # 27 requests, each with a new TLS connection
+      timeout: 20s  # 28 requests, each with a new TLS connection
       test:
         - CMD-SHELL
         - |
@@ -39,6 +86,7 @@ services:
           as_ci --post-data "{$$order,\"client_id\":1}" https://localhost/api/orders >/dev/null
           refused 401 /api/orders /api/orders/1 /api/position /api//orders /API/orders /api/book/../orders /api/%6Frders
           refused 404 /api/book%2Fx/../orders /api/book%2Fx/../events /api/events /api/unknown
+          ask "https://localhost/apiorders?account=9999" | grep '<div id="root">' &&
           ask https://localhost/api/health | grep '"symbol":"DEMO"' &&
           ask https://localhost/api/book/DEMO | grep '"bids":' &&
           ask https://localhost/ops-api/health | grep '"ok"' &&

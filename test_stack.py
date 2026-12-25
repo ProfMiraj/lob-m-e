@@ -214,11 +214,21 @@ def test(lob_core, folder):
             assert json.loads(ask("GET", f"{origin}/api/book/DEMO")[1])["bids"][0]["price"] == "99.50"
             other = {"symbol": "DEMO", "account": 9, "client_id": 1, "side": "buy", "type": "limit", "tif": "gtc",
                      "price": "99.10", "quantity": 4}
-            for path in ("/api//orders", "/apiorders", "/api/\\orders", "/api/book/..\\orders", "/api//position", "/api/events"):
+
+            def commands():
+                return re.search(rb"^lob_last_sequence (\d+)$", ask("GET", f"{origin}/api/metrics")[1], re.M)[1]
+            before = commands()
+            for path in ("/api//orders", "/apiorders", "/API/orders", "/api/%6Frders", "/api/book/../orders", "/api/book%2Fx/../orders",
+                         "/api/\\orders", "/api/book/..\\orders", "/api//position", "/api/events"):
                 assert ask("GET", f"{origin}{path}?account=2")[1] == page, f"{path} gives another answer than the page"
                 ask("POST", origin + path, other)
-            assert json.loads(ask("GET", f"http://127.0.0.1:{core}/orders?account=9")[1])["orders"] == []
-            print("ok 5: another spelling of an order route, or /api/events, gives the page and no answer of the core")
+                assert commands() == before, f"the core got an order through {path}"
+            for path, refusal in (("/ws/../orders", (404, "not_found")), ("/ops-api/../orders", (401, "unauthorized"))):
+                for method, body in (("GET", None), ("POST", other)):  # they go to the core and to the ops service as they are
+                    status, answer = ask(method, f"{origin}{path}?account=2", body)
+                    assert (status, json.loads(answer)["error"]) == refusal, (path, status, answer)
+            assert commands() == before
+            print("ok 5: no other spelling of an order route, and not /api/events, gets an answer of an order route of the core")
 
         assert order("PATCH", f"/{first}", price="99.40", quantity=3)["kind"] == "amended"
         feed.shows("99.50", 0)

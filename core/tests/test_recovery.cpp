@@ -240,16 +240,19 @@ void a_snapshot_of_another_log_is_refused(const TempDir& tmp) {
   CHECK(other.s.record < run.points.back().record);
   refused(run.log);
 
+  // Both logs write the same three objects. A record has the padding bytes of its event too, and two
+  // equal events can differ there.
+  std::vector<Event> events;
+  for (OrderId id = 1; id <= 3; ++id)
+    events.push_back(OrderAccepted{{kEventSchemaVersion, id, kT0},
+                                   {id, id, 1, kBuy, OrderType::Limit, kGtc, 100, 5, 5, id, kT0,
+                                    OrderState::Accepted}});
   const auto twins = [&](const std::string& name, PriceTicks first) {
+    std::get<OrderAccepted>(events[0]).order.price = first;
     const fs::path log = tmp.path / name;
     eventlog::Writer w(log, "TEST");
     snapshot::State s;
-    for (OrderId id = 1; id <= 3; ++id) {
-      const Event e = OrderAccepted{{kEventSchemaVersion, id, kT0},
-                                    {id, id, 1, kBuy, OrderType::Limit, kGtc, id == 1 ? first : 100, 5,
-                                     5, id, kT0, OrderState::Accepted}};
-      s.apply({w.append({&e, 1}), {}, e});
-    }
+    for (const Event& e : events) s.apply({w.append({&e, 1}), {}, e});
     w.commit();
     snapshot::write(snap, s, w, 1);
     CHECK(recovery::recover(log, snap).snapshot_record == 3);  // its own log takes it
@@ -471,7 +474,7 @@ int main(int argc, char** argv) {
   if (mode == "load" && argc == 3) return load(std::strtoull(argv[2], nullptr, 10));
   if (mode == "check" && argc == 4) return check(argv[2], argv[3]);
   CHECK(argc == 1);
-  const TempDir tmp;
+  static const TempDir tmp;  // static: CHECK leaves with std::exit
   torn_tail_is_cut_to_the_last_whole_command(tmp);
   snapshot_or_full_replay_give_one_state(tmp);
   lost_or_damaged_records_are_refused(tmp);

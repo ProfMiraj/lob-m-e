@@ -50,7 +50,10 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The page `/benchmarks` puts the hardware, the compiler, the method and the commit next to the numbers (tested with a stand-in server). Its data file is a copy of the committed results | `frontend/src/pages/Benchmarks.test.tsx`, `research/test_benchmark_summary.py` |
 | The page `/ops` shows the action and its digest before an approval, and sends that digest with the decision (tested with a stand-in service) | `frontend/src/pages/Ops.test.tsx` |
 | One login is good for `/trade` and `/ops`. The token is in the memory of the tab only and goes only to the ops service. No order request of a page names an account, and the next person sees nothing of the last one (tested with a stand-in service) | `frontend/src/session.test.ts`, `SignIn.test.tsx`, `trade.test.ts`, `pages/Trade.test.tsx`, `pages/Ops.test.tsx` |
-| On the order routes of the ops service, the account comes from the token. Nobody can see, change or cancel an order of another person there, and each person can send at most 10 order commands in any second (tested with a stand-in core, the first part also with a real one) | `ops/tests/test_orders.py`, `test_service.py`, `test_limit.py`, `test_stack.py` |
+| The order routes of the ops service need a login, and the account comes from the token. A request without a good token gets 401, one that names an account gets 400, and the core gets no command from it | `test_attacks.py`, with a stand-in core also `ops/tests/test_service.py`, `test_orders.py` |
+| On these routes, nobody can see, change or cancel an order of another person | `test_attacks.py`, `test_stack.py`, with a stand-in core also `ops/tests/test_orders.py` |
+| On these routes, each person can send at most 10 order commands in any second. The core does not get the 11th | `test_attacks.py`, with a stand-in core also `ops/tests/test_limit.py` |
+| When the ops service is down, the book and `/ws/` go on. After a kill of the ops service or of the core while orders flow, and after a core that stood still for 5 seconds, an order with a 200 is in the event log one time and an order with a 503 is not there. An order without a clear answer can go in again with the same client id, and it never executes twice | `test_failures.py` |
 | The page server of `run.py` passes only a fixed list of routes to the core, so no order and no `/api/events` goes there past the login, also with another spelling of the path | `frontend/src/dev-proxy.test.ts`, `test_stack.py` |
 | The real parts work together, without containers: an order, an amend and a cancel of a person with a token show on `/ws/`, another person can neither see nor change this order, a cancel from the approval queue runs only after a second person approves it, and after a stop and a new start the open orders and the approval queue are the same. `python3 test_stack.py` goes through the page server, as a browser does. `ctest` and CI run it without the page server | `test_stack.py` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
@@ -59,7 +62,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
 | The Kafka copy catches up from the log after an outage (tested with synthetic records) | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
-| The containers start healthy, and a backup restores on an Arm runner. An order with a token goes through Caddy and the ops service and rests in the book. An order without a token gets 401, and other spellings of the order routes do not reach the core | CI workflow `compose` |
+| The containers start healthy, and a backup restores on an Arm runner. An order with a token goes through Caddy and the ops service and rests in the book. An order without a token gets 401, and other spellings of the order routes do not reach the core. With 20 open trade pages and one person with 10 orders a second, the ops service answers each request, and each read in less than 3 seconds | CI workflow `compose`, [report](docs/benchmarks/2026-12-25-order-path.md) |
 
 **Limits of crash recovery.** The drill kills the process, not the machine, and no
 test cuts the power of a real disk. `lob_core` refuses to start on a damaged log,
@@ -98,7 +101,10 @@ values above. The decision rule and the limits are in the
 | Missing today | Issue |
 |---|---|
 | A login in the core itself. The orders of the pages go through the ops service, which has a login, an owner check and a limit for each person ([docs/ops-api.md](docs/ops-api.md)). But a program that reaches the port of the core can send an order for any account, and it can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2). The containers do not publish this port | - |
-| A limit for each person on open orders and on connections. Also on the order routes, one person can fill the list of open orders, or hold all connections of the ops service | - |
+| A sign-up page, a password and an expiry of a login. The tokens are in a setting of the ops service, and who holds a token can trade for its account | - |
+| An owner check in the approval queue. Each token opens it. So a person can read the events of every order there, and two people together can cancel an order of every account ([docs/ops-api.md](docs/ops-api.md), Limits) | - |
+| A way to trade on the pages while the ops service is down | - |
+| A limit for each person on open orders, on reads and on connections. Also on the order routes, one person can fill the list of open orders, or hold all connections of the ops service | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
 | In CI: a page in a browser, the page server of `run.py`, `/ws/` through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
@@ -173,16 +179,19 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 ## Repository layout
 
 ```text
-design-doc/   Locked design + project management / ticket breakdown
-core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
-frontend/     React + TypeScript + Vite finance terminal
-ops/          Python ops layer (retrieval, read-only MCP tools, approval queue and order routes with a login, Kafka publisher)
-research/     Result summaries from benchmark and replay files; order-flow placeholder
-run.py        Builds and starts everything on this machine, without Docker
-test_stack.py Sends an order through all the parts
-deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Demo script, API contract, ops service contract, benchmark reports, crash recovery runbook and drill
-.github/      CI workflow
+design-doc/       Locked design + project management / ticket breakdown
+core/             C++20 matching engine (CMake, headers, tests, benchmark harness)
+frontend/         React + TypeScript + Vite finance terminal
+ops/              Python ops layer (retrieval, read-only MCP tools, approval queue and order routes with a login, Kafka publisher)
+research/         Result summaries from benchmark and replay files; cost of the way of an order through the ops service;
+                  load of the pages; order-flow placeholder
+run.py            Builds and starts everything on this machine, without Docker
+test_stack.py     Sends an order through all the parts
+test_attacks.py   Attacks the order routes of the ops service, with a real core behind it
+test_failures.py  Kills and stops the ops service and the core while orders flow
+deploy/           Docker Compose + Caddy + .env.example (Kafka optional profile)
+docs/             Demo script, API contract, ops service contract, benchmark reports, crash recovery runbook and drill
+.github/          CI workflow
 ```
 
 ## Build and test
@@ -251,7 +260,7 @@ The pages show live data when `lob_core` runs. `/trade` and `/ops` also need the
 and a login: a token, for `/trade` one with an account. `python3 run.py` starts both and prints
 two tokens. Without them, the pages say so, and they never show sample numbers. `/design`
 needs neither. The tests of the pages use a stand-in server.
-`test_stack.py` uses the real parts, but it opens no page in a browser.
+`test_stack.py`, `test_attacks.py` and `test_failures.py` use the real parts, but they open no page in a browser.
 
 | Route | Purpose |
 |---|---|

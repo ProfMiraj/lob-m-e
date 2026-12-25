@@ -489,7 +489,7 @@ people do not count for each other.
 |---|---|
 | 200 | The core took the command. The body has the `sequence` and the `reports`. |
 | 4xx, or 503 with an `error` | The command did nothing, and it will do nothing later. |
-| 500 or 504 | The result is not known. Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
+| 500, 504 or no answer | The result is not known. There is no answer when, for example, the service is killed after the send (`test_failures.py`). Before you repeat the command, read the open orders and the position: an order that traded at once is not in the open orders. A new order with the same `client_id` never executes twice. If the core has the first one, the second one gets 400 `duplicate_client_order_id`. The 504 `report_timeout` comes from the core, and `result_unknown` from the service. |
 
 The page `/trade` keeps the client ids that it sent only until a reload. So find out what happened to an unknown order
 before you reload the page. After a reload the form has a new client id, and to send the order again then makes a
@@ -649,8 +649,9 @@ that it makes, not for files that are already there.
   need our own temporary file, rename, fsync and lock.
 - **`http.server` of the standard library, with our own limits.** A web framework would be the first
   dependency of the ops layer. The price is one thread for each connection, and 32 connections for all people
-  together, the ones who trade and the ones who approve. How many orders a second this carries is not measured yet:
-  that is #86 (T39).
+  together, the ones who trade and the ones who approve. The [report](benchmarks/2026-12-25-order-path.md)
+  has the cost of this way for one command, and one load in the containers: 20 people with an open trade page and one
+  person with 10 orders a second. The highest number of orders a second is not measured.
 - **The audit log stays a separate file that only grows.** The MCP read tools write to it too. It is
   written before the queue, so it can hold a step that a crash then stopped, but no change happens without
   its line.
@@ -700,8 +701,10 @@ that it makes, not for files that are already there.
   but it counts in the 50 of the core.
 - To remove the token of a person does not take back what they approved. Such an approval stays good for the
   rest of its 15 minutes. To stop it earlier, stop the service for that time.
-- The tests in `ops/` use a stand-in core. `test_stack.py`, which `ctest` runs, uses a real `lob_core`: a person sends,
-  amends and cancels an order, another person can neither see nor change it, and one approved cancel runs. The
+- The tests in `ops/` use a stand-in core. Three tests, which `ctest` runs, use a real `lob_core`. In `test_stack.py`, a person
+  sends, amends and cancels an order, another person can neither see nor change it, and one approved cancel runs.
+  `test_attacks.py` attacks the order routes, and after each attack the core has no new command. `test_failures.py` kills this
+  service and the core while orders flow, and then compares each answer with the event log. The
   end-to-end test also runs against a real `lob_core` when `LOB_TEST_CORE_URL` names one, and then compares the answers
   of the two. Two of its tests need a fault in the core, so they run with the stand-in only.
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The
