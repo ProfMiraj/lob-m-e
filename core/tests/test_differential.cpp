@@ -4,6 +4,7 @@
 // resting orders on each side, in priority order. Trades are events, so they are compared too.
 // T20: a second core, lob::submit over Book B (its band the instrument's), gets the same commands
 // and is compared with the reference the same way, so A and B agree with each other too.
+// T40: each seed also prints how many cancels and amends of a wrong account named a resting order.
 // Usage: test_differential [commands [seed...]]. The ctest run is the default: 3000 commands for
 // each of seeds 101 to 105; CI's property-long job runs 100000 per seed. A divergence prints its
 // seed, command, first difference and replay command at once, then the stream shrunk by delta
@@ -182,6 +183,8 @@ std::optional<Divergence> diverge(const std::vector<Command>& cmds, bool bug) {
 
 struct Stats {
   std::uint64_t events = 0, trades = 0, stp = 0, rejects = 0, risk_limit = 0;
+  // Of a wrong account, for an order that rests: the commands that the owner check refuses.
+  std::uint64_t wrong_cancels = 0, wrong_amends = 0;
   std::size_t resting = 0;
 };
 struct Run {
@@ -196,6 +199,12 @@ Run run(std::uint64_t seed, std::uint64_t commands, bool bug) {
   Run r;
   for (Sequence seq = 1; seq <= commands; ++seq) {
     r.cmds.push_back(stream.next(seq, e.a.book));
+    const auto wrong = [&](const auto* x) {
+      const Order* o = x ? e.a.book.find(x->order_id) : nullptr;
+      return o && o->account != x->account;
+    };
+    r.st.wrong_cancels += wrong(std::get_if<CancelOrder>(&r.cmds.back()));
+    r.st.wrong_amends += wrong(std::get_if<AmendOrder>(&r.cmds.back()));
     if (std::string d = e.step(r.cmds.back()); !d.empty()) {
       r.divergence = Divergence{r.cmds.size() - 1, d};
       return r;
@@ -300,15 +309,18 @@ int main(int argc, char** argv) {
     }
     std::printf("seed %" PRIu64 ": %" PRIu64 " commands, %" PRIu64 " events, %" PRIu64
                 " trades, %" PRIu64 " STP cancels, %" PRIu64 " rejects (%" PRIu64
-                " RiskLimit), %zu resting: core on Book A, core on Book B and reference agree "
-                "after every command\n",
+                " RiskLimit), %zu resting, %" PRIu64 " cancels and %" PRIu64
+                " amends of a wrong account for a resting order: core on Book A, core on Book B "
+                "and reference agree after every command\n",
                 seed, commands, r.st.events, r.st.trades, r.st.stp, r.st.rejects, r.st.risk_limit,
-                r.st.resting);
+                r.st.resting, r.st.wrong_cancels, r.st.wrong_amends);
+    // Without them, the seed says nothing about the owner check. A short run can have none.
+    if (argc == 1) CHECK(r.st.wrong_cancels > 0 && r.st.wrong_amends > 0);
   }
   // Clause 2: with a bug injected in the reference (an amend to a smaller quantity at the same
   // price loses its place), the stream diverges and shrinks to at most 10 commands that still
   // diverge; the bug-free reference agrees with the core on them, so the bug is why. The seed and
-  // the size are fixed: the bug first shows at command 328, which a short run does not reach.
+  // the size are fixed: the bug first shows at command 79, which a short run does not reach.
   constexpr std::uint64_t kBugSeed = 101;
   const Run r = run(kBugSeed, 3000, true);
   CHECK(r.divergence);

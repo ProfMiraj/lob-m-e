@@ -5,8 +5,9 @@
 // are priced 89..102 and sells 98..111, so the book builds depth and the two overlap and cross; 89
 // and 111 are one tick outside the band (90..110) and are rejected PriceCollar. Of new orders, 1 in
 // 8 is a market order and 1 in 8 is FOK (rejected UnsupportedTimeInForce). Cancel and amend pick a
-// resting order 4 times in 5, otherwise any id from 0 to one past the last issued (unknown or
-// already terminal); half the amends keep the price.
+// resting order 4 times in 5, with its account. Otherwise they pick any account and any id from 0
+// to one past the last issued: unknown, already terminal, or now and then a resting order, mostly
+// of another account (T40). Half the amends keep the price.
 // The stream uses only the raw output of std::mt19937_64, never a std:: distribution (those differ
 // between standard libraries), so it depends only on the seed and the code.
 #include <cstdint>
