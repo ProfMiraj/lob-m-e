@@ -3,16 +3,23 @@
 #include "log/replay.hpp"
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include "lob/market_data.hpp"
 namespace lob::replay {
 Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot,
            const std::function<void(const eventlog::Record&)>& on_record) {
   Result out;
-  if (!snapshot.empty()) out.state = snapshot::read(snapshot).state;
+  std::uint64_t chain = 0;  // of the snapshot's log
+  if (!snapshot.empty()) {
+    auto loaded = snapshot::read(snapshot);
+    out.state = std::move(loaded.state);
+    chain = loaded.chain;
+  }
   out.start = out.state.record;
   // scan reads every record from 1: the ones the snapshot covers give only their trades.
   const eventlog::Scan scan = eventlog::scan(log, [&](const eventlog::Record& r) {
+    snapshot::check_log(r, out.start, chain);
     if (r.number == 1)
       out.first_sequence = std::visit([](const auto& e) { return e.header.sequence; }, r.event);
     if (const auto* t = std::get_if<Trade>(&r.event)) {

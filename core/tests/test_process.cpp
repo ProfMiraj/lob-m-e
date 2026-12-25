@@ -161,6 +161,45 @@ void a_locked_log_is_not_recovered() {
   ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
 }
 
+// Two cores on two logs with one snapshot folder, one after the other. The second one finds the
+// snapshot of the first, does not use it, and has the book of its own log.
+void the_snapshot_of_another_core_is_refused() {
+  const auto log_of = [](const std::string& name, Sequence orders, PriceTicks price) {
+    const std::filesystem::path dir = tmp.path / name;
+    eventlog::Writer log(dir / "DEMO.log", "DEMO");
+    for (Sequence s = 1; s <= orders; ++s) {
+      const Event e = OrderAccepted{{kEventSchemaVersion, s, 0},
+                                    {s, s, 1, Side::Buy, OrderType::Limit,
+                                     TimeInForce::GoodTillCancelled, price, 1, 1, s, 0,
+                                     OrderState::Accepted}};
+      log.append({&e, 1});
+    }
+    log.commit();
+    return dir;
+  };
+  const auto shared = tmp.path / "shared";
+  ::setenv("LOB_SNAPSHOT_DIR", shared.c_str(), 1);
+  ::setenv("LOB_LOG_DIR", log_of("one", 9'999, 9'000).c_str(), 1);  // the next record is the 10,000th
+  {
+    Process core;
+    CHECK(ask(core.port(), request("POST", "/orders", order_body(1, 1'000'000))).status == 200);
+    CHECK(core.stop(SIGTERM) == 0 && std::filesystem::exists(shared / "DEMO.snap"));
+  }
+  {
+    Process core;  // on its own log it is good
+    CHECK(field(core.logged("recovered"), "snapshot_record") == 10'000);
+    CHECK(core.stop(SIGTERM) == 0);
+  }
+  ::setenv("LOB_LOG_DIR", log_of("two", 10'005, 8'000).c_str(), 1);
+  Process core;
+  CHECK(ask(core.port(), request("GET", "/book/DEMO")).body.find(R"("price":"80.00")") !=
+        std::string::npos);
+  CHECK(field(core.logged("recovered"), "snapshot_record") == 0);
+  CHECK(core.logged("snapshot_refused").find("not from this log") != std::string::npos);
+  ::setenv("LOB_LOG_DIR", tmp.path.c_str(), 1);
+  ::setenv("LOB_SNAPSHOT_DIR", tmp.path.c_str(), 1);
+}
+
 // SIGTERM with open connections, a WebSocket, and orders on their way: the process ends with 0, and
 // each order that got through has its answer and is in the log.
 void sigterm_loses_no_order() {
@@ -265,6 +304,7 @@ int main() {
   ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
   a_locked_log_is_not_recovered();
+  the_snapshot_of_another_core_is_refused();
   sigterm_loses_no_order();
   a_replay_of_the_running_core();
   a_benchmarks_file_is_served_unchanged();

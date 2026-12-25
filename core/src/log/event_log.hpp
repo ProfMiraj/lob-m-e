@@ -21,6 +21,10 @@ struct Record {
   std::uint64_t number;  // 1, 2, 3...: the log's own dense identity, one per event
   Symbol symbol;         // the instrument whose book wrote the event
   Event event;           // its header carries the command's gateway sequence
+  // Names records 1 to this one: the CRC of each frame, mixed into the value of the record before.
+  // It is not in the file; the writer and each scan compute it. So another log, or the same one
+  // with one earlier record changed, has another value here.
+  std::uint64_t chain{0};
 };
 
 enum class Status {
@@ -34,6 +38,7 @@ struct Scan {
   std::uint64_t records;      // valid records before the first bad one
   std::uint64_t valid_bytes;  // where the valid prefix ends
   Sequence last_sequence;     // of the last valid record, 0 if none
+  std::uint64_t chain{0};     // Record::chain of the last valid record, 0 if none
 };
 // Reads the file from the start, calls on_record for each valid record in order, and stops at the
 // first bad one, or after `most` records: a reader of a log that grows must not see its tail, where
@@ -91,6 +96,7 @@ class Writer {
   // append and commit throw std::logic_error, as the file tail is unknown: recover (T12).
   std::uint64_t commit();
   std::uint64_t committed() const { return committed_; }
+  std::uint64_t chain() const { return chain_; }  // Record::chain of record committed()
 
  private:
   int fd_{-1};
@@ -98,6 +104,7 @@ class Writer {
   Symbol symbol_{};
   std::uint64_t committed_{0};
   std::uint64_t last_{0};  // number of the last record appended
+  std::uint64_t chain_{0}, last_chain_{0};  // of those two records
   Sequence last_sequence_{0};
   std::vector<unsigned char> buffer_;
 };

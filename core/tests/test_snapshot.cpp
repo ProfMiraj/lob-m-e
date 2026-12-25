@@ -25,9 +25,9 @@ namespace fs = std::filesystem;
 namespace {
 using Bytes = std::vector<unsigned char>;
 // Snapshot layout offsets (core/src/log/snapshot.cpp): versions and length, then the body's
-// five fixed fields and the order count, then the orders.
+// six fixed fields and the order count, then the orders.
 constexpr std::size_t kHead = 2 + 2 + 8;
-constexpr std::size_t kFirstOrder = kHead + 4 * 8 + 1 + 8;
+constexpr std::size_t kFirstOrder = kHead + 5 * 8 + 1 + 8;
 constexpr std::size_t kOrderBytes = 3 * 8 + 3 * 4 + 5 * 8 + 1;
 // Field offsets in a written order: id, client id, account (8 bytes each), side, type, tif (4
 // each), price, quantity, remaining, sequence, ingress time (8 each), state (1).

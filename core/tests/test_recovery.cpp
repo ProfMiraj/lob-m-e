@@ -34,6 +34,7 @@
 #include "lob/market_data.hpp"
 #include "lob/state_hash.hpp"
 #include "log/recovery.hpp"
+#include "log/replay.hpp"
 #include "seeded_workload.hpp"
 using namespace lob;
 using engine::ExecutionReport;
@@ -211,6 +212,56 @@ void lost_or_damaged_records_are_refused(const TempDir& tmp) {
   }
 }
 
+// Two logs share one snapshot file. The snapshot of the other log is not used, and recovery gives
+// the state of a full replay. The two logs of `twins` differ only in record 1, so the snapshot's own
+// record is the same in both.
+void a_snapshot_of_another_log_is_refused(const TempDir& tmp) {
+  const fs::path snap = tmp.path / "shared.snap", none = tmp.path / "none.snap";
+  const auto refused = [&](const fs::path& log) {
+    const auto want = recovery::recover(log, none);
+    const auto got = recovery::recover(log, snap);
+    CHECK(got.snapshot_refused.find("not from this log") != std::string::npos);
+    CHECK(got.snapshot_record == 0 && got.records == want.records);
+    CHECK(got.state_hash == want.state_hash && got.client_ids == want.client_ids);
+    bool thrown = false;  // lob_replay --snapshot
+    try {
+      (void)replay::run(log, snap);
+    } catch (const snapshot::Invalid&) {
+      thrown = true;
+    }
+    CHECK(thrown);
+  };
+  const Run run = seeded_run(tmp, "own");
+  test::Engine other(tmp.path / "other.log", 13);
+  for (std::size_t i = 0; i < kSnapshotAt; ++i) other.step();
+  other.log.commit();
+  snapshot::write(snap, other.s, other.log, 1);
+  CHECK(other.s.record < run.points.back().record);
+  refused(run.log);
+
+  const auto twins = [&](const std::string& name, PriceTicks first) {
+    const fs::path log = tmp.path / name;
+    eventlog::Writer w(log, "TEST");
+    snapshot::State s;
+    for (OrderId id = 1; id <= 3; ++id) {
+      const Event e = OrderAccepted{{kEventSchemaVersion, id, kT0},
+                                    {id, id, 1, kBuy, OrderType::Limit, kGtc, id == 1 ? first : 100, 5,
+                                     5, id, kT0, OrderState::Accepted}};
+      s.apply({w.append({&e, 1}), {}, e});
+    }
+    w.commit();
+    snapshot::write(snap, s, w, 1);
+    CHECK(recovery::recover(log, snap).snapshot_record == 3);  // its own log takes it
+    return log;
+  };
+  const fs::path first = twins("twin-1.log", 98), second = twins("twin-2.log", 99);
+  const Bytes a = bytes(first), b = bytes(second);
+  CHECK(a.size() == b.size() && a != b);
+  CHECK(std::equal(a.begin() + static_cast<std::ptrdiff_t>(a.size() / 3), a.end(),
+                   b.begin() + static_cast<std::ptrdiff_t>(b.size() / 3)));
+  refused(first);
+}
+
 // The restarted engine continues the log: the next order id, and reports to the owner of an order
 // that rested before the restart. It refuses a state that does not cover the whole log.
 void engine_resumes_the_recovered_state(const TempDir& tmp) {
@@ -370,6 +421,7 @@ int main(int argc, char** argv) {
   torn_tail_is_cut_to_the_last_whole_command(tmp);
   snapshot_or_full_replay_give_one_state(tmp);
   lost_or_damaged_records_are_refused(tmp);
+  a_snapshot_of_another_log_is_refused(tmp);
   engine_resumes_the_recovered_state(tmp);
   return 0;
 }

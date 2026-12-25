@@ -54,8 +54,13 @@ bool follows(Sequence previous, Sequence s) {
   return (s == previous && s != 0) || s == previous + 1;
 }
 
-// Event structs are copied as their bytes, padding included: compare records by value.
-void encode(std::vector<unsigned char>& b, std::uint64_t number, const Symbol& symbol,
+// One step of FNV-1a 64 with the whole CRC. For one CRC it maps no two values to the same one, so a
+// difference in one record stays in each value after it.
+std::uint64_t mix(std::uint64_t chain, std::uint32_t crc) { return (chain ^ crc) * 0x100000001b3; }
+
+// Event structs are copied as their bytes, padding included: compare records by value. Returns the
+// frame's CRC.
+std::uint32_t encode(std::vector<unsigned char>& b, std::uint64_t number, const Symbol& symbol,
             const Event& e) {
   const std::size_t at = b.size();
   b.resize(at + kFrameHead);  // length and CRC, filled in once the payload is there
@@ -68,6 +73,7 @@ void encode(std::vector<unsigned char>& b, std::uint64_t number, const Symbol& s
   const std::uint32_t crc = crc32(b.data() + at + kFrameHead, len);
   std::memcpy(b.data() + at, &len, sizeof len);
   std::memcpy(b.data() + at + sizeof len, &crc, sizeof crc);
+  return crc;
 }
 
 // Builds the alternative with index `type` from n bytes; false if the type, size or schema
@@ -140,8 +146,10 @@ Scan scan(const std::filesystem::path& file,
       return stop(Status::Corrupt);
     if (r.number != s.records + 1 || !follows(s.last_sequence, sequence_of(r.event)))
       return stop(Status::OutOfOrder);
+    r.chain = mix(s.chain, crc);
     if (on_record) on_record(r);
     ++s.records;
+    s.chain = r.chain;
     s.valid_bytes += kFrameHead + len;
     s.last_sequence = sequence_of(r.event);
   }
@@ -183,6 +191,7 @@ Writer::Writer(const std::filesystem::path& file, std::string_view symbol) {
                                std::to_string(s.records) + " (byte " +
                                std::to_string(s.valid_bytes) + "); recover it before appending");
     committed_ = last_ = s.records;
+    chain_ = last_chain_ = s.chain;
     last_sequence_ = s.last_sequence;
   }
   const auto dir = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
@@ -216,7 +225,8 @@ std::uint64_t Writer::append(std::span<const Event> events) {
                                   std::to_string(last));
     last = s;
   }
-  for (const Event& e : events) encode(buffer_, ++last_, symbol_, e);
+  for (const Event& e : events)
+    last_chain_ = mix(last_chain_, encode(buffer_, ++last_, symbol_, e));
   last_sequence_ = last;
   return last_;
 }
@@ -240,6 +250,7 @@ std::uint64_t Writer::commit() {
   failed_ = false;
   buffer_.clear();
   committed_ = last_;
+  chain_ = last_chain_;
   return committed_;
 }
 }  // namespace lob::eventlog

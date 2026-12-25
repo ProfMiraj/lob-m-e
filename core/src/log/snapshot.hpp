@@ -10,7 +10,7 @@
 #include "log/event_log.hpp"
 namespace lob::snapshot {
 // Bump when the snapshot layout changes. A snapshot also records lob::kEventSchemaVersion.
-inline constexpr std::uint16_t kFormatVersion = 1;
+inline constexpr std::uint16_t kFormatVersion = 2;
 
 // One instrument book's core state after log record `record`.
 struct State {
@@ -33,23 +33,28 @@ struct State {
   std::deque<Event> expected_;  // the current command's events not yet seen in the log
 };
 
-// A snapshot that must not be used: wrong version or length, bad hash, or content that breaks
-// the book or risk invariants. what() names the reason.
+// A snapshot that must not be used: wrong version or length, bad hash, content that breaks the
+// book or risk invariants, or one of another log. what() names the reason.
 struct Invalid : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
 // Writes s to file atomically: a temp file next to it, fsync, rename, fsync of the directory.
 // config_version is the caller's instrument config version, stored as given. Throws
-// std::logic_error if s is inside a command or covers records log has not committed (a crash could
-// lose them, leaving a snapshot ahead of the log), std::system_error on an I/O error.
+// std::logic_error if s is inside a command or does not end at log's committed record: a crash could
+// lose later ones, leaving a snapshot ahead of the log, and the snapshot takes the log's name
+// (Writer::chain) there. Throws std::system_error on an I/O error.
 void write(const std::filesystem::path& file, const State& s, const eventlog::Writer& log,
            std::uint64_t config_version);
 
 struct Loaded {
   State state;
   std::uint64_t config_version;
+  std::uint64_t chain;  // eventlog::Record::chain of record state.record, in the snapshot's log
 };
+// Throws Invalid if r is record number `record` of a log, and another one than the log whose
+// snapshot was taken there and has this chain.
+void check_log(const eventlog::Record& r, std::uint64_t record, std::uint64_t chain);
 // Reads file and checks, in order: format and event schema versions, length, CRC-32, then the
 // content (each order can rest and has an issued id, no id twice, book not crossed, each
 // account's open lots equal its resting orders). Throws Invalid on the first failure, or

@@ -26,9 +26,9 @@ struct Result {
 // Replays log from record 1, or from snapshot (checked by snapshot::read) and the records after
 // it. Every record after the start is re-run through the matching code and must agree with it;
 // trades up to the snapshot's record are read from the log as written (CRC-checked). Throws
-// snapshot::Invalid for a bad snapshot, std::runtime_error if the log cannot be read, is not
-// Clean (recovery decides, T12), ends inside a command or before the snapshot's record, or
-// disagrees with the matching code.
+// snapshot::Invalid for a bad snapshot or one of another log, std::runtime_error if the log cannot
+// be read, is not Clean (recovery decides, T12), ends inside a command or before the snapshot's
+// record, or disagrees with the matching code.
 // on_record gets each record of the log, from record 1.
 Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot = {},
            const std::function<void(const eventlog::Record&)>& on_record = {});
