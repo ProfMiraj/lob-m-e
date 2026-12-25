@@ -432,8 +432,10 @@ def test_a_get_with_a_body_and_broken_http_are_refused(api):
     get = "GET /ops-api/health HTTP/1.1\r\n"
     for data in (get + "Content-Length: 2\r\n\r\n{}", get + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
                  "GET /ops-api/health HTTP/9.9.9\r\n\r\n", "nonsense\r\n\r\n", "GET / x y z\r\n\r\n",
-                 get + "no colon here\r\n\r\n"):
-        assert b"invalid_request" in api.raw(data.encode())
+                 get + "no colon here\r\n\r\n", "GET /ops-api/health HTTP/2.0\r\n\r\n", "POST /ops-api/health\r\n\r\n",
+                 "\x16\x03\x01\x02\x00\x01\r\n\r\n"):  # the last one: the start of TLS
+        answer = api.raw(data.encode())
+        assert answer.startswith(b"HTTP/1.0 400 ") and b"invalid_request" in answer, data
 
 
 def test_only_one_request_for_each_connection(api):

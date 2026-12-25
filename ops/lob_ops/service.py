@@ -85,6 +85,7 @@ class Handler(BaseHTTPRequestHandler):
     """protocol_version stays HTTP/1.0, so each connection carries one request and nothing waits behind its body."""
 
     server: "Server"
+    default_request_version = "HTTP/1.0"  # of a line that cannot be read; HTTP/0.9 would give no status line
 
     def setup(self) -> None:
         super().setup()
