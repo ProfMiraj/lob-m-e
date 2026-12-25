@@ -98,6 +98,15 @@ describe('/trade: the focus', () => {
     expect(window.location.pathname).toBe('/book');
   });
 
+  it('the digits open pages at once when the user leaves the panel', async () => {
+    await press('Amend order 1');
+    setOrders(2);
+    await wait(2000);
+    (document.activeElement as HTMLElement).blur(); // a click on an empty place
+    await digit('2');
+    expect(window.location.pathname).toBe('/book');
+  });
+
   it('does not move while its control is still there, also after the user left it', async () => {
     screen.getByLabelText('Price').focus();
     (document.activeElement as HTMLElement).blur(); // a click on an empty place

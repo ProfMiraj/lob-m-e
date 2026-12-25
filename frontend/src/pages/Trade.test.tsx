@@ -331,6 +331,17 @@ describe('/trade: one gesture sends at most one command, also when the core answ
     expect(backend.sent('POST')).toHaveLength(2);
   });
 
+  it('New id: a double tap counts as one, also when the button did not change', async () => {
+    await wait(500);
+    await click('New id', 1);
+    const first = field('Client id').value;
+    await click('New id', 1);
+    expect(field('Client id').value).toBe(first);
+    await wait(500);
+    await click('New id', 1);
+    expect(field('Client id').value).not.toBe(first);
+  });
+
   it.each([5, 300, 700])('Cancel, answer after %s ms: a click soon after the page changed does not cancel the next order', async (delay) => {
     setOrders(ORDER, { ...ORDER, order_id: 5 });
     await useAccount();
@@ -513,7 +524,7 @@ describe('/trade: a result that is not known', () => {
     const orders = gateway(TIMEOUT, TICK);
     await sendOrder();
     await sendOrder('100.001');
-    expect(last().textContent).toContain('invalid_tick');
+    expect(last().textContent).toMatch(/invalid_tick.*RESULT NOT KNOWN for client id/); // that answer says nothing about the first send
     await sendOrder();
     expect(orders).toHaveLength(1);
   });
@@ -531,6 +542,9 @@ describe('/trade: a result that is not known', () => {
     await press('Send order');
     expect(last().textContent).toMatch(/account 8.*accepted/);
     expect(last().textContent).not.toContain('RESULT NOT KNOWN');
+    const next = field('Client id').value;
+    await press('Use account'); // account 8 again: the id of account 7 does not come here
+    expect(field('Client id').value).toBe(next);
     await useAccount();
     expect(last().textContent).toContain(warning);
     expect(last().querySelector('.warn')!.textContent).toContain(warning);
@@ -554,6 +568,20 @@ describe('/trade: a result that is not known', () => {
     const next = field('Client id').value;
     await useAccount();
     expect(field('Client id').value).toBe(next);
+  });
+
+  it('is known when the core takes a later send with the same client id', async () => {
+    await useAccount();
+    backend.routes[NEW] = [500, { error: 'internal_error', message: 'x' }];
+    await sendOrder();
+    let answer = (_: [number, unknown]) => {};
+    backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
+    await press('Send order');
+    expect(last().textContent).toMatch(/^SENDING.*RESULT NOT KNOWN for client id/); // until the answer comes
+    answer(ACCEPTED);
+    await wait();
+    expect(last().textContent).toContain('accepted');
+    expect(last().textContent).not.toContain('RESULT NOT KNOWN');
   });
 
   it.each([
