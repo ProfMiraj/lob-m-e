@@ -102,7 +102,9 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
 - **After a request that it cannot read,** the server answers once with `Connection: close` and
   closes the connection: it does not know where the next request starts. These are the statuses 400
   `bad_request`, 408, 411, 413, 417, 431 and 505. The 503 for connection 129 closes it too. No other
-  answer closes the connection, unless the request has `Connection: close`.
+  answer closes the connection, unless the request has `Connection: close`. So the 400 `bad_request`
+  for a wrong WebSocket handshake on `/ws/` does not close it, and the 503 for WebSocket 65 does not:
+  the server read these requests.
 - **A stop** (`SIGINT` or `SIGTERM`): the server takes no new request, answers the requests that it
   has, and closes each connection. A request that did not arrive whole gets no answer, and nothing
   happened to it. Every order command that got through has its report in the log and its answer
@@ -126,8 +128,10 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 
 - 200: the core did it. The reports show what happened.
 - 4xx or 503 with an `error`: refused. The command changed nothing, and it will not do so later.
-- 500, 504 or no answer: the result is not known. Read `GET /orders` or `GET /position`, or send a new
-  order again with the same `client_id`: it never executes twice.
+- 500, 502, 504 or no answer: the result is not known. Read `GET /orders` or `GET /position`, or send a
+  new order again with the same `client_id`: it never executes twice. The core never sends 502. Caddy
+  sends it, without the body above, when it gets no answer from the core: the core is down, or it
+  ended after it took the command.
 
 | Status | `error` | When |
 |---|---|---|
@@ -158,7 +162,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 500 | `replay_failed` | `POST /replay` has no result. The message says why (section Replay). |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
 | 503 | `too_many_open_orders` | The core holds 100,000 open orders, and this order could rest. Nothing reached the gateway or the core. Cancel an order, or send this one again later with the same `client_id`. |
-| 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. The server did not read the request. |
+| 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. Nothing happened. |
 | 503 | `stopping` | The core stops, so `POST /replay` has no result. |
 | 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice, and `duplicate_client_order_id` means that the core has the first one. |
 | 505 | `version_not_supported` | The request is not HTTP/1.1. |
@@ -896,9 +900,10 @@ sends nothing else for this contract.
 | 1009 | a text frame over 125 bytes |
 
 It closes without a code when the client does not read, so that one write cannot end within 10
-seconds, or when the client sends nothing for 60 seconds. The server sends a ping every 20 seconds, and each
-browser answers it without help from the page. After any end, connect again: the first message is a
-`snapshot`.
+seconds. It also closes without a code when the client sends nothing. The server sends a ping every
+20 seconds, and each browser answers it without help from the page. After two pings without a sign of
+the client, it closes instead of the third one: after 40 to 60 seconds of silence. After any end,
+connect again: the first message is a `snapshot`.
 
 **Stale.** The client (`lob::md::Client`, T16) is stale until its first snapshot. It applies a
 diff only if its `sequence` is the client's sequence + 1. A diff at or below the client's

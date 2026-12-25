@@ -21,7 +21,7 @@ struct Limits {
   std::chrono::milliseconds write{10'000};     // for one answer, or one tick's frames
   std::chrono::milliseconds tick{50};          // a WebSocket reads and writes once in each
   std::chrono::milliseconds snapshot{1'000};   // between two snapshots to one WebSocket
-  std::chrono::milliseconds ping{20'000};      // a WebSocket silent for three of these is closed
+  std::chrono::milliseconds ping{20'000};      // a WebSocket silent for 2 to 3 of these is closed
 };
 
 // A file descriptor with one owner.
