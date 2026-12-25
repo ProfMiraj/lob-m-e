@@ -42,11 +42,11 @@ You need these tools:
 4. Open five terminals, all at the repo root. The ports 8080, 8000 and 5173 must be free.
    - **Terminal A** stays at the root.
    - **Terminal B**: run `cd ops`.
-   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`. It sends the requests of the pages to the engine and to the approval service. While one of them does not run, this terminal can show `proxy error` lines.
+   - **Terminal C**: run `cd frontend && npm run dev`. Leave it running. It prints a `localhost` address. The steps below use `http://localhost:5173`. It sends the requests of the pages to the engine and to the ops service. While one of them does not run, this terminal can show `proxy error` lines.
    - **Terminal D** is for the engine (step 7).
-   - **Terminal E** is for the approval service (step 11). Run `cd ops`.
+   - **Terminal E** is for the ops service (step 9). It has the login, the orders of the pages and the approval queue. Run `cd ops`.
 
-5. Do every step below one time. If a step fails now, leave it out of the demo. Then stop the engine and the approval service with Ctrl-C. Step 7 starts with a new, empty log each time, so the order numbers below come out the same.
+5. Do every step below one time. If a step fails now, leave it out of the demo. Then stop the engine and the ops service with Ctrl-C. Step 7 starts with a new, empty log each time, so the order numbers below come out the same.
 
 ## The demo
 
@@ -172,17 +172,32 @@ On the screen, in a few seconds: three cycles. Each one shows `Killed`, a `recov
 
 > "There are limits. The drill kills the process, not the machine, and no test cuts the power of a real disk. If the log is damaged, the engine refuses to start, and there is no automatic repair."
 
-### 9. Trade in the web terminal (browser, terminals A and D)
+### 9. Trade in the web terminal (terminals E, A and D, browser)
 
-The number keys open the pages. They do not work while the cursor is in a field: click on an empty place first.
+In terminal E, start the ops service. Each of two people gets a token and an account:
+
+```bash
+dir=$(mktemp -d)
+export LOB_OPS_DB="$dir/queue.sqlite3" LOB_OPS_AUDIT_LOG="$dir/audit.log" LOB_CORE_URL=http://127.0.0.1:8080
+ALICE=$(openssl rand -hex 32) BOB=$(openssl rand -hex 32)
+export LOB_OPS_TOKENS="alice:$ALICE:2,bob:$BOB:1"
+echo "alice $ALICE"; echo "bob   $BOB"
+python3 -m lob_ops.service
+```
+
+On the screen: two tokens, then `listening on 127.0.0.1:8000, 2 token(s)`. The tokens are good only for this process on your machine. Leave it running until the end.
+
+> "The engine has no login. This Python service in front of it has one. A token says who the person is, and which account belongs to this person. The service does no matching and no risk check: the engine does both."
+
+Now go to the browser. The number keys open the pages. They do not work while the cursor is in a field: click on an empty place first. Do not reload the page until step 12, because a reload ends the login.
 
 1. Open `http://localhost:5173/`. On the screen: the core is `OK`, `FEED LIVE` at the top right, the ask `100.50` of your order, and the latency of one command.
 
-2. Press `3` for the Trade page. Type the account `2` and press **Use account**. Then type the price `100.50` and the quantity `4`, and press **Send order**.
+2. Press `3` for the Trade page. Paste the token of alice and press **Use token**. On the screen: `SIGNED IN AS alice · ACCOUNT 2` and `NO WORKING ORDERS`. Then type the price `100.50` and the quantity `4`, and press **Send order**.
 
    On the screen: `accepted, fill · ORDER 2 · SEQUENCE 2`, and the fill of 4 at `100.50`.
 
-   > "This order meets the one from the terminal. The page shows what the engine said and nothing else. It does no matching of its own."
+   > "This order meets the one from the terminal, which has account 1. The page has no field for the account, because the account comes from the token. It shows what the engine said and nothing else. It does no matching of its own."
 
 3. Change the price to `20000.00` and press **Send order**. On the screen: `REJECTED · price_collar`, also in the last panel.
 
@@ -210,7 +225,7 @@ The number keys open the pages. They do not work while the cursor is in a field:
 
    > "I killed it without a warning. It read its log and goes on with the same book and the next sequence number."
 
-9. Press `5` and then `7`. On the screen: the benchmark runs with the machine and the method next to the numbers, then the design documents, the decision log D1 to D12 and the failure modes.
+9. Press `5` and then `7`. On the screen: the benchmark runs with the machine and the method next to the numbers, then the design documents, the decision log D1 to D13 and the failure modes.
 
 ### 10. Call the read-only tools (terminal B)
 
@@ -224,24 +239,11 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 
 > "A language model can use these tools to investigate. It cannot change the book: no tool can write. A refused call is also in the audit log."
 
-### 11. Show the human approval rule (terminals E and B, browser)
+### 11. Show the human approval rule (browser, terminal B)
 
-In terminal E, start the approval service with a token for each of two people:
+The approval queue is in the ops service that runs since step 9. In the browser:
 
-```bash
-dir=$(mktemp -d)
-export LOB_OPS_DB="$dir/queue.sqlite3" LOB_OPS_AUDIT_LOG="$dir/audit.log" LOB_CORE_URL=http://127.0.0.1:8080
-ALICE=$(openssl rand -hex 32) BOB=$(openssl rand -hex 32)
-export LOB_OPS_TOKENS="alice:$ALICE,bob:$BOB"
-echo "alice $ALICE"; echo "bob   $BOB"
-python3 -m lob_ops.service
-```
-
-On the screen: two tokens, then `listening on 127.0.0.1:8000, 2 token(s)`. The tokens are good only for this process on your machine.
-
-In the browser:
-
-1. Press `6` for the Ops page. Paste the token of alice and press **Use token**.
+1. Press `6` for the Ops page. On the screen: `SIGNED IN AS alice · ACCOUNT 2`, because one login is good for both pages. If you reloaded the page after step 9, paste the token of alice again and press **Use token**.
 2. Under **New proposal**, type a title and a summary. Type `1` in **Events of order**. Choose the action `cancel_order`, the order `1` and the account `1`. Press **Propose**. On the screen: the proposal `P1`, with the two events of order 1 from the log of the engine, the action and its digest.
 3. Tick `I have read this action and its digest` and press **Approve**. On the screen: `refused · approval needs a human who neither proposed nor edited it`.
 
@@ -250,7 +252,7 @@ In the browser:
 4. Press **Log out**, paste the token of bob and press **Use token**. Press `P1` in the queue, tick the box and press **Approve**, then **Execute action**. On the screen: `P1 · executed · accepted`, the answer of the engine, and the audit log with each step and each name.
 5. Press `2`. The ask side of the book is empty.
 
-> "The approval service has no way of its own into the book. It sent the same cancel that every client can send. If the engine says no, the answer is no."
+> "The approval queue has no way of its own into the book. It sent the same cancel that every client can send. If the engine says no, the answer is no."
 
 Then show the tests of these rules, in terminal B:
 
@@ -265,7 +267,7 @@ On the screen: 13 tests, then `12 passed, 1 skipped`. Point at these four:
 - `test_audit_shows_actor_proposal_approval_result`
 - `test_a_kill_during_the_send_never_sends_again`
 
-> "Each test starts the real approval service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
+> "Each test starts the real ops service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
 
 > "The core in these tests is a stand-in, because some of them need a fault in the core. The skipped test compares the stand-in with the real core, and it runs when I give it the address of one."
 
@@ -283,9 +285,13 @@ Do not write one of these queries in a file under `docs/`. The search indexes th
 
 ### 13. Optional: start the deployment (terminal A)
 
-Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. A check there sends one order through Caddy. **No test opens a page in a browser, and none uses `/ws/` through Caddy.** So do this step before the audience arrives, also because the first build takes minutes.
+Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml). CI starts these containers with the real core, and each one gets healthy. A check there sends one order with a token through Caddy. **No test opens a page in a browser, and none uses `/ws/` through Caddy.** So do this step before the audience arrives, also because the first build takes minutes.
+
+Nobody can trade on the pages without a token in the setting `LOB_OPS_TOKENS`. The first two lines make one for alice, for this terminal only.
 
 ```bash
+ALICE=$(openssl rand -hex 32); echo "alice $ALICE"
+export LOB_OPS_TOKENS="alice:$ALICE:2"
 docker compose -f deploy/docker-compose.yml up -d --build --wait
 docker compose -f deploy/docker-compose.yml ps
 curl -sk https://localhost/api/health
@@ -293,13 +299,13 @@ curl -sk https://localhost/api/health
 
 On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy. Then the answer of the core, with `"status":"ok"`.
 
-Open `https://localhost/`. The browser warns, because the certificate is from a local authority of Caddy: accept it. On the screen: the same pages, with `FEED LIVE`. This core has a log of its own on a volume: the book is empty at the first start, and later it has the orders of your last start. Send an order on `/trade`, as in step 9. Then stop the containers:
+Open `https://localhost/`. The browser warns, because the certificate is from a local authority of Caddy: accept it. On the screen: the same pages, with `FEED LIVE`. This core has a log of its own on a volume: the book is empty at the first start, and later it has the orders of your last start. On `/trade`, paste the token of alice, press **Use token** and send an order, as in step 9. Then stop the containers:
 
 ```bash
 docker compose -f deploy/docker-compose.yml down
 ```
 
-> "This is the shape of the deployment. Caddy is the only one that listens outside, and only on this machine. The engine runs in its own container, as a user without special rights. The approval service is closed, because no person has a token. No cloud machine runs this today."
+> "This is the shape of the deployment. Caddy is the only one that listens outside, and only on this machine. The engine runs in its own container, as a user without special rights. Caddy sends the orders of the pages to the ops service, never to the engine itself. Without a token in the setting, that service is closed and nobody can trade. No cloud machine runs this today."
 
 ### 14. Close with the numbers and the limits
 
@@ -313,7 +319,7 @@ Then show the verdict table in [the report that compares Book A and Book B](benc
 
 > "The second book is faster in the core: about 11 percent less time per command in two of the mixes, and 20 percent less in the mix with many cancels. End to end, through the queue and the log, no gain shows. So I do not say that the second book makes the system faster, and the engine runs the first book. The rule for the verdict was fixed before the runs."
 
-> "Still to come: a machine in the cloud, and pages that send their orders with a login. The Python service has the login, the owner check and a limit for each person, but the pages do not use them yet. Today any client can send an order for any account, so this is a demo and not a venue."
+> "Still to come: a machine in the cloud. The orders of the pages have a login, one account for each person, an owner check and a limit for each person. The engine itself has none of these, so a program that reaches its port can act for each account. The first order of this demo did that. The limits on open orders and on connections are for all people together. So this is a demo and not a venue."
 
 At the end, press Ctrl-C in the terminals C, D and E. The engine writes a line with `"event":"stopped"` and its last sequence.
 

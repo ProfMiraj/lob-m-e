@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { NEVER, fakeBackend, panel, rows, wait } from '../fakes';
+import { ALICE, BOB, CAROL, DENIED, NEVER, fakeBackend, me, panel, rows, wait } from '../fakes';
 import css from '../styles.css?raw';
 
-// The examples of docs/api.md.
+// The examples of docs/api.md. alice has the account 7, bob the account 8, and carol none.
 const ORDER = { order_id: 4, client_id: 3, side: 'buy', price: '100.00', quantity: 3, remaining: 3 };
 const accepted = { kind: 'accepted', account: 7, client_id: 3, order_id: 4, price: '100.00', quantity: 3, remaining: 3 };
 const ACCEPTED = [200, { sequence: 4, reports: [accepted] }] as [number, unknown];
@@ -16,9 +16,12 @@ const OVERLOAD = [503, { error: 'overload', message: 'the ring is full' }] as [n
 const FULL = [503, { error: 'too_many_open_orders', message: 'the core holds 100000 open orders' }] as [number, unknown];
 const LIMITED = [429, { error: 'rate_limited', message: 'too many order commands' }] as [number, unknown];
 const TIMEOUT = [504, { error: 'report_timeout', message: 'no report within 2 seconds', sequence: 6 }] as [number, unknown];
+const UNCLEAR = [504, { error: 'result_unknown', message: 'the command may have run' }] as [number, unknown];
 
+const ME = 'GET /ops-api/me';
 const NEW = 'POST /api/orders';
-const ORDERS = 'GET /api/orders?account=7';
+const ORDERS = 'GET /api/orders';
+const CANCEL = 'DELETE /api/orders/4?symbol=DEMO';
 const REJECTS = 'Rejects and unknown results';
 const FILLS = "Fills of this page's commands";
 const WORKING = 'Working orders';
@@ -31,29 +34,45 @@ const press = async (name: string) => {
   await wait();
 };
 const last = () => screen.getByRole('status', { name: 'Last command' });
-const setOrders = (...orders: unknown[]) => { backend.routes[ORDERS] = [200, { account: 7, orders }]; };
+const signedIn = () => screen.getByRole('status', { name: 'Signed in' }).textContent;
+const setOrders = (...orders: unknown[]) => { backend.routes[ORDERS] = [200, { orders }]; };
 const sendOrder = async (price = '100.00', quantity = '3') => {
   type('Price', price);
   type('Quantity', quantity);
   await press('Send order');
 };
-const useAccount = async () => {
-  type('Account', '7');
-  await press('Use account');
+const signIn = async (token = ALICE) => {
+  type('Token', token);
+  await press('Use token');
+};
+const useSymbol = async (symbol: string) => {
+  type('Symbol', symbol);
+  await press('Use symbol');
+};
+const visit = async (key: string) => {
+  fireEvent.keyDown(document.body, { key });
+  await wait();
 };
 
-beforeEach(async () => {
-  vi.resetModules(); // the state of the page lives in a module, so each test needs a new one
+// As a new tab, or a reload: the login and the state of the page live in modules, so each test needs new ones.
+const openTab = async () => {
+  vi.useRealTimers();
+  vi.resetModules();
   const { default: App } = await import('../App');
   vi.useFakeTimers();
-  backend = fakeBackend({});
-  setOrders();
   window.history.pushState(null, '', '/trade');
   render(<App />);
   await wait();
+};
+
+beforeEach(async () => {
+  backend = fakeBackend({ [ME]: me });
+  setOrders();
+  await openTab();
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -64,7 +83,7 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
     ['the gateway', TICK, 'invalid_tick', 'rejected by the gateway; no sequence was used', ''],
     ['a later version, with a reason this page does not know', [422, { error: 'new_Reason-1', message: 'Some  text.', sequence: 8, reports: [] }] as [number, unknown], 'new_Reason-1', 'Some  text.', '8'],
   ])('from %s', async (_, reply, reason, message, sequence) => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = reply;
     await sendOrder('20000.00', '1');
     expect(rows(REJECTS)).toHaveLength(1);
@@ -78,7 +97,7 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
   it('no style changes the case of these words, or hides the warning colour', async () => {
     const style = document.head.appendChild(document.createElement('style'));
     style.textContent = css;
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = COLLAR;
     await sendOrder();
     const transform = (e: Element) => getComputedStyle(e).textTransform;
@@ -92,7 +111,7 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
   it('a button that does nothing now looks closed', async () => {
     const style = document.head.appendChild(document.createElement('style'));
     style.textContent = css;
-    await useAccount();
+    await signIn();
     const color = () => getComputedStyle(screen.getByRole('button', { name: 'New id' })).color;
     expect(color()).toBe('var(--info)');
     backend.routes[NEW] = NEVER;
@@ -102,7 +121,7 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
   });
 
   it('shows the reason of a cancel by self-trade prevention, which is not a reject', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = [200, { sequence: 9, reports: [
       accepted, { ...accepted, kind: 'cancelled', remaining: 0, reason: 'self_trade_prevention' }] }];
     await sendOrder();
@@ -111,7 +130,7 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
   });
 
   it('keeps earlier rejects, newest first', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = COLLAR;
     await sendOrder();
     backend.routes[NEW] = TICK;
@@ -120,19 +139,293 @@ describe('T24 clause 1: reject reasons word for word from the backend', () => {
   });
 });
 
+describe('/trade: the login', () => {
+  const PANELS = [WORKING, FILLS, REJECTS];
+  const FILL = [200, { sequence: 2, reports: [
+    { ...accepted, order_id: 2 }, { kind: 'fill', order_id: 2, price: '100.05', quantity: 2, remaining: 1 }] }] as [number, unknown];
+  const orderCalls = () => backend.calls.filter((c) => c.route.includes('/api/orders'));
+  const isDisabled = (name: string) => (screen.getByRole('button', { name }) as HTMLButtonElement).disabled;
+  const isClosed = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-disabled') === 'true';
+
+  it('nobody is logged in: the form for the token, no data, no order request, and Send order is closed', async () => {
+    expect(screen.getByRole('region', { name: 'Sign in' })).toBeTruthy();
+    for (const name of PANELS) expect(rows(name)).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
+    expect(isDisabled('Send order')).toBe(true);
+    expect(signedIn()).toBe('');
+    expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull();
+    expect(document.body.textContent).not.toContain('ACCOUNT');
+    await wait(10000);
+    expect(orderCalls()).toEqual([]);
+    expect(backend.sent(ME)).toHaveLength(1);
+  });
+
+  it('the service has no tokens: says that it is closed, and asks for no token', async () => {
+    backend.routes[ME] = [503, { error: 'auth_not_configured', message: 'no token is configured, so the service is closed' }];
+    cleanup();
+    await openTab();
+    for (const name of PANELS) {
+      expect(rows(name)).toEqual([['NO DATA · auth_not_configured · no token is configured, so the service is closed']]);
+    }
+    expect(screen.queryByLabelText('Token')).toBeNull();
+    expect(isDisabled('Send order')).toBe(true);
+  });
+
+  it('shows the name and the account, and the orders of this account', async () => {
+    setOrders(ORDER);
+    const line = screen.getByRole('status', { name: 'Signed in' });
+    await signIn();
+    expect(signedIn()).toBe('SIGNED IN AS alice · ACCOUNT 7');
+    expect(line.isConnected).toBe(true); // the line is there before its text, so the change is announced
+    expect(screen.queryByRole('region', { name: 'Sign in' })).toBeNull();
+    expect(rows(WORKING)[0][0]).toBe('4');
+    expect(isDisabled('Send order')).toBe(false);
+  });
+
+  it('a person without an account reads why they cannot trade, and the page sends no order request', async () => {
+    await signIn(CAROL);
+    expect(signedIn()).toBe('SIGNED IN AS carol · NO ACCOUNT');
+    expect(rows(WORKING)).toEqual([['NO DATA · YOUR TOKEN HAS NO ACCOUNT, SO YOU CANNOT TRADE']]);
+    expect(isDisabled('Send order')).toBe(true);
+    type('Price', '100.00');
+    type('Quantity', '3');
+    fireEvent.submit(field('Price').form!);
+    await useSymbol('OTHER');
+    await wait(10000);
+    expect(orderCalls()).toEqual([]);
+  });
+
+  it('one login is good for /trade and /ops, and Log out on one of them ends both', async () => {
+    await signIn();
+    await visit('6');
+    expect(signedIn()).toBe('SIGNED IN AS alice · ACCOUNT 7');
+    await press('Log out');
+    await visit('3');
+    expect(screen.getByRole('region', { name: 'Sign in' })).toBeTruthy();
+    await visit('6');
+    await signIn(BOB);
+    await visit('3');
+    expect(signedIn()).toBe('SIGNED IN AS bob · ACCOUNT 8');
+    expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
+    expect(orderCalls().at(-1)!.headers.Authorization).toBe(`Bearer ${BOB}`);
+  });
+
+  it('a reload ends the login', async () => {
+    await signIn();
+    cleanup();
+    await openTab();
+    expect(screen.getByRole('region', { name: 'Sign in' })).toBeTruthy();
+    expect(backend.calls.at(-1)!.headers.Authorization).toBeUndefined();
+  });
+
+  it('the token goes only into the header, and only to /ops-api and /api/orders. No order request names an account', async () => {
+    const store = vi.spyOn(Storage.prototype, 'setItem');
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m));
+    const sockets: string[] = [];
+    vi.stubGlobal('WebSocket', class {
+      constructor(url: string) { sockets.push(url); }
+      send(text: string) { sockets.push(text); }
+      close() {}
+    });
+    cleanup();
+    await openTab();
+    setOrders(ORDER);
+    await signIn();
+    backend.routes[NEW] = ACCEPTED;
+    backend.routes[CANCEL] = ACCEPTED;
+    backend.routes['PATCH /api/orders/4'] = ACCEPTED;
+    await sendOrder();
+    await press('Amend order 4');
+    await press('Send amend of order 4');
+    await press('Cancel order 4');
+    const commands = orderCalls().filter((c) => !c.route.startsWith('GET'));
+    expect(commands.map((c) => c.route)).toEqual([NEW, 'PATCH /api/orders/4', CANCEL]);
+    expect(commands.map((c) => Object.keys(JSON.parse(c.body ?? '{}')))).toEqual(
+      [['symbol', 'client_id', 'side', 'type', 'tif', 'price', 'quantity'], ['symbol', 'price', 'quantity'], []]);
+    for (const c of orderCalls()) expect(c.headers.Authorization).toBe(`Bearer ${ALICE}`);
+    const sent = backend.calls.map(({ route, body }) => [route, body]);
+    expect(JSON.stringify(sent)).not.toContain('account');
+    for (const key of ['1', '2', '4', '5', '6', '7', '3']) await visit(key);
+    const others = backend.calls.filter((c) => !/^[A-Z]+ \/(ops-api\/|api\/orders)/.test(c.route));
+    expect(others.length).toBeGreaterThan(3);
+    expect(sockets.length).toBeGreaterThan(0);
+    expect(JSON.stringify([others, sockets, backend.calls.map(({ route, body }) => [route, body])])).not.toContain(ALICE);
+    expect(store).not.toHaveBeenCalled();
+    expect(document.cookie + window.location.href + JSON.stringify(window.history.state)).not.toContain(ALICE);
+    expect(document.documentElement.outerHTML).not.toContain(ALICE);
+    for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toContain(ALICE);
+  });
+
+  it('a 401 to the read ends the login, shows the reason, and the page reads no more', async () => {
+    await signIn();
+    backend.routes[ORDERS] = DENIED;
+    await wait(2000);
+    expect(screen.getByRole('alert').textContent).toBe('unauthorized · a valid bearer token is required');
+    expect(screen.getByRole('region', { name: 'Sign in' })).toBeTruthy();
+    const count = orderCalls().length;
+    await wait(60000);
+    expect(orderCalls()).toHaveLength(count);
+  });
+
+  it.each([
+    ['Log out', undefined], ['a 401', DENIED],
+  ])('%s empties the page: the next person sees nothing of the last one', async (_, refusal) => {
+    const empty = { Symbol: 'DEMO', Side: 'buy', Type: 'limit', 'Time in force': 'gtc', Price: '', Quantity: '' };
+    const values = () => Object.fromEntries(Object.keys(empty).map((name) => [name, field(name).value]));
+    expect(values()).toEqual(empty);
+    setOrders(ORDER);
+    await signIn();
+    await useSymbol('OTHER');
+    backend.routes[NEW] = COLLAR;
+    await sendOrder('20000.00', '1');
+    backend.routes[NEW] = FILL;
+    await sendOrder('100.10', '9');
+    await press('Amend order 4');
+    type('Symbol', 'TYPED');
+    type('Side', 'sell');
+    type('Time in force', 'ioc');
+    type('Price', '101.25');
+    type('Type', 'market');
+    type('Client id', '55');
+    expect(rows(FILLS)[0][0]).toBe('2');
+    if (refusal) {
+      backend.routes[ORDERS] = refusal;
+      await wait(2000);
+    } else await press('Log out');
+    const nothing = (line: string) => {
+      expect(values()).toEqual(empty);
+      expect(field('Price').disabled).toBe(false);
+      expect(field('Client id').value).not.toBe('55');
+      expect(last().textContent).toBe(line);
+      expect(screen.queryByLabelText('New price of order 4')).toBeNull();
+      expect(screen.getByRole('main').textContent).not.toMatch(/20000|100\.10|price_collar|account 7|ACCOUNT 7|OTHER/);
+    };
+    nothing('NOBODY IS LOGGED IN'); // and not that no command was sent: the result of one can be unknown
+    for (const name of PANELS) expect(rows(name)).toEqual([['NO DATA · ENTER YOUR TOKEN']]);
+    type('Price', '7'); // typed while nobody is logged in
+    setOrders({ ...ORDER, order_id: 8 });
+    await signIn(BOB);
+    nothing('NO COMMAND SENT');
+    expect(rows(WORKING).map((r) => r[0])).toEqual(['8']);
+    expect(rows(FILLS)[0]).toEqual(['NO FILLS']);
+    expect(rows(REJECTS)).toEqual([['NONE']]);
+    await press('Log out');
+    setOrders(ORDER);
+    await signIn(ALICE);
+    expect(rows(WORKING)[0][0]).toBe('4');
+    expect(screen.queryByLabelText('New price of order 4')).toBeNull();
+    expect(rows(REJECTS).map((r) => r[2])).toEqual(['price_collar']); // her results are not lost
+    expect(rows(FILLS)[0][0]).toBe('2');
+  });
+
+  it('a login that ended on /ops: /trade never draws anything of the last person, also not for a moment', async () => {
+    setOrders({ ...ORDER, price: '123.45' });
+    await signIn();
+    backend.routes[NEW] = COLLAR;
+    await sendOrder('20000.00');
+    await visit('6');
+    await press('Log out');
+    await signIn(BOB);
+    backend.routes[ORDERS] = NEVER;
+    const drawn: string[] = [];
+    // Each button measures itself each time that React has changed the page (form.tsx), so this sees every picture of it.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => {
+      drawn.push(document.body.textContent!);
+      return { top: 0 } as DOMRect;
+    });
+    await visit('3');
+    expect(drawn.join()).toContain('SIGNED IN AS bob');
+    expect(drawn.join()).not.toMatch(/123\.45|20000|price_collar/);
+    expect(rows(WORKING)).toEqual([['NO DATA · LOADING']]);
+  });
+
+  it('ends while a command is on its way: SENDING without its text, closed buttons, and the answer waits for its person', async () => {
+    setOrders(ORDER);
+    await signIn();
+    let answer = (_: [number, unknown]) => {};
+    backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
+    const id = field('Client id').value;
+    await sendOrder();
+    expect(last().textContent).toMatch(/^SENDING · NEW buy 3/);
+    await visit('6');
+    await press('Log out');
+    await visit('3');
+    expect(last().textContent).toBe('SENDING');
+    await signIn(BOB);
+    expect(last().textContent).toBe('SENDING');
+    for (const name of ['Send order', 'New id', 'Use symbol', 'Log out']) expect(isClosed(name)).toBe(true);
+    await sendOrder('99.00', '1');
+    expect(backend.sent('POST')).toHaveLength(1);
+    const next = field('Client id').value;
+    expect(next).not.toBe(id);
+    answer(UNCLEAR);
+    await wait();
+    expect(last().textContent).toBe('NO COMMAND SENT');
+    expect(rows(REJECTS)).toEqual([['NONE']]);
+    expect(field('Client id').value).toBe(next);
+    expect(field('Price').value).toBe('99.00'); // what bob typed
+    expect(isClosed('Send order')).toBe(false);
+    expect(rows(WORKING)[0][0]).toBe('4');
+    await press('Log out');
+    await signIn(ALICE);
+    expect(last().textContent).toMatch(/^NEW buy 3 .* RESULT NOT KNOWN/);
+    expect(field('Client id').value).toBe(id);
+  });
+
+  it('the service is down: the orders are not current, the login stays, and the book stays live', async () => {
+    let socket!: LiveSocket;
+    class LiveSocket {
+      onmessage?: (e: { data: string }) => void;
+      constructor() { socket = this; }
+      send() {}
+      close() {}
+    }
+    vi.stubGlobal('WebSocket', LiveSocket);
+    cleanup();
+    await openTab();
+    setOrders(ORDER);
+    await signIn();
+    backend.routes[ORDERS] = [502, ''];
+    await wait(2000);
+    expect(screen.getByText('ACCOUNT 7 · LAST KNOWN ORDERS, NOT CURRENT · NO CONNECTION TO THE SERVER, HTTP 502')).toBeTruthy();
+    expect(rows(WORKING)[0][0]).toBe('4');
+    expect(signedIn()).toBe('SIGNED IN AS alice · ACCOUNT 7');
+    await visit('2');
+    socket.onmessage!({ data: JSON.stringify({
+      type: 'snapshot', symbol: 'DEMO', sequence: 6, bids: [], asks: [{ price: '100.05', quantity: 2 }], trades: [] }) });
+    await wait(200);
+    expect(screen.getByRole('status').textContent).toBe('FEED LIVE');
+    expect(rows(/^Depth ladder/)).toEqual([['', '', '100.05', '2']]);
+  });
+});
+
+describe('/trade: what a status of the service says about a command', () => {
+  it.each([
+    [404, 'unknown_order', 'REJECTED'], [409, 'owner_unknown', 'REJECTED'], [403, 'no_account', 'REJECTED'],
+    [429, 'rate_limited', 'NOT TAKEN'], [503, 'core_unavailable', 'NOT TAKEN'], [503, 'busy', 'NOT TAKEN'],
+    [504, 'result_unknown', 'RESULT NOT KNOWN'], [504, 'report_timeout', 'RESULT NOT KNOWN'], [502, 'x', 'RESULT NOT KNOWN'],
+  ])('%s %s: %s', async (status, error, label) => {
+    setOrders(ORDER);
+    await signIn();
+    backend.routes[CANCEL] = [status, { error, message: 'why' }];
+    await press('Cancel order 4');
+    expect(rows(REJECTS)[0]).toEqual(['CANCEL order 4', label, error, 'why', '']);
+    expect(last().textContent).toContain(`${label} · ${error} · why`);
+  });
+});
+
 describe('/trade: order entry', () => {
   it('sends the price as the text that was typed, and the quantity as an integer', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = ACCEPTED;
     const clientId = field('Client id').value;
     await sendOrder('100.100000000000000001', '5');
     expect(backend.sent('POST')).toHaveLength(1);
     expect(backend.sent('POST')[0].body).toBe(
-      `{"symbol":"DEMO","account":7,"client_id":${clientId},"side":"buy","type":"limit","tif":"gtc","price":"100.100000000000000001","quantity":5}`);
+      `{"symbol":"DEMO","client_id":${clientId},"side":"buy","type":"limit","tif":"gtc","price":"100.100000000000000001","quantity":5}`);
   });
 
   it('sends no price with a market order', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = ACCEPTED;
     type('Side', 'sell');
     type('Type', 'market');
@@ -145,9 +438,9 @@ describe('/trade: order entry', () => {
     expect(body).not.toHaveProperty('price');
   });
 
-  it('needs an account, a price and a whole number of lots before it sends', async () => {
+  it('needs a login, a price and a whole number of lots before it sends', async () => {
     expect((screen.getByRole('button', { name: 'Send order' }) as HTMLButtonElement).disabled).toBe(true);
-    await useAccount();
+    await signIn();
     await sendOrder('', '3');
     await sendOrder('100.00', '1.5');
     await sendOrder('100.00', '');
@@ -155,7 +448,7 @@ describe('/trade: order entry', () => {
   });
 
   it('takes a new client id after an answer, and sends one command at a time', async () => {
-    await useAccount();
+    await signIn();
     const first = field('Client id').value;
     let answer = (_: [number, unknown]) => {};
     backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
@@ -171,7 +464,7 @@ describe('/trade: order entry', () => {
   });
 
   it('lists the fills as the core reports them', async () => {
-    await useAccount();
+    await signIn();
     expect(rows(FILLS)[0]).toEqual(['NO FILLS']);
     backend.routes[NEW] = [200, { sequence: 2, reports: [
       { ...accepted, order_id: 2 }, { kind: 'fill', account: 7, client_id: 1, order_id: 2, price: '100.05', quantity: 2, remaining: 1 }] }];
@@ -182,13 +475,8 @@ describe('/trade: order entry', () => {
 });
 
 describe('/trade: working orders are what GET /orders says', () => {
-  it('asks for no orders before an account is set', () => {
-    expect(rows(WORKING)).toEqual([['NO DATA · SET AN ACCOUNT']]);
-    expect(backend.sent('GET /api/orders')).toHaveLength(0);
-  });
-
   it('reads them after each command, and never adds an order by itself', async () => {
-    await useAccount();
+    await signIn();
     expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
     backend.routes[NEW] = ACCEPTED;
     await sendOrder(); // accepted, but the core lists no order: another order took it at once
@@ -199,7 +487,7 @@ describe('/trade: working orders are what GET /orders says', () => {
   });
 
   it('reads them every 2 seconds, and stops when the page closes', async () => {
-    await useAccount();
+    await signIn();
     setOrders(ORDER);
     await wait(2000);
     expect(rows(WORKING)[0][0]).toBe('4');
@@ -211,7 +499,7 @@ describe('/trade: working orders are what GET /orders says', () => {
 
   it('marks the last known orders as not current when a read fails', async () => {
     setOrders(ORDER);
-    await useAccount();
+    await signIn();
     expect(screen.queryByText(/NOT CURRENT/)).toBeNull();
     delete backend.routes[ORDERS];
     await wait(2000);
@@ -225,8 +513,8 @@ describe('/trade: working orders are what GET /orders says', () => {
 
   it.each([[true, true], [false, false], [undefined, false]])('more: %s in the answer: says that the list is not complete: %s', async (more, says) => {
     const NOTE = 'THIS LIST IS NOT COMPLETE. IT HAS ONLY THE NEWEST 2 ORDERS OF THE ACCOUNT.';
-    backend.routes[ORDERS] = [200, { account: 7, orders: [ORDER, { ...ORDER, order_id: 5 }], more }];
-    await useAccount();
+    backend.routes[ORDERS] = [200, { orders: [ORDER, { ...ORDER, order_id: 5 }], more }];
+    await signIn();
     expect(rows(WORKING).map((r) => r[0])).toEqual([...(says ? [NOTE] : []), '4', '5']);
     setOrders(ORDER); // the next answer has them all
     await wait(2000);
@@ -234,27 +522,27 @@ describe('/trade: working orders are what GET /orders says', () => {
   });
 
   it('drops an answer that was asked for before a command', async () => {
-    await useAccount();
+    await signIn();
     let late = (_: [number, unknown]) => {};
     backend.routes[ORDERS] = new Promise((resolve) => { late = resolve; });
     await wait(2000); // this read hangs
     setOrders();
-    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = ACCEPTED;
+    backend.routes[CANCEL] = ACCEPTED;
     backend.routes[NEW] = ACCEPTED;
     await sendOrder();
-    late([200, { account: 7, orders: [ORDER] }]);
+    late([200, { orders: [ORDER] }]);
     await wait();
     expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
   });
 
   it('does not show orders as current while a command is on its way, also when an older read answers then', async () => {
-    await useAccount();
+    await signIn();
     let late = (_: [number, unknown]) => {};
     backend.routes[ORDERS] = new Promise((resolve) => { late = resolve; });
     await wait(2000); // this read hangs
     backend.routes[NEW] = NEVER;
     await sendOrder();
-    late([200, { account: 7, orders: [ORDER] }]);
+    late([200, { orders: [ORDER] }]);
     await wait();
     expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
     expect(screen.getByText(/NOT CURRENT · LOADING/)).toBeTruthy();
@@ -262,26 +550,26 @@ describe('/trade: working orders are what GET /orders says', () => {
 
   it('does not show orders as current when a read takes more than 3 seconds, or when the page opens again', async () => {
     setOrders(ORDER);
-    await useAccount();
+    await signIn();
     fireEvent.keyDown(window, { key: '2' });
     backend.routes[ORDERS] = NEVER;
     fireEvent.keyDown(window, { key: '3' });
     await wait();
     expect(screen.getByText(/ACCOUNT 7 · LAST KNOWN ORDERS, NOT CURRENT/)).toBeTruthy();
     setOrders(ORDER);
-    await press('Use account');
+    await press('Use symbol');
     expect(screen.getByText(/ORDERS CURRENT/)).toBeTruthy();
     backend.routes[ORDERS] = NEVER;
     await wait(2000 + 3000);
     expect(screen.getByText(/NOT CURRENT · NO ANSWER/)).toBeTruthy();
   });
 
-  it('forgets the orders of the account before', async () => {
+  it('forgets the orders of the person before', async () => {
     setOrders(ORDER);
-    await useAccount();
-    backend.routes['GET /api/orders?account=8'] = NEVER;
-    type('Account', '8');
-    await press('Use account');
+    await signIn();
+    await press('Log out');
+    backend.routes[ORDERS] = NEVER;
+    await signIn(BOB);
     expect(rows(WORKING)).toEqual([['NO DATA · LOADING']]);
   });
 });
@@ -289,11 +577,11 @@ describe('/trade: working orders are what GET /orders says', () => {
 describe('/trade: cancel and amend', () => {
   beforeEach(async () => {
     setOrders(ORDER);
-    await useAccount();
+    await signIn();
   });
 
   it('cancels the order of the row', async () => {
-    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = [200, { sequence: 7, reports: [{ ...accepted, kind: 'cancelled', remaining: 0 }] }];
+    backend.routes[CANCEL] = [200, { sequence: 7, reports: [{ ...accepted, kind: 'cancelled', remaining: 0 }] }];
     setOrders();
     await press('Cancel order 4');
     expect(backend.sent('DELETE')).toHaveLength(1);
@@ -309,12 +597,12 @@ describe('/trade: cancel and amend', () => {
     expect(field('New total quantity of order 4').value).toBe('3');
     type('New price of order 4', '100.010');
     await press('Send amend of order 4');
-    expect(backend.sent('PATCH')[0].body).toBe('{"symbol":"DEMO","account":7,"price":"100.010","quantity":3}');
+    expect(backend.sent('PATCH')[0].body).toBe('{"symbol":"DEMO","price":"100.010","quantity":3}');
     expect(screen.queryByLabelText('New price of order 4')).toBeNull();
   });
 
   it('shows why a cancel was refused, word for word', async () => {
-    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = [422, { error: 'already_terminal', message: 'rejected by the core; see reports', sequence: 8, reports: [] }];
+    backend.routes[CANCEL] = [422, { error: 'already_terminal', message: 'rejected by the core; see reports', sequence: 8, reports: [] }];
     await press('Cancel order 4');
     expect(rows(REJECTS)[0]).toEqual(['CANCEL order 4', 'REJECTED', 'already_terminal', 'rejected by the core; see reports', '8']);
   });
@@ -329,7 +617,7 @@ describe('/trade: one gesture sends at most one command, also when the core answ
   };
 
   it.each([['a double click', 2], ['a double tap, which some browsers count as 1 and 1', 1]])('Send order: %s', async (_, second) => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = ACCEPTED;
     type('Price', '100.00');
     type('Quantity', '3');
@@ -355,9 +643,9 @@ describe('/trade: one gesture sends at most one command, also when the core answ
 
   it.each([5, 300, 700])('Cancel, answer after %s ms: a click soon after the page changed does not cancel the next order', async (delay) => {
     setOrders(ORDER, { ...ORDER, order_id: 5 });
-    await useAccount();
+    await signIn();
     await wait(500);
-    backend.routes['DELETE /api/orders/4?symbol=DEMO&account=7'] = async () => {
+    backend.routes[CANCEL] = async () => {
       await new Promise((resolve) => { setTimeout(resolve, delay); });
       setOrders({ ...ORDER, order_id: 5 });
       return [200, { sequence: 7, reports: [{ ...accepted, kind: 'cancelled', remaining: 0 }] }];
@@ -374,7 +662,7 @@ describe('/trade: one gesture sends at most one command, also when the core answ
 
   it('a key works at once, also on a button that has just come', async () => {
     setOrders(ORDER);
-    await useAccount();
+    await signIn();
     await click('Cancel order 4', 0); // a key gives a click with detail 0
     expect(backend.sent('DELETE')).toHaveLength(1);
   });
@@ -386,7 +674,7 @@ describe('/trade: one gesture sends at most one command, also when the core answ
     });
     vi.stubGlobal('scrollY', 0);
     setOrders(ORDER, { ...ORDER, order_id: 5 });
-    await useAccount();
+    await signIn();
     await wait(1700);
     setOrders({ ...ORDER, order_id: 5 }); // order 4 filled
     await wait(300);
@@ -408,15 +696,16 @@ describe('/trade: one gesture sends at most one command, also when the core answ
 
   it('takes no other command while one is on its way', async () => {
     setOrders(ORDER);
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = NEVER;
     await sendOrder();
-    for (const name of ['Send order', 'New id', 'Use account', 'Amend order 4', 'Cancel order 4']) {
+    for (const name of ['Send order', 'New id', 'Use symbol', 'Log out', 'Amend order 4', 'Cancel order 4']) {
       expect(screen.getByRole('button', { name }).getAttribute('aria-disabled')).toBe('true');
       await press(name);
     }
     expect(backend.calls.filter((c) => !c.route.startsWith('GET'))).toHaveLength(1);
     expect(screen.queryByLabelText('New price of order 4')).toBeNull();
+    expect(signedIn()).toBe('SIGNED IN AS alice · ACCOUNT 7');
   });
 });
 
@@ -425,7 +714,7 @@ describe('/trade: a command that the core did not take can be sent again', () =>
     ['overload', OVERLOAD], ['rate_limited', LIMITED], ['too_many_open_orders', FULL],
     ['a_new_code', [503, { error: 'a_new_code', message: 'later' }] as [number, unknown]],
   ])('%s: the same command with the same client id', async (reason, reply) => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = reply;
     const clientId = field('Client id').value;
     await sendOrder();
@@ -441,7 +730,7 @@ describe('/trade: a command that the core did not take can be sent again', () =>
 
 it('/trade shows the limit for each person in the words of the ops service, and offers Send again', async () => {
   const message = 'more than 10 order commands in one second; nothing was sent; send it again a second later';
-  await useAccount();
+  await signIn();
   backend.routes[NEW] = [429, { error: 'rate_limited', message }];
   await sendOrder();
   expect(rows(REJECTS)[0].slice(1, 4)).toEqual(['NOT TAKEN', 'rate_limited', message]);
@@ -450,37 +739,48 @@ it('/trade shows the limit for each person in the words of the ops service, and 
 });
 
 it('/trade offers no Send again for another 429', async () => {
-  await useAccount();
+  await signIn();
   backend.routes[NEW] = [429, { error: 'maintenance', message: 'later' }];
   await sendOrder();
   expect(rows(REJECTS)[0].slice(1, 3)).toEqual(['REJECTED', 'maintenance']);
   expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
 });
 
-describe('/trade: Send again and the account', () => {
-  const change = async (label: string, value: string) => {
-    type(label, value);
-    await press('Use account');
-  };
-
-  it.each([['account', 'Account', '8', '7'], ['symbol', 'Symbol', 'OTHER', 'DEMO']])('is only offered for the %s of the command', async (_, label, other, own) => {
-    await useAccount();
-    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
+describe('/trade: Send again', () => {
+  it('is only offered for the symbol of the command', async () => {
+    await signIn();
     backend.routes[NEW] = OVERLOAD;
     await sendOrder();
     expect(last().textContent).toContain('The same command is safe to send again.');
-    await change(label, other);
+    await useSymbol('OTHER');
     expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
-    expect(last().textContent).toContain('Nothing reached the core. It was for account 7, symbol DEMO.');
+    expect(last().textContent).toContain('Nothing reached the core. It was for symbol DEMO.');
     expect(rows(REJECTS)[0][1]).toBe('NOT TAKEN');
-    await change(label, own);
+    await useSymbol('DEMO');
     expect(screen.getByRole('button', { name: 'Send again' })).toBeTruthy();
+  });
+
+  it('never sends a command of another person', async () => {
+    await signIn();
+    backend.routes[NEW] = OVERLOAD;
+    await sendOrder();
+    await press('Log out');
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    await signIn(BOB);
+    expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
+    expect(last().textContent).toBe('NO COMMAND SENT');
+    await press('Log out');
+    await signIn(ALICE); // it is still there for the person who sent it
+    backend.routes[NEW] = ACCEPTED;
+    await press('Send again');
+    const [first, second] = backend.sent('POST');
+    expect([second.body, second.headers]).toEqual([first.body, first.headers]);
   });
 });
 
 describe('/trade: a result that is not known', () => {
   it('stays in the list, however many commands follow', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = TIMEOUT;
     await sendOrder();
     await press('New id');
@@ -493,6 +793,7 @@ describe('/trade: a result that is not known', () => {
 
   it.each([
     ['504 report_timeout', TIMEOUT, 'report_timeout'],
+    ['504 result_unknown', UNCLEAR, 'result_unknown'],
     ['500 internal_error', [500, { error: 'internal_error', message: 'internal error' }] as [number, unknown], 'internal_error'],
     ['502 from the proxy', [502, 'bad gateway'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 502'],
     ['503 from the proxy', [503, 'unavailable'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 503'],
@@ -500,7 +801,7 @@ describe('/trade: a result that is not known', () => {
     ['200 without reports', [200, '<!doctype html>'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 200'],
     ['no answer', NEVER, 'NO ANSWER'],
   ])('%s: says so, offers no retry, keeps the client id and reads the orders', async (_, reply, reason) => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = reply;
     const clientId = field('Client id').value;
     setOrders(ORDER);
@@ -517,9 +818,9 @@ describe('/trade: a result that is not known', () => {
   // A gateway that remembers the ids: docs/api.md, "Ids". The first reply is planned, the later ones follow the rule.
   const gateway = (...planned: [number, unknown][]) => {
     const orders: string[] = [];
-    backend.routes[NEW] = ({ body }) => {
-      const { account, client_id } = JSON.parse(body!);
-      const id = `${account}/${client_id}`;
+    backend.routes[NEW] = (call) => {
+      const { account } = me(call)[1] as { account: number };
+      const id = `${account}/${JSON.parse(call.body!).client_id}`;
       const reply = planned.shift() ?? ACCEPTED;
       if (reply === OVERLOAD || reply === TICK) return reply;
       if (orders.includes(id)) return [400, { error: 'duplicate_client_order_id', message: 'rejected by the gateway; no sequence was used' }];
@@ -528,13 +829,28 @@ describe('/trade: a result that is not known', () => {
     };
     return orders;
   };
-  const STAYS = 'The client id stays, so the core refuses a second copy of this order.';
+  // What the page says after an unknown new order: the working orders alone do not show what happened to it.
+  const FACTS = 'An order that traded at once is not in the working orders. '
+    + 'If you still want the order, send it again with the same client id: the core never runs it two times.';
+  const OTHER_ID = 'The form has another client id now, so Send order makes a new order.';
+
+  it.each([
+    ['504 report_timeout', TIMEOUT, 'The command is in the queue of the core, but its report did not arrive in time.'],
+    ['504 result_unknown', UNCLEAR, 'The command may have reached the core.'],
+    ['502 from the proxy', [502, ''] as [number, unknown], 'The command may have reached the core.'],
+  ])('%s to a new order: the three facts, and not only the working orders', async (_, reply, state) => {
+    await signIn();
+    backend.routes[NEW] = reply;
+    await sendOrder();
+    expect(last().textContent!.endsWith(` · ${state} ${FACTS}`)).toBe(true);
+    expect(last().textContent).not.toContain('Read the working orders');
+  });
 
   it('a second send is refused as a duplicate, keeps the client id, and says that no second order was made', async () => {
-    await useAccount();
+    await signIn();
     const orders = gateway(TIMEOUT);
     await sendOrder();
-    expect(last().textContent).toContain(STAYS);
+    expect(last().textContent).toContain(FACTS);
     await press('Send order');
     await press('Send order');
     expect(orders).toEqual([`7/${field('Client id').value}`]);
@@ -544,7 +860,7 @@ describe('/trade: a result that is not known', () => {
   });
 
   it('keeps the client id also when the next send is refused for its price', async () => {
-    await useAccount();
+    await signIn();
     const orders = gateway(TIMEOUT, TICK);
     await sendOrder();
     await sendOrder('100.001');
@@ -553,35 +869,53 @@ describe('/trade: a result that is not known', () => {
     expect(orders).toHaveLength(1);
   });
 
-  it('stays as a warning on the account, and its client id comes back, after an order of another account', async () => {
-    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
-    await useAccount();
-    const orders = gateway(TIMEOUT);
+  it('stays as a warning after a later order of the same person', async () => {
+    await signIn();
+    gateway(TIMEOUT);
     const id = field('Client id').value;
     await sendOrder();
-    const warning = `RESULT NOT KNOWN for client id ${id} of this account. Read the working orders before you send a new order.`;
+    const warning = `RESULT NOT KNOWN for client id ${id} of this account. The command may have reached the core. ${FACTS}`;
     expect(last().textContent).not.toContain(warning); // the text of the newest command says it
-    type('Account', '8');
-    await press('Use account');
+    await press('New id');
     await press('Send order');
-    expect(last().textContent).toMatch(/account 8.*accepted/);
-    expect(last().textContent).not.toContain('RESULT NOT KNOWN');
-    const next = field('Client id').value;
-    await press('Use account'); // account 8 again: the id of account 7 does not come here
-    expect(field('Client id').value).toBe(next);
-    await useAccount();
-    expect(last().textContent).toContain(warning);
+    expect(last().textContent).toContain('accepted');
     expect(last().querySelector('.warn')!.textContent).toContain(warning);
+    expect(field('Client id').value).not.toBe(id); // New id was pressed on purpose
+    await press('Use symbol');
     expect(field('Client id').value).toBe(id);
     backend.routes[NEW] = NEVER;
     await press('Send order');
     expect(last().textContent).toMatch(/^SENDING/);
     expect(last().textContent).toContain(warning);
-    expect(orders).toEqual([`7/${id}`, `8/${id}`]);
+  });
+
+  it('comes back with its client id when the first person logs in again, and the next person sees nothing of it', async () => {
+    await signIn();
+    const orders = gateway(TIMEOUT);
+    const id = field('Client id').value;
+    await sendOrder();
+    const text = last().textContent;
+    await press('Log out');
+    await signIn(BOB);
+    expect(last().textContent).toBe('NO COMMAND SENT');
+    expect(field('Client id').value).not.toBe(id);
+    await sendOrder();
+    expect(last().textContent).toMatch(/account 8.*accepted/);
+    expect(last().textContent).not.toContain('RESULT NOT KNOWN');
+    await press('Log out');
+    await signIn(ALICE);
+    expect(last().textContent).toBe(text);
+    expect(rows(REJECTS).map((r) => r[1])).toEqual(['RESULT NOT KNOWN']);
+    expect(field('Client id').value).toBe(id);
+    await sendOrder(); // the same order again: the core knows its id
+    expect(last().textContent).toContain('duplicate_client_order_id');
+    expect(orders).toHaveLength(2);
+    expect(orders[0]).toBe(`7/${id}`);
+    expect(orders[1]).toMatch(/^8/);
   });
 
   it('is known when a later send shows that the core has the client id', async () => {
-    await useAccount();
+    await signIn();
     gateway(TIMEOUT);
     await sendOrder();
     await press('Send order'); // a duplicate
@@ -590,12 +924,12 @@ describe('/trade: a result that is not known', () => {
     expect(last().textContent).toContain('accepted');
     expect(last().textContent).not.toContain('RESULT NOT KNOWN');
     const next = field('Client id').value;
-    await useAccount();
+    await press('Use symbol');
     expect(field('Client id').value).toBe(next);
   });
 
   it('is known when the core takes a later send with the same client id', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = [500, { error: 'internal_error', message: 'x' }];
     await sendOrder();
     let answer = (_: [number, unknown]) => {};
@@ -609,25 +943,23 @@ describe('/trade: a result that is not known', () => {
   });
 
   it.each([
-    ['Cancel order 4', 'DELETE /api/orders/4?symbol=DEMO&account=7', async () => { await press('Cancel order 4'); }],
+    ['Cancel order 4', CANCEL, async () => { await press('Cancel order 4'); }],
     ['Amend order 4', 'PATCH /api/orders/4', async () => {
       await press('Amend order 4');
       await press('Send amend of order 4');
     }],
-  ])('%s: names the account and the symbol of the command when the page shows another account', async (_, route, send) => {
+  ])('%s: read the working orders first. Names the symbol of the command when the form has another one', async (_, route, send) => {
     setOrders(ORDER);
-    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
-    await useAccount();
-    backend.routes[route] = TIMEOUT;
+    await signIn();
+    backend.routes[route] = UNCLEAR;
     await send();
-    expect(last().textContent).toMatch(/Read the working orders before you do anything else\.$/);
-    type('Account', '8');
-    await press('Use account');
-    expect(last().textContent).toMatch(/It was for account 7, symbol DEMO\. Read the working orders of that account before you do anything else\.$/);
+    expect(last().textContent).toMatch(/The command may have reached the core\. Read the working orders before you do anything else\.$/);
+    await useSymbol('OTHER');
+    expect(last().textContent).toMatch(/It was for symbol DEMO\. Read the working orders before you do anything else\.$/);
   });
 
   it('puts the id that was sent back into the form: after New id and Send again, and after a change on the way', async () => {
-    await useAccount();
+    await signIn();
     const orders = gateway(OVERLOAD, TIMEOUT);
     await sendOrder();
     await press('New id');
@@ -643,27 +975,22 @@ describe('/trade: a result that is not known', () => {
     answer(TIMEOUT);
     await wait();
     expect(field('Client id').value).toBe(sent);
-    expect(last().textContent).toContain(STAYS);
+    expect(last().textContent).not.toContain(OTHER_ID);
   });
 
-  it('does not promise a refusal when the form has another client id or account', async () => {
-    await useAccount();
+  it('warns when the form has another client id', async () => {
+    await signIn();
     gateway(TIMEOUT);
     await sendOrder();
-    const other = 'The form has another client id or account now, so Send order makes a new order.';
+    expect(last().textContent).not.toContain(OTHER_ID);
     await press('New id');
-    expect(last().textContent).toContain(other);
-    expect(last().textContent).not.toContain('refuses');
+    expect(last().textContent).toContain(`${FACTS} ${OTHER_ID}`);
     type('Client id', String(JSON.parse(backend.sent('POST')[0].body!).client_id));
-    expect(last().textContent).toContain(STAYS);
-    backend.routes['GET /api/orders?account=8'] = [200, { account: 8, orders: [] }];
-    type('Account', '8');
-    await press('Use account');
-    expect(last().textContent).toContain(other);
+    expect(last().textContent).not.toContain(OTHER_ID);
   });
 
   it('has a button for a new client id, for an order that is new on purpose, also after a text that is no number', async () => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = TIMEOUT;
     const clientId = field('Client id').value;
     await sendOrder();
@@ -675,7 +1002,7 @@ describe('/trade: a result that is not known', () => {
   });
 
   it('is still there after the user leaves the page, also when the answer comes in between', async () => {
-    await useAccount();
+    await signIn();
     let answer = (_: [number, unknown]) => {};
     backend.routes[NEW] = new Promise((resolve) => { answer = resolve; });
     await sendOrder();
@@ -686,7 +1013,7 @@ describe('/trade: a result that is not known', () => {
     fireEvent.keyDown(window, { key: '3' });
     await wait();
     expect(last().textContent).toContain('RESULT NOT KNOWN');
-    expect(field('Account').value).toBe('7');
+    expect(signedIn()).toBe('SIGNED IN AS alice · ACCOUNT 7');
     expect(rows(WORKING)[0][0]).toBe('4');
   });
 });
@@ -700,7 +1027,7 @@ describe('/trade: an answer that does not have the form of the contract', () => 
     ['a refusal', [422, { error: 'price_collar', message: ODD, sequence: ODD, reports: [null] }], 'REJECTED'],
     ['only empty reports', [200, { sequence: 1, reports: [null] }], 'RESULT NOT KNOWN'],
   ] as [string, [number, unknown], string][])('%s: the page still works', async (_, reply, text) => {
-    await useAccount();
+    await signIn();
     backend.routes[NEW] = reply;
     await sendOrder();
     expect(last().textContent).toContain(text);
@@ -709,7 +1036,7 @@ describe('/trade: an answer that does not have the form of the contract', () => 
 
   it('orders: shows each cell that it can, and says that a list it cannot read is not current', async () => {
     setOrders({ ...ORDER, price: ODD, side: undefined, remaining: null });
-    await useAccount();
+    await signIn();
     expect(rows(WORKING)[0].slice(0, 6)).toEqual(['4', '3', '', '{"a":1}', '3', '']);
     setOrders(null);
     await wait(2000);

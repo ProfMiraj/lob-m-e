@@ -2,22 +2,44 @@
 # are sometimes already taken ("address already in use"). The workflow selects it
 # with COMPOSE_FILE; production keeps 80/443 from docker-compose.yml.
 services:
+  ops:
+    environment:
+      # Not a secret: it opens nothing outside of CI. The account is one that nothing else uses.
+      LOB_OPS_TOKENS: ci:ci-only-not-a-secret-0123456789abcdef:9999
   caddy:
     ports: !override
       - "8080:80"
       - "8443:443"
-    # Healthy in CI means more (T17, T35): Caddy reaches the core and the ops service, it hides the
-    # event log, and an order goes through it and rests in the book. Only the first run adds the
-    # order to the log. Later ones get a 400 for the used client_id, so the answer does not count.
-    # This test replaces the one of docker-compose.yml; the times stay. Caddy's own CA signed the
-    # certificate for localhost, so wget does not check it. $$ is a $ for the shell.
+    # Healthy in CI means more (T17, T35, T37): with the token, an order goes through Caddy and the ops
+    # service, and rests in the book. The market data comes from the core. And no other spelling of a
+    # path reaches an order route or the event log of the core, which has no login:
+    # - Only the ops service answers 401. The core never does.
+    # - To a GET with the account, those routes of the core answer 200 and never 404.
+    # - Each path also gets an order with the client_id 2 for the account 9999. An order route of the
+    #   core would take it, and then it would stand in the list of the last line.
+    # wget sends a path as it is. With the dots taken out, /api/book%2Fx/../orders would get 401, not 404.
+    # Only the first run adds an order to the log. Later ones get a 400 for the used client_id, so the
+    # answer to it does not count. Caddy's own CA signed the certificate for localhost, so wget does not
+    # check it. This test replaces the one of docker-compose.yml. $$ is a $ for the shell.
     healthcheck:
+      timeout: 20s  # 27 requests, each with a new TLS connection
       test:
         - CMD-SHELL
-        - >-
-          get() { wget -q -O - --no-check-certificate "https://localhost$$1"; };
-          wget -q -O /dev/null --no-check-certificate --header 'Origin: https://localhost' --post-data
-          '{"symbol":"DEMO","account":9999,"client_id":1,"side":"buy","type":"limit","tif":"gtc","price":"0.01","quantity":1}'
-          https://localhost/api/orders;
-          get /api/health && get /ops-api/health && get /api/events 2>&1 | grep -q ' 404 ' &&
-          get '/api/orders?account=9999' | grep -q '"client_id":1,'
+        - |
+          ask() { wget -q -O - --no-check-certificate "$$@" 2>&1; }
+          as_ci() { ask --header 'Authorization: Bearer ci-only-not-a-secret-0123456789abcdef' "$$@"; }
+          order='"symbol":"DEMO","side":"buy","type":"limit","tif":"gtc","price":"0.01","quantity":1'
+          refused() {
+            status=$$1; shift
+            for path; do
+              ask --post-data "{$$order,\"account\":9999,\"client_id\":2}" "https://localhost$$path" >/dev/null
+              ask "https://localhost$$path?account=9999" | grep -q " $$status " || { echo "$$path: not $$status"; exit 1; }
+            done
+          }
+          as_ci --post-data "{$$order,\"client_id\":1}" https://localhost/api/orders >/dev/null
+          refused 401 /api/orders /api/orders/1 /api/position /api//orders /API/orders /api/book/../orders /api/%6Frders
+          refused 404 /api/book%2Fx/../orders /api/book%2Fx/../events /api/events /api/unknown
+          ask https://localhost/api/health | grep '"symbol":"DEMO"' &&
+          ask https://localhost/api/book/DEMO | grep '"bids":' &&
+          ask https://localhost/ops-api/health | grep '"ok"' &&
+          as_ci https://localhost/api/orders | grep '"client_id": 1,' | grep -v '"client_id": 2,'

@@ -27,6 +27,19 @@ export function fakeBackend(routes: Record<string, Reply | Promise<Reply> | ((ca
 }
 
 export const NEVER = new Promise<Reply>(() => {});
+
+// Three people of the ops service, and who it says they are. carol has no account.
+export const ALICE = 'alice-token-0123456789-0123456789';
+export const BOB = 'bob-token-0123456789-0123456789';
+export const CAROL = 'carol-token-0123456789-0123456789';
+const PEOPLE: Record<string, { actor: string; account: number | null }> = {
+  [`Bearer ${ALICE}`]: { actor: 'alice', account: 7 },
+  [`Bearer ${BOB}`]: { actor: 'bob', account: 8 },
+  [`Bearer ${CAROL}`]: { actor: 'carol', account: null },
+};
+export const DENIED: Reply = [401, { error: 'unauthorized', message: 'a valid bearer token is required' }];
+export const me = ({ headers }: Call): Reply => (headers.Authorization in PEOPLE ? [200, PEOPLE[headers.Authorization]] : DENIED);
+
 export const wait = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 export const panel = (name: string | RegExp) => screen.getByRole('region', { name });
 export const rows = (name: string | RegExp) =>

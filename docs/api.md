@@ -20,9 +20,12 @@ microseconds, which are different in each run.
 
 ## Conventions
 
-- **Paths.** The paths below are the ones core serves. Through Caddy they have the prefix `/api`
-  (for example `https://host/api/book/DEMO`), which Caddy must take away before the core. The
-  WebSocket path is `/ws/` on both sides.
+- **Paths.** The paths below are the ones core serves. Caddy passes on only `/health`, `/book/{symbol}`,
+  `/trades`, `/metrics`, `/benchmarks` and `/replay`. Through Caddy they have the prefix `/api` (for example
+  `https://host/api/book/DEMO`), which Caddy takes away before the core. `/api/orders`,
+  `/api/orders/{id}` and `/api/position` are routes of the ops service, with a login
+  (`docs/ops-api.md`). Each other path under `/api/` is 404 in Caddy. The WebSocket path is `/ws/` on
+  both sides.
 - **JSON.** Every response is JSON (`Content-Type: application/json`), compact, with no
   trailing newline. The one exception is the text of `GET /metrics`.
 - **Request bodies.** One flat JSON object of at most 4096 bytes. A field is a string or an
@@ -42,15 +45,15 @@ microseconds, which are different in each run.
 - **Accounts.** The request names its account, 0 to 9999: each account that trades costs memory in
   the core, and any client can choose the number. The core has no login, and a cancel or an amend
   does not check that the order belongs to the account. The ops service in front of the core has
-  both, on order routes of its own (`docs/ops-api.md`): there, the token gives the account. An owner
-  check in the core as well is #87 (T40), which is on hold.
+  both, on order routes of its own (`docs/ops-api.md`): there, the token gives the account. The orders
+  of the pages take these routes (T37). An owner check in the core as well is #87 (T40), which is on hold.
 - **Limit on order commands.** The core takes at most 50 order commands a second (`POST /orders`,
   `PATCH` and `DELETE /orders/{id}`), all clients together, because each one adds to the event log.
   A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is
   used, nothing reaches the core, and the same `client_id` can go again a second later. Reads have no
   such limit. The order routes of the ops service have one more limit before this one: 10 order
   commands in any second for each person (`docs/ops-api.md`). Its 429 has the same code and another
-  message. The pages do not use these routes before #84 (T37).
+  message. The orders of the pages have both limits.
 - **Limit on open orders.** The whole core holds at most 100,000 open orders, because each one stays in
   memory. Over the limit, a new `gtc` limit order gets 503 `too_many_open_orders`, also one that could
   fill at once. The limit acts before the gateway: no sequence is used, nothing reaches the core, and
@@ -60,10 +63,11 @@ microseconds, which are different in each run.
   more than one.
 - **One client can use up the limits.** The limits on order commands, on open orders and on connections
   (section Server) are for all clients together, because the core has no login that tells the clients
-  apart. So one client can take them from all others: the open orders in about 33 minutes, for example.
-  On the order routes of the ops service, one person sends at most 10 order commands in any second. So
-  there, it takes five people at full speed to use up the 50, and one person needs about 2.8 hours to fill
-  the list of open orders. This demo accepts that.
+  apart. So a client that reaches the port of the core can take them from all others: the open orders in
+  about 33 minutes, for example. Through Caddy, each order comes from the ops service, where one person
+  sends at most 10 order commands in any second. So there, it takes five people at full speed to use up the
+  50, and one person needs about 2.8 hours to fill the list of open orders. The connections have no such
+  protection: `/ws/` needs no login. This demo accepts that.
 - **Not in core.** `/ops-api/*` belongs to the ops service (`docs/ops-api.md`).
 
 ## Server
@@ -87,7 +91,7 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
 - **The places are not kept free for anybody.** The limit on WebSockets keeps them from taking every
   place. But one client can also fill the other 64 with requests whose bodies never arrive, about 7
   new ones a second, because each one may wait 10 seconds. Then all others get 503
-  `too_many_connections`. The Caddyfile has a setting that keeps such requests to `/api/*` in Caddy,
+  `too_many_connections`. The Caddyfile has a setting that keeps such requests under `/api/` in Caddy,
   but those to `/ws/*` still reach the core (design-doc/02, section 7.1).
 - **Each answer** has the header `X-Content-Type-Options: nosniff`.
 - **What the server refuses** with 400 `bad_request`: a line that does not end with CR LF, another
@@ -102,6 +106,9 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
   text are refused. A request without `Origin` passes: it comes from a program, for example `curl` or
   the ops service. The server never compares `Origin` with `Host`, because after DNS rebinding both
   have the name of the other site (`pages_of_other_sites_are_refused`).
+- **The orders of our own pages** come from the ops service, so they have no `Origin` here (T37). The token
+  of the person protects them from other sites (`docs/ops-api.md`, section Decisions). For the pages, this
+  check of `Origin` still protects `/ws/` and the start of a replay.
 - **`LOB_DOMAIN`** is one host name, for example `lob.example.org`, in any case. With a character other
   than a letter, a digit, `-` and `.`, or with a dot at the end, `lob_core` does not start and says why.
   A value with a scheme, a port, a list or a `*` equals the host of no page, so each page of the site
@@ -141,9 +148,10 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 - 200: the core did it. The reports show what happened.
 - 4xx or 503 with an `error`: refused. The command changed nothing, and it will not do so later.
 - 500, 502, 504 or no answer: the result is not known. Read `GET /orders` or `GET /position`, or send a
-  new order again with the same `client_id`: it never executes twice. The core never sends 502. Caddy
-  sends it, without the body above, when it gets no answer from the core: the core is down, or it
-  ended after it took the command.
+  new order again with the same `client_id`: it never executes twice. The core never sends 502. A page
+  can get one from Caddy, without the body above, when the ops service gives Caddy no answer: it is down,
+  or it ended after it took the command. When the core gives the ops service no answer, the page gets
+  503 `core_unavailable` or 504 `result_unknown` (`docs/ops-api.md`).
 
 | Status | `error` | When |
 |---|---|---|
@@ -940,6 +948,6 @@ The ops service talks to the core directly, so its paths have no `/api`:
 | The run of an approved cancel (`ops/lob_ops/gateway.py`) | `DELETE /orders/{id}` |
 | The orders of a person with a token (`ops/lob_ops/orders.py`) | `POST /orders`, `GET /orders`, `PATCH /orders/{id}`, `DELETE /orders/{id}`, `GET /position` |
 
-The web pages use the same contract through Caddy, with `/api` in front, and never `/api/events`. Until #84
-(T37), they send their orders this way too, without a login. Caddy
-passes `/api/metrics` on, because that text names no account and no order.
+The web pages use `/ws/`, and through Caddy, with `/api` in front, `GET /health`, `GET /metrics`, `GET /benchmarks`,
+`GET /replay` and `POST /replay`. They send and read their orders only through the ops service (T37), and they never
+use `/api/events`. Caddy passes `/api/metrics` on, because that text names no account and no order.
