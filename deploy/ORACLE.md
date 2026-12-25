@@ -92,6 +92,8 @@ git clone https://github.com/ProfMiraj/lob-m-e.git /opt/lob-m-e
 cd /opt/lob-m-e/deploy && install -m 600 .env.example .env   # then set LOB_DOMAIN and LOB_PUBLISH_ADDRESS=0.0.0.0 in .env (deploy/README.md, "Real domain")
 ```
 
+Without `LOB_OPS_TOKENS` in `.env`, the site shows the market data, but nobody can trade on the pages and nobody can approve ([README.md](README.md#people-who-use-the-approval-queue)).
+
 Each rollout:
 
 ```bash
@@ -117,7 +119,7 @@ A deploy from GitHub Actions is not built yet. When it is, its secrets live only
 - `docker-compose.yml`, `Caddyfile` and `COMMIT` (the deployed SHA);
 - `SHA256SUMS` over all of them.
 
-It never copies `deploy/.env`: re-create that by hand. It does not copy Caddy's certificates (Caddy gets new ones) or Kafka's data (downstream only).
+It never copies `deploy/.env`: re-create that by hand. So no backup says which account belongs to which person. Keep a list of the names and the numbers of the accounts, without the tokens, in another place, for example in your password manager. It does not copy Caddy's certificates (Caddy gets new ones) or Kafka's data (downstream only).
 
 `deploy/restore.sh SET_DIR` checks the checksums, then refuses if the stack still has containers or if a volume holds data. It never overwrites data.
 
@@ -200,7 +202,7 @@ Do the steps in order. The data window lost is from the newest off-box set to th
    cd /opt/lob-m-e && git checkout --detach "$(cat "$HOME/lob-m-e-restore/$latest/COMMIT")"
    cd deploy && diff docker-compose.yml "$HOME/lob-m-e-restore/$latest/docker-compose.yml" && diff Caddyfile "$HOME/lob-m-e-restore/$latest/Caddyfile"
    ```
-8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN` and `LOB_PUBLISH_ADDRESS=0.0.0.0`. The approval queue is closed until you set `LOB_OPS_TOKENS` too ([README.md](README.md#people-who-use-the-approval-queue)).
+8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN` and `LOB_PUBLISH_ADDRESS=0.0.0.0`. Nobody can trade on the pages or approve until you set `LOB_OPS_TOKENS` too ([README.md](README.md#people-who-use-the-approval-queue)). Make new tokens, but give each person the same account as before, from your list (section 7): the restored log has the orders and the position of each account, and another person with the number would get them.
 9. **Get the images:** `docker compose pull --ignore-buildable && docker compose build`
 10. **Restore the data:** `./restore.sh "$HOME/lob-m-e-restore/$latest"`. It must print `restored ...`.
 11. **Point DNS at the new VM:** set the domain's A record to the new public IP. Wait until `dig +short <domain>` prints it.
