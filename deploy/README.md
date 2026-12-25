@@ -7,7 +7,7 @@ Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM
 | `caddy` | HTTPS reverse proxy: `/api/*` and `/ws/*` to core:8080, `/ops-api/*` to ops:8000, the rest to frontend:80 | Caddy admin API answers inside the container |
 | `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
 | `core` | placeholder until T15/T17; event log and snapshot volumes mounted | volumes writable (T17: `GET /health`) |
-| `ops` | placeholder until T30; audit log volume mounted | `lob_ops` imports (T30: own health route) |
+| `ops` | the approval queue on port 8000 (T32); closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |
 | `kafka` | off; profile `kafka` only (T29) | none yet |
 
 ## Run locally
@@ -36,12 +36,22 @@ The CI workflow `.github/workflows/compose.yml` runs these same steps on every P
 ## Real domain
 
 1. Point the domain's DNS A record at the VM. Open ports 80 and 443.
-2. `cp .env.example .env` and set `LOB_DOMAIN` in `.env` to the domain. `.env` is git-ignored; no secret belongs in it or in the template.
+2. `cp .env.example .env` and set `LOB_DOMAIN` in `.env` to the domain. `.env` is git-ignored. It can hold secrets (below), so give it mode 600. The template never holds one.
 3. `docker compose up -d --build --wait`. Caddy gets a Let's Encrypt certificate for the domain.
+
+## People who use the approval queue
+
+The ops service is closed until `LOB_OPS_TOKENS` is set in `.env`. An approval needs two people, so it needs two tokens or more:
+
+1. Make one token for each person: `openssl rand -hex 32`.
+2. Set `LOB_OPS_TOKENS=alice:<token>,bob:<token>` in `.env`. The name goes into the audit log.
+3. `docker compose up -d ops`. A mistake in the setting stops the service: `docker compose logs ops` shows the number of the bad entry, never the token.
+
+To remove a person or to change a token, change the line and do step 3 again. What a removed person approved less than 15 minutes ago can still run. `docker compose config` prints the tokens, so do not share its output. The model-backed drafter is off until `ANTHROPIC_API_KEY` is set, and it costs money. The contract is in [docs/ops-api.md](../docs/ops-api.md).
 
 ## Stop
 
-`docker compose down` stops the stack and keeps the volumes. `docker compose down -v` also deletes the volumes: the event log, the snapshots and the ops audit log are lost.
+`docker compose down` stops the stack and keeps the volumes. `docker compose down -v` also deletes the volumes: the event log, the snapshots, the approval queue and the ops audit log are lost.
 
 ## Back up and restore
 
