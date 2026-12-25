@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import Boundary from '../Boundary';
 import Panel from '../Panel';
-import { problem, refused, request, type Answer } from '../api';
+import { cell, isObject, problem, refused, request, type Answer } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
 
 // The approval queue of the ops service (T32). Contract: docs/ops-api.md.
@@ -28,7 +29,11 @@ const values = (e: FormEvent<HTMLFormElement>) => {
   e.preventDefault();
   return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
 };
-const words = (r?: Outcome | null) => [r?.status, r?.reason, r?.message].filter(Boolean).join(' · ');
+const words = (r?: Outcome | null) => [r?.status, r?.reason, r?.message].filter(Boolean).map(cell).join(' · ');
+const time = (ts: unknown) => {
+  const date = new Date(typeof ts === 'number' ? ts * 1000 : NaN); // seconds
+  return Number.isNaN(date.getTime()) ? cell(ts) : date.toISOString();
+};
 
 // cancel_order is the only action that the ops service allows today.
 function ActionFields({ action }: { action?: Action }) {
@@ -48,7 +53,7 @@ function ActionFields({ action }: { action?: Action }) {
 const actionOf = (f: Record<string, string>): Action =>
   (f.action === 'none' ? null : { name: f.action, args: { order_id: Number(f.cancel), account: Number(f.account) } });
 
-// Its key holds the digest and the state, so a proposal that changed starts again as not read.
+// The key of its boundary holds the digest and the state, so a proposal that changed starts again as not read.
 function Detail({ p, busy, act }: { p: Proposal; busy: boolean; act: Send }) {
   const [read, setRead] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -181,7 +186,8 @@ export default function Ops() {
     ? (list.body.proposals as Proposal[]) : undefined;
   const records = token && audit?.status === 200 && Array.isArray(audit.body?.records)
     ? (audit.body.records as AuditRecord[]) : undefined;
-  const open = proposals?.find((p) => p.id === shown);
+  const readable = (p: unknown): p is Proposal => isObject(p) && 'id' in p && typeof p.id === 'string';
+  const open = proposals?.find((p) => readable(p) && p.id === shown);
   const locked = !token && list?.status === 401;
   const closed = list?.body?.error === 'auth_not_configured';
   const cause = locked ? 'ENTER YOUR TOKEN' : problem(list);
@@ -213,14 +219,18 @@ export default function Ops() {
         )}
         <Panel title="Approval queue" wide cols={QUEUE} pending={cause}>
           {proposals?.length === 0 ? <tr><td colSpan={QUEUE.length} className="stale">NO PROPOSALS</td></tr>
-            : proposals?.map((p) => (
+            : proposals?.map((p, i) => (readable(p) ? (
               <tr key={p.id}>
                 <td><button type="button" aria-pressed={p.id === shown} onClick={() => setShown(p.id)}>{p.id}</button></td>
-                <td>{p.state}</td><td>{p.result?.status}</td><td className="text">{p.title}</td><td>{p.proposer}</td>
+                <td>{cell(p.state)}</td><td>{cell(p.result?.status)}</td><td className="text">{cell(p.title)}</td><td>{cell(p.proposer)}</td>
               </tr>
-            ))}
+            ) : <tr key={i} className="warn"><td colSpan={QUEUE.length}>UNREADABLE PROPOSAL: {JSON.stringify(p)}</td></tr>))}
         </Panel>
-        {open && <Detail key={`${open.id} ${open.state} ${open.digest}`} p={open} busy={busy} act={act} />}
+        {open && (
+          <Boundary key={`${open.id} ${open.state} ${open.digest}`} name={`Proposal ${open.id}`}>
+            <Detail p={open} busy={busy} act={act} />
+          </Boundary>
+        )}
         {proposals && (
           <form key={drafts} onSubmit={propose}>
             <Panel title="New proposal" cols={['Field', 'Value']}>
@@ -235,13 +245,18 @@ export default function Ops() {
         )}
         <Panel title="Audit log" wide cols={LOG} pending={locked || closed || !audit ? cause : problem(audit)}>
           {records?.length === 0 ? <tr><td colSpan={LOG.length} className="stale">NO RECORDS</td></tr>
-            : records?.map((r, i) => (
-              <tr key={i}>
-                <td>{r.ts !== undefined && new Date(r.ts * 1000).toISOString()}</td>
-                <td>{r.actor}</td><td>{r.event ?? r.tool}</td><td>{r.proposal}</td><td>{r.outcome}</td>
-                <td className="text">{r.unreadable === undefined ? r.error ?? words(r.result) : `UNREADABLE LINE: ${r.unreadable}`}</td>
-              </tr>
-            ))}
+            : records?.map((record, i) => {
+              const r = isObject(record) ? record : {};
+              let detail = cell(r.error ?? words(r.result));
+              if (r !== record) detail = `UNREADABLE RECORD: ${JSON.stringify(record)}`;
+              else if (r.unreadable !== undefined) detail = `UNREADABLE LINE: ${cell(r.unreadable)}`;
+              return (
+                <tr key={i}>
+                  <td>{time(r.ts)}</td><td>{cell(r.actor)}</td><td>{cell(r.event ?? r.tool)}</td>
+                  <td>{cell(r.proposal)}</td><td>{cell(r.outcome)}</td><td className="text">{detail}</td>
+                </tr>
+              );
+            })}
         </Panel>
       </div>
     </section>

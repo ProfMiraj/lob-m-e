@@ -332,3 +332,44 @@ it('/ops: the audit log, newest first, with a line that cannot be read', async (
     ['', '', '', '', '', 'UNREADABLE LINE: {"ts": 17'],
   ]);
 });
+
+describe('/ops: a record that does not have the form of the contract', () => {
+  const ODD = { truncated_bytes: 20002, head: 'xxx' }; // what the service writes for a field that is too large
+  const CELL = JSON.stringify(ODD);
+
+  it('audit log: shows what it can of each record, and the queue stays open', async () => {
+    backend.routes[AUDIT] = [200, { records: [
+      { ts: 1798189200, actor: 'mcp-client', tool: ODD, args: {}, outcome: 'denied', error: ODD },
+      { ts: 'yesterday', actor: ODD, event: true, proposal: ODD, outcome: ODD, result: { status: ODD } },
+      { ts: 1e300, unreadable: ODD }, null, 7,
+    ] }];
+    await signIn();
+    expect(rows('Audit log')).toEqual([
+      ['2026-12-25T09:00:00.000Z', 'mcp-client', CELL, '', 'denied', CELL],
+      ['yesterday', CELL, 'true', CELL, CELL, CELL],
+      ['1e+300', '', '', '', '', `UNREADABLE LINE: ${CELL}`],
+      ['', '', '', '', '', 'UNREADABLE RECORD: null'],
+      ['', '', '', '', '', 'UNREADABLE RECORD: 7'],
+    ]);
+    expect(rows('Approval queue')).toHaveLength(2);
+  });
+
+  it('approval queue: a proposal that cannot be shown does not close the other ones', async () => {
+    vi.mocked(console.error).mockImplementation(() => {});
+    proposals = [
+      { ...PROPOSAL, title: ODD, state: ODD, proposer: ODD, result: { status: ODD } }, null, { id: ODD },
+      { ...NOTE, id: 'P9', evidence: null }, NOTE,
+    ];
+    await signIn();
+    expect(rows('Approval queue')).toEqual([
+      ['P2', CELL, CELL, CELL, CELL], ['UNREADABLE PROPOSAL: null'], [`UNREADABLE PROPOSAL: ${JSON.stringify({ id: ODD })}`],
+      ['P9', 'drafted', '', 'Feed was slow', 'bob'], ['P1', 'drafted', '', 'Feed was slow', 'bob'],
+    ]);
+    await press('P9');
+    expect(alert()).toContain('PROPOSAL P9 CANNOT SHOW AN ANSWER OF THE BACKEND');
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    await press('P1');
+    expect(alert()).toBeUndefined();
+    expect(button('Approve')).toBeTruthy();
+  });
+});

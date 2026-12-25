@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import Boundary from './Boundary';
 import { FEED_TEXT, feed } from './feed';
 import Overview from './pages/Overview';
 import Book from './pages/Book';
@@ -73,7 +74,7 @@ export default function App() {
         </nav>
         <FeedStatus />
       </header>
-      <main><current.Page /></main>
+      <main><Boundary key={current.path} name={current.label}><current.Page /></Boundary></main>
       <footer className="statusbar">
         <span>KEYS 1-7 ROUTE · TAB MOVES FOCUS</span>
         <span>BACKEND OWNS TRUTH</span>

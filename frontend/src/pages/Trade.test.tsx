@@ -471,3 +471,29 @@ describe('/trade: a result that is not known', () => {
     expect(rows(WORKING)[0][0]).toBe('4');
   });
 });
+
+// The results outlive the page, so one that cannot be drawn would close /trade until a reload of the tab.
+describe('/trade: an answer that does not have the form of the contract', () => {
+  const ODD = { a: 1 };
+
+  it.each([
+    ['a report', [200, { sequence: ODD, reports: [null, { kind: 'fill', order_id: ODD, price: ODD, quantity: ODD, remaining: ODD, reason: ODD }] }], 'NEW'],
+    ['a refusal', [422, { error: 'price_collar', message: ODD, sequence: ODD, reports: [null] }], 'REJECTED'],
+    ['only empty reports', [200, { sequence: 1, reports: [null] }], 'RESULT NOT KNOWN'],
+  ] as [string, [number, unknown], string][])('%s: the page still works', async (_, reply, text) => {
+    await useAccount();
+    backend.routes[NEW] = reply;
+    await sendOrder();
+    expect(last().textContent).toContain(text);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('orders: shows each cell that it can, and says that a list it cannot read is not current', async () => {
+    setOrders({ ...ORDER, price: ODD, side: undefined, remaining: null });
+    await useAccount();
+    expect(rows(WORKING)[0].slice(0, 6)).toEqual(['4', '3', '', '{"a":1}', '3', '']);
+    setOrders(null);
+    await wait(2000);
+    expect(screen.getByText(/NOT CURRENT · UNREADABLE ANSWER, HTTP 200/)).toBeTruthy();
+  });
+});

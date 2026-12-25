@@ -31,9 +31,15 @@ export const refused = ({ status, body }: Answer) => status >= 400 && status < 5
 export function problem(answer?: Answer): string {
   if (!answer) return 'LOADING';
   const { status, body } = answer;
-  if (typeof body?.error === 'string') return `${body.error} · ${body.message}`;
+  if (typeof body?.error === 'string') return `${body.error} · ${cell(body.message)}`;
   return status ? `UNREADABLE ANSWER, HTTP ${status}` : 'NO ANSWER';
 }
+
+// A value of an answer, for a table cell. React cannot draw an object, so a value of another type than the contract
+// says shows as JSON.
+export const cell = (v: unknown): string | number =>
+  (typeof v === 'string' || typeof v === 'number' ? v : v === null || v === undefined ? '' : JSON.stringify(v));
+export const isObject = (v: unknown): v is object => typeof v === 'object' && v !== null;
 
 // GET when the page opens and on each load(). undefined: no answer yet.
 export function useGet(path: string): [Answer | undefined, () => Promise<void>] {

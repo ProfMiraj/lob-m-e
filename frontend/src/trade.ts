@@ -1,4 +1,4 @@
-import { problem, refused, request, type Answer } from './api';
+import { isObject, problem, refused, request, type Answer } from './api';
 
 // State of the /trade page (T24). Contract: docs/api.md. It lives outside the page, like the feed, so the answer
 // to a command is not lost when the user leaves the page before it comes.
@@ -72,7 +72,7 @@ class Desk {
     this.stop();
     this.set({ pending: command, current: false, cause: problem() });
     const answer = await request(command.method, command.path, { json: command.json });
-    const reports = Array.isArray(answer.body?.reports) ? (answer.body.reports as Report[]) : [];
+    const reports = Array.isArray(answer.body?.reports) ? (answer.body.reports.filter(isObject) as Report[]) : [];
     const { symbol, account, results } = this.view; // "Use account" is closed while a command is open
     const result = { n: (results[0]?.n ?? 0) + 1, command, symbol, account, outcome: outcome(answer, reports), answer, reports };
     this.set({ pending: undefined, results: [result, ...results].filter((r, i) => i < KEPT || r.outcome === 'unknown') });
@@ -99,7 +99,7 @@ class Desk {
     const answer = await request('GET', `/api/orders?account=${this.view.account}`, { timeout: READ_TIMEOUT_MS });
     if (n !== this.reads) return;
     const orders = answer.status === 200 ? answer.body?.orders : undefined;
-    this.set(Array.isArray(orders) ? { orders, current: true } : { current: false, cause: problem(answer) });
+    this.set(Array.isArray(orders) && orders.every(isObject) ? { orders: orders as Order[], current: true } : { current: false, cause: problem(answer) });
     this.timer = setTimeout(() => this.read(), READ_MS);
   }
 

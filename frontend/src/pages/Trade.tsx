@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import Panel from '../Panel';
-import { problem } from '../api';
+import { cell, problem } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
 import { DUPLICATE, desk, type Order, type Result } from '../trade';
 
@@ -94,12 +94,12 @@ export default function Trade() {
     const open = amending === id;
     return (
       <tr key={id} className={current ? undefined : 'stale'}>
-        <td>{id}</td>
-        <td>{o.client_id}</td>
-        <td className={current ? (o.side === 'buy' ? 'bid' : 'ask') : undefined}>{o.side.toUpperCase()}</td>
-        <td>{open ? <input form={form} name="price" aria-label={`New price of order ${id}`} defaultValue={o.price} required autoFocus inputMode="decimal" size={10} /> : o.price}</td>
-        <td>{open ? <input form={form} name="quantity" aria-label={`New total quantity of order ${id}`} defaultValue={o.quantity} required {...INTEGER} size={8} /> : o.quantity}</td>
-        <td>{o.remaining}</td>
+        <td>{cell(id)}</td>
+        <td>{cell(o.client_id)}</td>
+        <td className={current ? (o.side === 'buy' ? 'bid' : 'ask') : undefined}>{String(cell(o.side)).toUpperCase()}</td>
+        <td>{open ? <input form={form} name="price" aria-label={`New price of order ${id}`} defaultValue={o.price} required autoFocus inputMode="decimal" size={10} /> : cell(o.price)}</td>
+        <td>{open ? <input form={form} name="quantity" aria-label={`New total quantity of order ${id}`} defaultValue={o.quantity} required {...INTEGER} size={8} /> : cell(o.quantity)}</td>
+        <td>{cell(o.remaining)}</td>
         <td className="acts">
           {open && (
             <form id={form} onSubmit={(e) => amend(e, id)}>
@@ -116,12 +116,12 @@ export default function Trade() {
 
   const fills = results.flatMap((r) => r.reports.filter((p) => p.kind === 'fill').map((p, i) => (
     <tr key={`${r.n}-${i}`}>
-      <td>{r.answer.body?.sequence as number}</td><td>{p.order_id}</td><td>{p.price}</td><td>{p.quantity}</td><td>{p.remaining}</td>
+      <td>{cell(r.answer.body?.sequence)}</td><td>{cell(p.order_id)}</td><td>{cell(p.price)}</td><td>{cell(p.quantity)}</td><td>{cell(p.remaining)}</td>
     </tr>
   )));
   const rejects = results.flatMap((r) => rejectRows(r).map((cells, i) => (
     <tr key={`${r.n}-${i}`} className={r.outcome === 'unknown' ? 'warn' : undefined}>
-      {cells.map((c, j) => <td key={j} className={j === 0 || j === 3 ? 'text' : undefined}>{c}</td>)}
+      {cells.map((c, j) => <td key={j} className={j === 0 || j === 3 ? 'text' : undefined}>{cell(c)}</td>)}
     </tr>
   )));
 
