@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import Boundary from '../Boundary';
 import Panel from '../Panel';
-import SignIn from '../SignIn';
+import SignIn, { SignedIn } from '../SignIn';
 import { cell, isObject, problem, refused, type Answer } from '../api';
 import { Act, Choice, Field, INTEGER } from '../form';
 import { session } from '../session';
 
 // The approval queue of the ops service (T32). Contract: docs/ops-api.md.
-// The token stays in the memory of this tab (session.ts), until Log out or a reload.
+// The token stays in the memory of this tab (session.ts), until Log out, a 401 or a reload.
 // The page reads the queue only when the user acts. So nothing replaces the action while somebody reads it, and
 // a decision carries the digest that was next to the action on the screen.
 type Action = { name: string; args: Record<string, number> } | null;
@@ -217,9 +217,7 @@ export default function Ops() {
     <section>
       <h1>Ops</h1>
       <div className="bar">
-        <span role="status" aria-label="Signed in">
-          {person && `SIGNED IN AS ${person.actor} · ${person.account === null ? 'NO ACCOUNT' : `ACCOUNT ${person.account}`}`}
-        </span>
+        <SignedIn />
         <Act busy={busy} onClick={() => { setNote(''); if (person) load(); else session.logIn(); }}>Reload</Act>
         {person && <Act busy={busy} onClick={session.logOut}>Log out</Act>}
         <span role="status" aria-label="Last step" className={step.ok ? '' : 'warn'}>{step.text}</span>

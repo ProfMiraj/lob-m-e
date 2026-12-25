@@ -2,7 +2,7 @@ import { problem, request, type Answer, type Options } from './api';
 
 // The login of the pages (T37). Contract: docs/ops-api.md. It lives outside the pages, like the feed, so it stays when
 // the page changes. The token is only here, in the memory of this tab: not in the view that the pages get, and never in
-// the storage of the browser. A log out or a reload ends it.
+// the storage of the browser. A log out, a 401 or a reload ends it.
 type Person = { actor: string; account: number | null }; // null: this person has no account
 type View = {
   person?: Person; // undefined: nobody is logged in. Each login gives a new object, so a page can tell two logins apart
