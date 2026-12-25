@@ -51,7 +51,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The page `/ops` shows the action and its digest before an approval, sends that digest with the decision, and keeps the token in memory only (tested with a stand-in service) | `frontend/src/pages/Ops.test.tsx` |
 | The real parts work together, without containers: an order, an amend and a cancel show on `/ws/`, a cancel runs only after a second person approves it, and after a stop and a new start the open orders and the approval queue are the same. `python3 test_stack.py` goes through the page server, as a browser does. `ctest` and CI run it without the page server | `test_stack.py` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
-| Over HTTP, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
+| In the approval queue, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
@@ -94,12 +94,12 @@ values above. The decision rule and the limits are in the
 
 | Missing today | Issue |
 |---|---|
-| A login for orders, and a limit for each client. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
+| A login for the orders of the pages, and a limit for each client. The ops service has order routes with a login and an owner check ([docs/ops-api.md](docs/ops-api.md)), but no page uses them yet. Any client can send an order for any account, and one client can use up the limits of all ([design-doc/02](design-doc/02-architecture-and-wiring.md), 7.2) | - |
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
 | In CI: a page in a browser, the page server of `run.py`, `/ws/` through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
-| Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
+| Fill-or-kill orders, a halt command, and an owner check on cancel and amend in the core | - |
 | A report to the owner of a resting order when it trades. The owner sees the change only in `GET /orders` and `GET /position` ([docs/api.md](docs/api.md)) | - |
 | Spread, mid price and risk usage in the API | - |
 | Instruments and limits from a configuration. `lob_core` has one built-in instrument, `DEMO` | - |
@@ -167,12 +167,12 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 design-doc/   Locked design + project management / ticket breakdown
 core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
 frontend/     React + TypeScript + Vite finance terminal
-ops/          Python ops layer (retrieval, read-only MCP tools, approval service, Kafka publisher)
+ops/          Python ops layer (retrieval, read-only MCP tools, approval queue and order routes with a login, Kafka publisher)
 research/     Result summaries from benchmark and replay files; order-flow placeholder
 run.py        Builds and starts everything on this machine, without Docker
 test_stack.py Sends an order through all the parts
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Demo script, API contract, approval service contract, benchmark reports, crash recovery runbook and drill
+docs/         Demo script, API contract, ops service contract, benchmark reports, crash recovery runbook and drill
 .github/      CI workflow
 ```
 

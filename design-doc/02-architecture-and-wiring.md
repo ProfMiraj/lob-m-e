@@ -42,7 +42,7 @@ Core deployable modules, one process initially:
 
 Edge services/processes:
 - `frontend`: React/TypeScript static build served via Caddy.
-- `ops`: Python service for retrieval, MCP tools, incident drafting, HITL approval queue.
+- `ops`: Python service for retrieval, MCP tools, incident drafting, HITL approval queue, and the order routes with a login and an owner check (T36).
 - `research`: Python feed generation, replay/backtest, benchmark support.
 - `kafka` optional Compose profile: single-broker KRaft, downstream publisher consumer only.
 
@@ -59,7 +59,7 @@ Week one implements one shard. Interfaces assume partition by symbol:
 ## 4. Command flow, step by step
 
 1. Client sends New/Cancel/Amend via API/WebSocket/simulator.
-2. Gateway authenticates session/account in production-shaped design, validates shape, symbol, side, quantity, decimal price.
+2. The Python service authenticates the person and sets the account, on its order routes (T36). For a cancel and an amend, it also checks that the order is an open order of this account. The core has no login. Gateway validates shape, symbol, side, quantity, decimal price.
 3. Gateway converts price to integer ticks, rejects off-tick/invalid with a reason in the response and no ring entry; rejects by the core are sequenced events.
 4. Gateway checks duplicate client order ID (key: account + client order ID), stamps sequence and ingress timestamp (wall clock, ns since Unix epoch).
 5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop. A sequence and a client order ID are used only when the push succeeds, so gateway rejects (steps 2-5) are responses without a sequence, the ring sees a gap-free sequence, and an overloaded client may retry with the same ID. Reject codes are `lob::RejectReason` (T02); malformed, out-of-range and off-tick prices all return `InvalidTick` (T14, `core/src/gateway/gateway.*`).
@@ -131,7 +131,7 @@ Code `core/src/engine/engine.{hpp,cpp}` (namespace `lob::engine`); tests `core/t
 - **Shutdown (drain).** Stop the producer first (the gateway or API). Then `stop()` sets a flag and joins the thread. The thread reads the flag before it pops. After it sees the flag, it keeps taking batches until a pop finds the ring empty. So every command pushed before `stop()` is matched, logged, committed and reported before `stop()` returns, and the ring is left empty. A second `stop()` does nothing. The destructor calls `stop()`. `lob_core` blocks SIGINT and SIGTERM and waits for one. Then it stops the server (7.1), which returns when no request is in progress and none can come, and then the engine, and exits with 0. The scope of the server in `main.cpp` gives this order. The other one could lose a command between the two, and its client would get 504. Tested in `stop_drains_the_ring` and `stop_answers_what_it_took`; the end-to-end path is tested in `order_trade_report_end_to_end`.
 - **Failure (fail-stop).** A log write or `fsync` failure, or a broken invariant (an exception on the matching thread), ends the process. No command after the last commit was acknowledged. The next start recovers from the log (6.4). Tested in `a_failed_log_write_ends_the_core` (`test_process`). Only an I/O error of the snapshot does not end the process (6.4).
 - **Restart.** `Engine` starts from the `snapshot::State` that recovery rebuilt (6.4): the book, the risk state, the order ids and the owners of the resting orders. It refuses a state that does not cover the whole log.
-- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), and account ownership checks on cancel and amend (decision pending). Metrics and logs: section 10 (T28).
+- **Not built here:** halt and resume commands (`RiskState::halted` has no event yet), and account ownership checks on cancel and amend: the Python service makes them on its order routes (T36), and in the core they are #87 (T40), on hold. Metrics and logs: section 10 (T28).
 
 ### 6.3 Snapshot as built (T10)
 
@@ -178,7 +178,7 @@ HTTP API (edge, not hot path):
 - `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry, `GET /orders?account=`.
 - `GET /book/{symbol}?depth=`, `GET /trades`, `GET /position`, `GET /metrics`, `GET /health`.
 - `GET /events?order_id=&account=&type=&from_seq=&to_seq=&limit=` for the ops service only (section 8, `search_events`). It names the accounts of all clients, so Caddy does not pass it on.
-- `POST /replay` and `GET /replay` (7.3), `GET /benchmarks`. The ops service has its own routes under `/ops-api/*`, with approval actions audited (`docs/ops-api.md`).
+- `POST /replay` and `GET /replay` (7.3), `GET /benchmarks`. The ops service has its own routes under `/ops-api/*`, with approval actions audited, and order routes with a login at `/api/orders`, `/api/orders/{id}` and `/api/position` (`docs/ops-api.md`). Until #84 (T37), Caddy sends these three paths to the core, so no page uses the order routes yet.
 
 WebSocket:
 - Connect: snapshot with sequence.
@@ -356,7 +356,7 @@ core/            C++20 matching engine, gateway, book A/B, events, risk
 core/tests/
 core/bench/
 frontend/        React/TypeScript finance terminal
-ops/             Python retrieval, MCP tools, incident/HITL service
+ops/             Python retrieval, MCP tools, incident/HITL service, order routes
 research/        Python feed generation, replay/backtest, analysis
 deploy/          Docker Compose, Caddyfile, Oracle notes, backup scripts
 docs/            runbooks, benchmark reports, failure modes, roadmap
