@@ -223,8 +223,16 @@ def test_a_normal_stop_waits_for_the_answer_of_the_core(service, core):
     client.start()
     wait_for(lambda: core.cancels)
     service.process.send_signal(signal.SIGTERM)
-    time.sleep(0.3)
-    assert service.process.poll() is None  # still waits
+
+    def closed():
+        try:
+            return service("bob", "GET", "/health")[0] != 200
+        except OSError:
+            return True
+
+    wait_for(closed)  # it takes no new request: the stop has begun
+    time.sleep(0.5)
+    assert service.process.poll() is None  # but it still waits for the open one
     core.release.set()
     client.join(5)
     assert service.process.wait(5) == 0 and answers[0][1]["result"]["status"] == "accepted"
