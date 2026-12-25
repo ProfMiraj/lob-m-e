@@ -55,6 +55,16 @@ describe('T24 clause 2: a replay hash match or mismatch is clear', () => {
     await open([run]);
     expect(verdict().textContent).toMatch(/MISMATCH$/);
   });
+
+  it.each([
+    ['absent', { live_hash: undefined, replay_hash: undefined }], ['null', { live_hash: null, replay_hash: null }],
+    ['empty', { live_hash: '', replay_hash: '' }], ['half there', { replay_hash: undefined }], ['no text', { live_hash: 5, replay_hash: 5 }],
+  ])('says that there is no proof when the hashes are %s, also with the flag for a match', async (_, hashes) => {
+    await open([{ ...RUN, ...hashes }]);
+    expect(verdict().textContent).toBe('RUN 1 · NO HASHES TO COMPARE');
+    expect(verdict().className).toMatch(/warn/);
+    expect(rows('Runs')[0][1]).toBe('NO HASHES TO COMPARE');
+  });
 });
 
 describe('/replay: running', () => {
@@ -74,6 +84,28 @@ describe('/replay: running', () => {
     expect(backend.sent('POST')).toEqual([{ route: 'POST /api/replay', body: undefined, headers: {} }]);
     expect(verdict().textContent).toBe('RUN 1 · MATCH');
     expect(button('Run replay').getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('keeps the result of a replay on the screen when the next read of the runs fails', async () => {
+    await open([RUN]);
+    backend.routes['POST /api/replay'] = () => {
+      delete backend.routes['GET /api/replay'];
+      return [200, DIVERGED];
+    };
+    fireEvent.click(button('Run replay'));
+    await wait();
+    expect(verdict().textContent).toBe('RUN 2 · MISMATCH');
+    expect(verdict().className).toMatch(/warn/);
+    expect(rows('Runs')).toEqual([['NO DATA · NO ANSWER']]);
+  });
+
+  it('says that the result is not known when the answer holds no run, next to an older MATCH', async () => {
+    await open([RUN]);
+    backend.routes['POST /api/replay'] = [200, '<!doctype html>'];
+    fireEvent.click(button('Run replay'));
+    await wait();
+    expect(screen.getByRole('alert').textContent).toContain('UNREADABLE ANSWER, HTTP 200 · RESULT NOT KNOWN');
+    expect(verdict().textContent).toBe('RUN 1 · MATCH');
   });
 
   it('shows a refusal in the words of the core', async () => {

@@ -10,22 +10,28 @@ type Run = {
   run: number; started_at: string; records: number; last_sequence: number;
   live_hash: string; replay_hash: string; match: boolean; duration_us: number;
 };
-// Both must agree, so a wrong flag or a wrong hash never shows as MATCH.
-const result = (r: Run) => (r.match === true && r.live_hash === r.replay_hash ? 'MATCH' : 'MISMATCH');
+// The flag and the two hashes must agree, so a wrong flag or a wrong hash never shows as MATCH.
+const hash = (h: unknown) => typeof h === 'string' && h !== '';
+const result = (r: Run) => {
+  if (!hash(r.live_hash) || !hash(r.replay_hash)) return 'NO HASHES TO COMPARE';
+  return r.match === true && r.live_hash === r.replay_hash ? 'MATCH' : 'MISMATCH';
+};
 const tone = (r: Run) => (result(r) === 'MATCH' ? '' : 'warn');
 
 export default function Replay() {
   const [answer, load] = useGet('/api/replay');
   const [running, setRunning] = useState(false);
   const [note, setNote] = useState('');
+  const [made, setMade] = useState<Run>(); // the answer to the last Run replay
   const runs = answer?.status === 200 && Array.isArray(answer.body?.runs) ? (answer.body.runs as Run[]) : undefined;
-  const newest = runs?.[0];
+  const newest = runs?.[0] ?? made; // so a result stays when the next read fails
 
   const run = async () => {
     setRunning(true);
     setNote('');
     const reply = await request('POST', '/api/replay', { timeout: RUN_TIMEOUT_MS });
-    if (reply.status !== 200) {
+    if (reply.status === 200 && typeof reply.body?.run === 'number') setMade(reply.body as Run);
+    else {
       setNote(problem(reply) + (refused(reply) ? '' : ' · RESULT NOT KNOWN. THE REPLAY CAN STILL FINISH: RELOAD THE RUNS.'));
     }
     await load();
