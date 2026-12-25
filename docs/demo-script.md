@@ -169,14 +169,14 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: 7 tests, then `7 passed`. Point at these four:
+On the screen: 9 tests, then `9 passed`. Point at these four:
 
 - `test_unapproved_proposal_cannot_execute`
 - `test_approval_cannot_bypass_backend_risk_checks`
 - `test_audit_shows_actor_proposal_approval_result`
 - `test_a_kill_during_the_send_never_sends_again`
 
-> "Each test starts the real approval service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as a normal command, so the risk checks still apply. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
+> "Each test starts the real approval service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as the same command that every client sends. There is no override, and if the core says no, the answer is no. The only action today is a cancel, and for a cancel the core checks that the order exists and still rests. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
 
 > "The core in these tests is a stand-in, because the server of the real core is not built."
 

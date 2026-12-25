@@ -36,7 +36,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
-| Over HTTP, an action runs only after a second person approves it, it still meets the risk checks, and the audit log names the actor, the proposal, the approval and the result (tested with a stand-in core) | `ops/tests/test_end_to_end.py` |
+| Over HTTP, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core) | `ops/tests/test_end_to_end.py` |
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |

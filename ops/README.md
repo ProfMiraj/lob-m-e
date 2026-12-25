@@ -32,7 +32,7 @@ A person proposes an action, another person approves it, and the service sends i
 | `lob_ops/gateway.py` | `DELETE /orders/{id}` on the core, one time, and what its answer means |
 | `lob_ops/core_http.py` | The one way to the core for the read tools and the gateway: no redirect, no proxy, no retry, one deadline |
 
-The core's own checks decide the result: no field or route skips one. The proposer, an editor and a machine name cannot approve. An approval counts for the digest that the person read, is good for 15 minutes and works one time.
+The core decides the result: the command is the one that every client sends, no field or route overrides a check, and a reject by the core comes back as a reject. The only action is a cancel. For a cancel, the core checks that the order exists and still rests. Its risk limits are for new orders and amends. The proposer, an editor and a machine name cannot approve. An approval counts for the digest that the person read, is good for 15 minutes and works one time.
 
 ```bash
 cd ops

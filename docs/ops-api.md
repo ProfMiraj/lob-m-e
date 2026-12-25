@@ -414,6 +414,11 @@ that it makes, not for files that are already there.
 
 ## Limits
 
+- An approval gives no right that a client does not have, and there is no override. It also adds no check:
+  for a cancel, the core checks only that the order exists and still rests. So the two people are the check
+  that the cancel is a good one.
+- To remove the token of a person does not take back what they approved. Such an approval stays good for the
+  rest of its 15 minutes. To stop it earlier, stop the service for that time.
 - The tests use a stand-in core. The same test against the real `lob_core` waits for its server (#17).
 - A token must be random: make it with `openssl rand -hex 32`, never from a word, a name or a date. The
   service can check only its length and its characters. There is no login page, no expiry and no lock after
