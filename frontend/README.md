@@ -1,6 +1,6 @@
 # Frontend
 
-React + TypeScript + Vite finance terminal (T22): seven locked routes, keys `1`-`7` to switch. The backend owns the truth: a panel without backend data shows `NO DATA` and the reason, never a sample value. Design system: design doc 4.8. The tests use a stand-in server; no page has run against the real core yet.
+React + TypeScript + Vite finance terminal (T22): seven locked routes, keys `1`-`7` to switch. The backend owns the truth: a panel without backend data shows `NO DATA` and the reason, never a sample value. Design system: design doc 4.8. The tests use a stand-in server, because the server of the core (#17) and the ops service (#32) are not on `main` yet.
 
 Rules for all pages:
 
