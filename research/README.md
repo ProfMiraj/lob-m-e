@@ -19,6 +19,20 @@ python3 research/analysis_report.py
 
 Results from the Oracle VM are operability evidence only, and the tool cannot detect them. Do not narrate them as benchmarks.
 
+## The way of an order through the ops service (T39)
+
+`order_path_cost.py` measures what this way costs. It sends a new order and a cancel by turns direct to the core and through the ops service, and it measures the cancel for a person with 0 and with 900 other open orders. It starts the core and the service itself, on free ports and empty folders. It needs a Release build of the core and a quiet machine. A refused command ends the run, and then it writes no file. It sends at most 40 commands a second, so 5 runs take about 23 minutes.
+
+```bash
+python3 research/order_path_cost.py core/build/lob_core docs/benchmarks/<date>-order-path.json
+```
+
+`page_load.py` is the load of 20 people with an open trade page and one person who sends 10 orders a second, for 60 seconds. It ends with 1 if an answer is missing, is a 503, or takes 3 seconds or more. CI runs it in the containers (service `load` in `deploy/docker-compose.ci.yml`), because the limit of 0.2 CPU for the ops service holds only there. It takes the people from `LOB_OPS_TOKENS`, in the form of that setting, and each one needs an account. The first one sends the orders, the next 20 read. Never run it against a core that people use: its orders expire at once, but they are in the event log.
+
+```bash
+LOB_OPS_TOKENS=... python3 research/page_load.py https://localhost
+```
+
 ## Data of the /benchmarks page (T24)
 
 `benchmark_summary.py` writes `docs/benchmarks/summary.json` from the 24 Book A and Book B results (T21) and their report. It copies fields and text, and it computes nothing. Do not edit the JSON by hand: a test compares it with the output of the script.
