@@ -18,6 +18,7 @@
 #include <vector>
 #include "api/event_tail.hpp"
 #include "api/json.hpp"
+#include "api/replays.hpp"
 #include "engine/engine.hpp"
 #include "lob/market_data.hpp"
 #include "log/snapshot.hpp"
@@ -146,9 +147,10 @@ class Api {
  public:
   // Owns the instrument's gateway: no other producer may push to `ring`. Counts the commands that
   // it and the gateway refuse in `metrics`, which the engine's report sink feeds too. `stats` is
-  // the engine's.
+  // the engine's, and `replays` has the engine's log.
   Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
-      lob::metrics::Metrics& metrics, const engine::Stats& stats, ApiOptions options = {});
+      lob::metrics::Metrics& metrics, const engine::Stats& stats, Replays& replays,
+      ApiOptions options = {});
   // Any thread. Every failure is a JSON error response (contract: Errors).
   Response handle(const Request& r);
 
@@ -164,6 +166,7 @@ class Api {
   Response metrics(const Request& r, std::string_view);
   Response health(const Request& r, std::string_view);
   Response replay(const Request& r, std::string_view);
+  Response replays(const Request& r, std::string_view);
   Response benchmarks(const Request& r, std::string_view);
   template <class C>
   Response command(const C& c);
@@ -173,6 +176,7 @@ class Api {
   ReadModel& model_;
   lob::metrics::Metrics& metrics_;
   const engine::Stats& stats_;
+  Replays& replays_;
   ApiOptions options_;  // `start` is moved into the gateway
   std::mutex producer_;  // the gateway's single producer (design-doc/02 5): one submit at a time
   gateway::Gateway gateway_;

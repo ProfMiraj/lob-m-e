@@ -1,6 +1,7 @@
 // T17 part 1: the API edge (core/src/api) called in process: no sockets. "Clause 1" is issue #17's
 // first acceptance criterion (contract documented with examples): every example in docs/api.md
 // runs here against a real engine. Clause 2 (health and metrics under load) is in test_server.cpp.
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -20,7 +22,9 @@
 #include "api/api.hpp"
 #include "api/feed.hpp"
 #include "check.hpp"
+#include "client.hpp"
 #include "log/recovery.hpp"
+#include "log/replay.hpp"
 #include "prom_text.hpp"
 #include "seeded_workload.hpp"
 #include "venue.hpp"
@@ -112,6 +116,15 @@ void expect(bool ok, const std::string& what, const std::string& want, const std
   CHECK(false);
 }
 
+// The values of a replay that change with each run, as docs/api.md writes them.
+std::string steady(std::string json) {
+  static const std::regex time(R"rx("started_at":"[-0-9]{10}T[:0-9]{8}\.[0-9]{3}Z")rx"),
+      hash(R"rx(_hash":"[0-9a-f]{16}")rx"), number(R"rx(_us":[0-9]+)rx");
+  json = std::regex_replace(json, time, R"("started_at":"{time}")");
+  json = std::regex_replace(json, hash, R"(_hash":"{hash}")");
+  return std::regex_replace(json, number, R"(_us":{number})");
+}
+
 // Clause 1: each request block runs in document order and must give the response block that
 // follows it, status, headers and body. The ws- blocks are the messages the encoders give for
 // the state at that point. Every route of design-doc/02 section 7 has at least one example.
@@ -145,7 +158,8 @@ void contract_examples_hold() {
       replace_all(want, "{version}", kVersion);
       expect(last->status == status, last_request + " status", std::to_string(status),
              std::to_string(last->status));
-      expect(last->body == want, last_request + " body", want, last->body);
+      const std::string got = steady(last->body);
+      expect(got == want, last_request + " body", want, got);
       bool json = false;
       for (const auto& [name, value] : last->headers)
         json = json || (name == "Content-Type" && value == "application/json");
@@ -184,7 +198,7 @@ void contract_examples_hold() {
   for (const std::string_view route :
        {"POST /orders", "GET /orders", "PATCH /orders/", "DELETE /orders/", "GET /book/",
         "GET /trades", "GET /position", "GET /events", "GET /metrics", "GET /health", "POST /replay",
-        "GET /benchmarks"}) {
+        "GET /replay", "GET /benchmarks"}) {
     bool seen = false;
     for (const std::string& r : requests) seen = seen || r.starts_with(route);
     expect(seen, "an example for every route", std::string(route), "none");
@@ -314,7 +328,7 @@ void overload_and_timeout() {
   api::ReadModel model;
   metrics::Metrics counters;
   const engine::Stats stats;
-  api::Api a(demo(), *ring, model, counters, stats, {.report_timeout = 20ms});
+  api::Api a(demo(), *ring, model, counters, stats, test::no_replays, {.report_timeout = 20ms});
   const api::Response late = a.handle({"POST", "/orders", {}, order_body(1, 1)});
   CHECK(late.status == 504);
   CHECK(late.body == R"({"error":"report_timeout","message":"no report in time: the result is not)"
@@ -346,7 +360,7 @@ void order_rate_limit() {
   const auto post = [](api::Api& a, ClientOrderId c) {
     return a.handle({"POST", "/orders", {}, order_body(1, c)});
   };
-  api::Api closed(demo(), *ring, model, counters, stats,
+  api::Api closed(demo(), *ring, model, counters, stats, test::no_replays,
                   {.report_timeout = 1ms, .orders_per_second = 0});
   CHECK(is_error(post(closed, 1), 429, "rate_limited"));
   CHECK(is_error(closed.handle({"DELETE", "/orders/1", "symbol=DEMO&account=1", {}}), 429,
@@ -361,7 +375,7 @@ void order_rate_limit() {
   for (const auto& s : t.at("lob_rejects_total").samples) CHECK(s.value == 0);
 
   // One command a second. No engine runs, so a command that got through answers 504.
-  api::Api one(demo(), *ring, model, counters, stats,
+  api::Api one(demo(), *ring, model, counters, stats, test::no_replays,
                {.report_timeout = 1ms, .orders_per_second = 1});
   const auto begin = std::chrono::steady_clock::now();
   for (ClientOrderId next = 1; next <= 3;) {
@@ -923,11 +937,180 @@ void benchmarks_route() {
   metrics::Metrics counters;
   const engine::Stats stats;
   const auto get = [&](std::string body) {
-    api::Api a(demo(), *ring, model, counters, stats, {.benchmarks = std::move(body)});
+    api::Api a(demo(), *ring, model, counters, stats, test::no_replays,
+               {.benchmarks = std::move(body)});
     return a.handle({"GET", "/benchmarks", {}, {}});
   };
   CHECK(is_error(get(""), 404, "no_benchmarks"));
   CHECK(get(bytes).status == 200 && get(bytes).body == bytes);
+}
+
+std::string text(const std::string& json, const std::string& name) {
+  const auto at = json.find("\"" + name + "\":\"");
+  CHECK(at != std::string::npos);
+  const auto from = at + name.size() + 4;
+  return json.substr(from, json.find('"', from) - from);
+}
+
+// What run() throws, or 200 and the run.
+std::pair<int, std::string> replay_once(api::Replays& r) {
+  try {
+    return {200, r.run()};
+  } catch (const api::Error& e) {
+    return {e.status, e.code + ": " + e.what()};
+  }
+}
+
+// POST /replay while orders come in and trade: each run has the two hashes of one record, and they
+// agree. The last one is also the hash of a replay by other code, and the runs are listed.
+void replays_match_the_live_core() {
+  Venue v("replays");
+  std::atomic<bool> done{false};
+  std::vector<std::thread> clients;
+  for (int t = 0; t < 4; ++t)
+    clients.emplace_back([&, t] {
+      for (ClientOrderId c = 1; !done; ++c) {
+        CHECK(v.send("POST", "/orders", order_body(t + 1, c, t % 2 ? "sell" : "buy")).status == 200);
+        if (c % 7 == 0)  // refused or not: some of them take an order off the book
+          (void)v.send("DELETE", "/orders/" + std::to_string(4 * c), {},
+                       "symbol=DEMO&account=" + std::to_string(t + 1));
+      }
+    });
+  std::vector<std::string> runs;
+  std::uint64_t records = 0;
+  for (int i = 1; i <= 25; ++i) {
+    const api::Response r = v.send("POST", "/replay");
+    CHECK(r.status == 200 && test::field(r.body, "run") == static_cast<std::uint64_t>(i));
+    CHECK(r.body.find(R"("match":true)") != std::string::npos);
+    CHECK(text(r.body, "live_hash") == text(r.body, "replay_hash"));
+    CHECK(test::field(r.body, "records") >= records);
+    records = test::field(r.body, "records");
+    CHECK(records >= test::field(r.body, "last_sequence"));
+    runs.insert(runs.begin(), r.body);
+  }
+  done = true;
+  for (std::thread& c : clients) c.join();
+  const std::string last = v.send("POST", "/replay").body;
+  runs.insert(runs.begin(), last);
+  CHECK(test::field(last, "records") > 100 && prom::value(v.scrape(), "lob_trades_total") > 0);
+  const replay::Result other = replay::run(v.log);
+  CHECK(test::field(last, "records") == other.records);
+  CHECK(test::field(last, "last_sequence") == other.last_sequence);
+  CHECK(text(last, "live_hash") ==
+        replay::hex(state_hash(other.state.book, other.state.risk, other.state.last_id, {})));
+  runs.resize(api::kReplaysKept);
+  CHECK(v.send("GET", "/replay").body == R"({"runs":)" + api::array(runs) + "}");
+  CHECK(is_error(v.send("POST", "/replay", "{}"), 400, "invalid_json"));
+  CHECK(is_error(v.send("POST", "/replay", {}, "symbol=DEMO"), 400, "unknown_field"));
+  CHECK(is_error(v.send("GET", "/replay", {}, "limit=1"), 400, "unknown_field"));
+}
+
+// One replay at a time, and none directly after another. At a stop the one that runs ends at once.
+void replays_are_limited_and_stop() {
+  const fs::path log = tmp.path / "limited.log";
+  test::Engine core(log, 3);
+  for (int i = 0; i < 500; ++i) core.step();
+  core.log.commit();
+  const engine::LiveHash now{core.s.record, core.s.sequence,
+                             state_hash(core.s.book, core.s.risk, core.s.last_id, {}), {}};
+  for (const bool stop : {false, true}) {
+    std::promise<void> asked, go;
+    api::Replays r(log, "TEST", [&] {
+      asked.set_value();
+      go.get_future().wait();
+      return std::optional(now);
+    }, {{}, 0});
+    std::pair<int, std::string> first;
+    std::thread runs([&] { first = replay_once(r); });
+    asked.get_future().wait();
+    CHECK(replay_once(r).second.starts_with("replay_running: ") && r.list() == "[]");
+    if (stop) r.stop();
+    go.set_value();
+    runs.join();
+    if (stop) {
+      CHECK(first.first == 503 && first.second.starts_with("stopping: "));
+      CHECK(replay_once(r).first == 503);  // before it asks for a hash: `asked` is set already
+    } else {
+      CHECK(first.first == 200 && first.second.find(R"("match":true)") != std::string::npos);
+      CHECK(r.list() == "[" + first.second + "]");
+    }
+  }
+  const auto live = [&] { return std::optional(now); };
+  for (const api::ReplayPace pace : {api::ReplayPace{1h, 0}, api::ReplayPace{0ms, 10'000'000}}) {
+    api::Replays r(log, "TEST", live, pace);
+    CHECK(replay_once(r).first == 200);
+    const auto [status, why] = replay_once(r);
+    CHECK(status == 429 && why.starts_with("rate_limited: the next replay can start in "));
+    CHECK(why.ends_with(pace.times == 0 ? " 3600 s" : " s"));
+    CHECK(r.list().find(R"("run":2)") == std::string::npos);  // it did not start
+  }
+}
+
+// A replay that fails says why, without a hash, and never says match. Neither does one that ends with
+// another hash.
+void a_failed_replay_says_why() {
+  const fs::path good = tmp.path / "good.log", bad = tmp.path / "bad.log";
+  test::Engine core(good, 4);
+  while (core.trades.empty() || core.s.record < 300) core.step();
+  core.log.commit();
+  const engine::LiveHash now{core.s.record, core.s.sequence,
+                             state_hash(core.s.book, core.s.risk, core.s.last_id, {}), {}};
+  const auto fails = [&](const fs::path& log, std::optional<engine::LiveHash> live,
+                         const std::string& why) {
+    api::Replays r(log, "TEST", [&] { return live; }, {{}, 0});
+    const auto [status, got] = replay_once(r);
+    expect(status == 500 && got == "replay_failed: " + why, "the reason", why, got);
+    const std::string runs = r.list();
+    CHECK(runs.find(R"("match":false,"error":"replay_failed","message":")" + why + "\"") !=
+          std::string::npos);
+    CHECK(runs.find("_hash") == std::string::npos && runs.find("true") == std::string::npos);
+    CHECK(replay_once(r).first == 500);  // the next one can start
+  };
+  const auto at = [&](std::uint64_t record) {
+    engine::LiveHash h = now;
+    h.record = record;
+    return h;
+  };
+  fails(good, std::nullopt, "the matching thread gave no hash in time");
+  fails(tmp.path / "none.log", now, "the event log cannot be read");
+  fails(tmp.path, now, "the event log cannot be read");
+  // The log ends before the record that the live core stands at.
+  fails(good, at(now.record + 1),
+        "the event log is damaged after record " + std::to_string(now.record));
+  // One wrong byte in the middle.
+  std::string bytes = read_file(good);
+  bytes[bytes.size() / 2] ^= 1;
+  std::ofstream(bad, std::ios::binary) << bytes;
+  const std::uint64_t whole = eventlog::scan(bad).records;
+  CHECK(whole > 0 && whole < now.record);
+  fails(bad, now, "the event log is damaged after record " + std::to_string(whole));
+  // The live core stands between two commands, so a record inside one is not where it stands.
+  std::uint64_t trade = 0;
+  eventlog::scan(good, [&](const eventlog::Record& r) {
+    if (!trade && std::holds_alternative<Trade>(r.event)) trade = r.number;
+  });
+  fails(good, at(trade - 1),
+        "the event log is damaged after record " + std::to_string(trade - 1));
+  // Whole records, but a trade that the matching code does not make.
+  fs::remove(bad);
+  Trade made_up = core.trades.front();
+  made_up.header.sequence = 1;
+  eventlog::Writer w(bad, "TEST");
+  w.append(std::vector<Event>{made_up});
+  w.commit();
+  fails(bad, at(1), "record 1 of the log does not agree with the matching code");
+
+  api::Replays no_memory(good, "TEST", []() -> std::optional<engine::LiveHash> { throw std::bad_alloc(); },
+                         {{}, 0});
+  for (int i = 0; i < 2; ++i)
+    CHECK(replay_once(no_memory).second == "replay_failed: a fault in the core");
+  engine::LiveHash other = now;
+  ++other.hash;
+  api::Replays r(good, "TEST", [&] { return std::optional(other); }, {{}, 0});
+  const auto [status, run] = replay_once(r);
+  CHECK(status == 200 && run.find(R"("match":false)") != std::string::npos);
+  CHECK(text(run, "live_hash") == replay::hex(other.hash));
+  CHECK(text(run, "replay_hash") == replay::hex(now.hash));
 }
 
 // The only client message is a resnapshot request.
@@ -966,6 +1149,9 @@ int main() {
   events_match_the_log();
   events_route();
   benchmarks_route();
+  replays_match_the_live_core();
+  replays_are_limited_and_stop();
+  a_failed_replay_says_why();
   ws_requests();
   return 0;
 }

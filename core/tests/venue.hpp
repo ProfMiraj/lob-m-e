@@ -33,6 +33,9 @@ inline Instrument demo() {
   return {"DEMO", {1, 2}, 1, {1, 1'000'000}, {10'000, 100'000, 10'000'000'000, 1'000}};
 }
 
+// For an Api without an engine, in a test that asks for no replay.
+inline api::Replays no_replays{{}, {}, {}};
+
 // Recovery, ring, metrics, read model, feed, engine and API, wired as lob_core wires them: a second
 // Venue of the same name is a restart on the first one's log, from its snapshot if there is one.
 // Destroyed in reverse: the engine drains into the feed and the feed into the model before it goes.
@@ -53,7 +56,9 @@ struct Venue {
                         },
                         [this](const std::vector<Event>& e) { feed.on_batch(e); },
                         std::move(recovered.state)};
-  api::Api api{demo(), *ring, model, counters, engine.stats(),
+  // One replay directly after another: a test has no time to wait.
+  api::Replays replays{log, "DEMO", [this] { return engine.live_hash(); }, {{}, 0}};
+  api::Api api{demo(), *ring, model, counters, engine.stats(), replays,
                {.start = {recovered.last_sequence + 1, std::move(recovered.client_ids)},
                 .orders_per_second = 1'000'000,  // no limit that a test can meet
                 .open_orders = open_orders,

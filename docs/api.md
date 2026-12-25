@@ -5,8 +5,7 @@ the hot path: every order command goes through the gateway (validation, tick con
 sequencing, overload reject) and the ring, like any other client's.
 
 **Status.** `lob_core` serves this contract over HTTP and WebSocket: the handlers are in
-`core/src/api/`, the server is in `core/src/server/`. `POST /replay` is not
-built yet.
+`core/src/api/`, the server is in `core/src/server/`.
 
 **The examples are tests.** Every `request`, `response*` and `ws-*` block in this file runs in
 `core/tests/test_api.cpp`, in document order, against a fresh engine with the `DEMO` instrument
@@ -15,7 +14,9 @@ status and the body (JSON whitespace ignored) with the block that follows. If th
 file changes and they no longer agree, `ctest` fails. `{version}` stands for the build's version
 string. The body of `GET /metrics` changes with time, so its block is a `response-lines` block: the
 status, the `Content-Type`, then some of the body's lines. The test looks for each line as written,
-in this order, and checks that the whole body is valid Prometheus text.
+in this order, and checks that the whole body is valid Prometheus text. In the answers of `/replay`,
+`{time}`, `{hash}` and `{number}` stand for a time, a hash of 16 hex digits and a number of
+microseconds, which are different in each run.
 
 ## Conventions
 
@@ -145,17 +146,20 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 404 | `unknown_order` | The core rejected a cancel or amend: the order id was never issued. The command was sequenced and logged. |
 | 405 | `method_not_allowed` | The route exists but not with this method. The `Allow` header lists the methods. |
 | 408 | `request_timeout` | The request did not arrive whole within 10 seconds. |
+| 409 | `replay_running` | A replay runs already (section Replay). |
 | 411 | `length_required` | The request has a `Transfer-Encoding`. A body needs a `Content-Length`. |
 | 413 | `body_too_large` | The body is over 4096 bytes. The answer does not wait for the body. |
 | 417 | `expectation_failed` | The request has an `Expect` header. |
 | 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
 | 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. |
+| 429 | `rate_limited` | On `POST /replay`: the last replay ended too short a time ago. The message says how many seconds are left. |
 | 431 | `headers_too_large` | The request line and the headers are over 8192 bytes, or there are more than 64 headers. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
-| 501 | `not_implemented` | `POST /replay`, until T17 part 2. |
+| 500 | `replay_failed` | `POST /replay` has no result. The message says why (section Replay). |
 | 503 | `overload` | The ring is full. Nothing reached the core. Retry with the same `client_id`. |
 | 503 | `too_many_open_orders` | The core holds 100,000 open orders, and this order could rest. Nothing reached the gateway or the core. Cancel an order, or send this one again later with the same `client_id`. |
 | 503 | `too_many_connections` | 128 connections or 64 WebSockets are open. The server did not read the request. |
+| 503 | `stopping` | The core stops, so `POST /replay` has no result. |
 | 504 | `report_timeout` | The command is in the ring, but its report did not arrive within 2 seconds. The result is not known: the core can still process the command, or it can stop first. The body has the command's `sequence`. To send a new order again with the same `client_id` is safe: it never executes twice, and `duplicate_client_order_id` means that the core has the first one. |
 | 505 | `version_not_supported` | The request is not HTTP/1.1. |
 
@@ -711,6 +715,82 @@ GET /benchmarks
 
 `GET /benchmarks` gives no numbers of the running core. For those, see `GET /metrics`.
 
+## Replay
+
+A replay proves that the event log gives the state of the running core again. The core reads its own
+log from record 1, puts each record through the matching code of an empty core, and compares the hash
+of the result with the hash of the live one. Orders go on meanwhile.
+
+### POST /replay
+
+No body and no query parameters. The answer comes when the replay has ended.
+
+```request
+POST /replay
+```
+
+```response
+200 OK
+{"run": 1, "symbol": "DEMO", "started_at": "{time}", "records": 10, "last_sequence": 8,
+ "live_hash": "{hash}", "replay_hash": "{hash}", "match": true, "pause_us": {number},
+ "duration_us": {number}}
+```
+
+| Field | Meaning |
+|---|---|
+| `run` | 1, 2, 3 and so on since the core started |
+| `started_at` | UTC, for example `2026-12-25T09:30:00.000Z` |
+| `records`, `last_sequence` | where the live core stood when it made its hash: the number of its last log record, and the command sequence of that record. Both hashes are of this state. |
+| `live_hash`, `replay_hash` | 16 hex digits: the book, the risk state and the last order id |
+| `match` | `true` only if the two hashes are equal |
+| `pause_us` | for how long the matching thread did nothing but make its hash |
+| `duration_us` | the whole replay |
+
+- **A difference** is an answer with 200, `"match": false` and the two hashes. The core also writes it
+  into its log (`replay_mismatch`).
+- **The hashes hold no trades.** Each trade is checked against the matching code when its record is
+  read. So these hashes are not those of `lob_replay` and of the log line `recovered`, which hold the
+  trades too.
+- **One replay at a time.** A second one gets 409 `replay_running`.
+- **A rest between two replays.** The next one can start 1 second after the end of the last one, or 20
+  times as long after it as it took, if that is longer. Before that the answer is 429 `rate_limited`,
+  and its message says how many seconds are left. Each replay stops the matching thread for
+  `pause_us`, so without this rule a client could slow down the orders of all others.
+- **A replay that fails** gets 500 `replay_failed`. The message says why: the log cannot be read, or is
+  damaged after a record, or a record does not agree with the matching code, or the matching thread
+  gave no hash within 2 seconds. It has no hash and never `"match": true`.
+- **When the core stops,** the replay ends early with 503 `stopping`.
+- **The time grows with the log.** A client that stops waiting, for example after 60 seconds, does not
+  end the replay. `GET /replay` shows the result later.
+
+Each status other than 200 means that there is no result. No replay changes the book, the log or a
+position.
+
+### GET /replay
+
+The replays that ended since the core started, newest first, at most 20. No query parameters. A replay
+that failed is in the list with `"match": false`, `error` and `message`, and without hashes. One that
+still runs is not in the list.
+
+```request
+GET /replay
+```
+
+```response
+200 OK
+{"runs": [
+  {"run": 1, "symbol": "DEMO", "started_at": "{time}", "records": 10, "last_sequence": 8,
+   "live_hash": "{hash}", "replay_hash": "{hash}", "match": true, "pause_us": {number},
+   "duration_us": {number}}]}
+```
+
+A failed one looks like this:
+
+```json
+{"run": 2, "symbol": "DEMO", "started_at": "2026-12-25T09:30:00.000Z", "match": false,
+ "error": "replay_failed", "message": "the event log is damaged after record 7", "duration_us": 412}
+```
+
 ## After a restart
 
 `lob_core` recovers from its event log before it answers a request (design-doc/02 section 6.4). The
@@ -731,22 +811,12 @@ routes then show the state after the last command in the log. `restart_keeps_the
 - **Diffs** from before the restart are gone, so each client starts again with a `snapshot`.
 - **`GET /metrics`** takes `lob_last_sequence` and `lob_resting_orders` from the log. Its counters and
   its latency summaries start at zero.
+- **`GET /replay`** starts with an empty list.
 - A command can be in the log although its client got no answer (for example 504, or a lost
   connection). The routes show its effect.
 - **Order commands** go on with the log's last sequence + 1. A `client_id` that the account used
   before the restart stays used, also by an order that the core rejected
   (`orders_go_on_after_a_restart`).
-
-## Not built yet
-
-```request
-POST /replay
-```
-
-```response
-501 Not Implemented
-{"error": "not_implemented", "message": "replay arrives with T17 part 2"}
-```
 
 ## Routing errors
 
@@ -845,4 +915,4 @@ The ops service (`ops/lob_ops/tools.py`, T30) has provisional paths. These are t
 | `GET /api/book?symbol=S&depth=N` | `GET /api/book/S?depth=N` |
 | `GET /api/benchmarks` | `GET /api/benchmarks` |
 | `GET /api/events` | `GET /events`, straight from the core: Caddy answers 404 |
-| `GET /api/replay` (replay status) | not served; `POST /replay` is 501 until T17 part 2 |
+| `GET /api/replay` (replay status) | `GET /api/replay`: `runs`, newest first |

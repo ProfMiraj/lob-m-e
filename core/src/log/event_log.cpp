@@ -101,7 +101,7 @@ std::uint32_t crc32(const void* data, std::size_t size) {
 }
 
 Scan scan(const std::filesystem::path& file,
-          const std::function<void(const Record&)>& on_record) {
+          const std::function<void(const Record&)>& on_record, std::uint64_t most) {
   std::ifstream in(file, std::ios::binary);
   if (!in) throw std::runtime_error("cannot open event log " + file.string());
   Scan s{Status::Clean, 0, 0, 0};
@@ -122,7 +122,7 @@ Scan scan(const std::filesystem::path& file,
     s.status = why;
     return s;
   };
-  for (;;) {
+  while (s.records < most) {
     const std::size_t got = read(0, kFrameHead);
     if (got == 0) return s;
     if (got < kFrameHead) return stop(Status::Truncated);
@@ -145,6 +145,7 @@ Scan scan(const std::filesystem::path& file,
     s.valid_bytes += kFrameHead + len;
     s.last_sequence = sequence_of(r.event);
   }
+  return s;
 }
 
 std::filesystem::path default_dir() {

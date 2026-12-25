@@ -54,7 +54,7 @@ target_link_libraries(lob_metrics PUBLIC lob_engine)
 # API edge (T17): routes, JSON and the read model, with no transport (part 2 adds the server).
 # Matching, book and risk never link it (design-doc/02 2).
 add_library(lob_api STATIC src/api/json.cpp src/api/feed.cpp src/api/event_tail.cpp
-            src/api/api.cpp)
+            src/api/replays.cpp src/api/api.cpp)
 target_link_libraries(lob_api PUBLIC lob_metrics)
 # The HTTP and WebSocket server (T17 part 2) around the API: parsers of bytes, then sockets.
 add_library(lob_server STATIC src/server/http.cpp src/server/websocket.cpp src/server/server.cpp)

@@ -4,9 +4,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
-#include <cinttypes>
 #include <cstddef>
-#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
@@ -103,9 +101,7 @@ Recovered recover(const fs::path& log, const fs::path& snapshot_file,
     // The replay proven in T11 builds the state from the cut log and checks it once more.
     r = replay::run(log, out.snapshot_record ? snapshot_file : fs::path{}, on_record);
   }
-  char hex[17];
-  std::snprintf(hex, sizeof hex, "%016" PRIx64, replay::hash(r));
-  out.state_hash = hex;
+  out.state_hash = replay::hex(replay::hash(r));
   out.records = r.records;
   out.last_sequence = r.last_sequence;
   // A copy: moving r.trades would keep the memory of every trade in the log.

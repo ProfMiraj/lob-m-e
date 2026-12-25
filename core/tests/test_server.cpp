@@ -290,7 +290,7 @@ void a_client_too_far_behind_gets_a_snapshot() {
   api::ReadModel model;
   metrics::Metrics counters;
   const engine::Stats stats;
-  api::Api api(test::demo(), *ring, model, counters, stats);
+  api::Api api(test::demo(), *ring, model, counters, stats, test::no_replays);
   Limits limits;
   limits.tick = 200ms;
   limits.snapshot = 0ms;

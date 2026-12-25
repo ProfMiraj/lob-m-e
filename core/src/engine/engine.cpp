@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include "lob/state_hash.hpp"
 namespace lob::engine {
 namespace {
 // shortcut: fixed batch; it bounds how long a batch's first command waits for its ack. Size it
@@ -50,12 +51,35 @@ void Engine::stop() {
   thread_.join();
 }
 
+std::optional<LiveHash> Engine::live_hash() {
+  const auto until = std::chrono::steady_clock::now() + kHashTimeout;
+  const std::uint64_t mine = asked_.load(std::memory_order_relaxed) + 1;
+  asked_.store(mine, std::memory_order_release);
+  // An answer to an earlier caller, who gave up, can still come: it has a lower number.
+  while (given_.load(std::memory_order_acquire) != mine) {
+    if (std::chrono::steady_clock::now() > until) return std::nullopt;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return live_;
+}
+
+// Between two batches: the log on disk ends with state_.record, and the reports are out.
+void Engine::answer_hash() {
+  const std::uint64_t asked = asked_.load(std::memory_order_acquire);
+  if (asked == given_.load(std::memory_order_relaxed)) return;
+  const auto start = std::chrono::steady_clock::now();
+  const std::uint64_t hash = state_hash(state_.book, state_.risk, state_.last_id, {});
+  live_ = {state_.record, state_.sequence, hash, std::chrono::steady_clock::now() - start};
+  given_.store(asked, std::memory_order_release);
+}
+
 // Drain policy: the flag is read before the ring, so once the thread sees it, the pop that follows
 // sees every push made before stop(); the thread exits only when that pop finds the ring empty.
 // A log write or fsync failure throws out of run() and terminates the process (fail-stop): no
 // command past the last commit was acknowledged, and restart recovers from the log (T12).
 void Engine::run() {
   for (;;) {
+    answer_hash();
     const bool stopping = stopping_.load(std::memory_order_acquire);
     if (batch() > 0) continue;
     if (stopping) return;

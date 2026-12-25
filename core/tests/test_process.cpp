@@ -167,6 +167,24 @@ void sigterm_loses_no_order() {
   CHECK(eventlog::scan(tmp.path / "DEMO.log").last_sequence == 2 + answered);
 }
 
+// POST /replay of the log that the tests above filled: the core that recovered from it, and went
+// on, has the same state as its log. A stop while one can run ends the process with 0.
+void a_replay_of_the_running_core() {
+  Process core;
+  Client c(core.port());
+  CHECK(c.ask(request("POST", "/orders", order_body(20, 1)))->status == 200);
+  const auto run = c.ask(request("POST", "/replay"));
+  CHECK(run && run->status == 200 && field(run->body, "records") > 20);
+  CHECK(run->body.find(R"("match":true)") != std::string::npos);
+  CHECK(c.ask(request("GET", "/replay"))->body == R"({"runs":[)" + run->body + "]}");
+  // The rest that lob_core has between two replays.
+  std::this_thread::sleep_for(1s + 21 * std::chrono::microseconds(field(run->body, "duration_us")));
+  CHECK(c.send(request("POST", "/replay")));
+  CHECK(core.stop(SIGTERM) == 0);
+  const auto last = c.answer();  // none, if the stop came before the server read the request
+  CHECK(!last || last->status == 200 || last->status == 503);
+}
+
 // GET /benchmarks: the bytes of LOB_BENCHMARKS_FILE, read at the start. Without a usable file the
 // core starts all the same, says why in its log, and answers 404.
 void a_benchmarks_file_is_served_unchanged() {
@@ -223,6 +241,7 @@ int main() {
   ::setenv("LOB_DOMAIN", "lob.example.org", 1);
   a_killed_core_goes_on();
   sigterm_loses_no_order();
+  a_replay_of_the_running_core();
   a_benchmarks_file_is_served_unchanged();
   arguments_and_addresses();
   return 0;

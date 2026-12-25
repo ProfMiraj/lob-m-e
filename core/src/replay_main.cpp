@@ -6,7 +6,6 @@
 // if given, matches; 1 when it does not; 2 for a usage error or a log that cannot be replayed (no
 // report is written then).
 #include <chrono>
-#include <cinttypes>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
@@ -19,11 +18,6 @@
 #include <string_view>
 #include "log/replay.hpp"
 namespace {
-std::string hex(std::uint64_t h) {
-  char b[17];
-  std::snprintf(b, sizeof b, "%016" PRIx64, h);
-  return b;
-}
 // A JSON string: quotes, backslashes and control characters escaped.
 std::string str(std::string_view s) {
   std::string out = "\"";
@@ -96,8 +90,8 @@ int main(int argc, char** argv) {
     << (snapshot.empty() ? "null" : str(snapshot)) << ",\n  \"start_record\": " << r.start
     << ",\n  \"records\": " << r.records << ",\n  \"first_sequence\": " << r.first_sequence
     << ",\n  \"last_sequence\": " << r.last_sequence << ",\n  \"trades\": " << r.trades.size()
-    << ",\n  \"replay_hash\": " << str(hex(h))
-    << ",\n  \"live_hash\": " << (live ? str(hex(*live)) : "null")
+    << ",\n  \"replay_hash\": " << str(lob::replay::hex(h))
+    << ",\n  \"live_hash\": " << (live ? str(lob::replay::hex(*live)) : "null")
     << ",\n  \"match\": " << (match ? (*match ? "true" : "false") : "null")
     << ",\n  \"duration_us\": " << us.count() << ",\n  \"git_sha\": " << str(LOB_GIT_SHA)
     << "\n}\n";

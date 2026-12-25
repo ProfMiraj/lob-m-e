@@ -140,8 +140,9 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {  // no reason to stop trading
       lob::logjson::write("warn", "no_benchmarks", {{"what", e.what()}});
     }
+    lob::api::Replays replays(log, ins.symbol, [&engine] { return engine.live_hash(); });
     // The only producer. It goes on where the log ends.
-    lob::api::Api api(ins, *ring, model, metrics, engine.stats(),
+    lob::api::Api api(ins, *ring, model, metrics, engine.stats(), replays,
                       {.start = {recovered.last_sequence + 1, std::move(recovered.client_ids)},
                        .benchmarks = std::move(benchmarks)});
     lob::logjson::write(
@@ -164,6 +165,8 @@ int main(int argc, char** argv) {
     lob::logjson::write("info", "listening", {{"address", address}, {"port", server.port()}});
     int sig = 0;
     sigwait(&stop, &sig);
+    // A replay can take minutes, and the server waits for the answer to each request.
+    replays.stop();
     // The server first: every command that it pushed is then in the ring, and none comes later.
     server.stop();
     engine.stop();

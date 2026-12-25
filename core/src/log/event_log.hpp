@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -34,11 +35,13 @@ struct Scan {
   std::uint64_t valid_bytes;  // where the valid prefix ends
   Sequence last_sequence;     // of the last valid record, 0 if none
 };
-// Reads the file from the start, calls on_record for each valid record in order, and stops at
-// the first bad one. Throws std::runtime_error (std::filesystem_error included) if the file
+// Reads the file from the start, calls on_record for each valid record in order, and stops at the
+// first bad one, or after `most` records: a reader of a log that grows must not see its tail, where
+// a write can be half done. Throws std::runtime_error (std::filesystem_error included) if the file
 // cannot be opened, is not a regular file, or a read fails before its end.
 Scan scan(const std::filesystem::path& file,
-          const std::function<void(const Record&)>& on_record = {});
+          const std::function<void(const Record&)>& on_record = {},
+          std::uint64_t most = std::numeric_limits<std::uint64_t>::max());
 
 // CRC-32/IEEE (the zlib one) over the payload of each frame.
 std::uint32_t crc32(const void* data, std::size_t size);

@@ -2,9 +2,11 @@
 // Matching thread (T15, design-doc/02 4 steps 6-13, 5 and 6.2): the only consumer of one
 // instrument's command ring and the only writer of its book, risk state and event log.
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -72,6 +74,15 @@ struct Stats {
   metrics::Histogram log_commit;         // each batch: log write and fsync
 };
 
+// The state of the matching thread between two batches, for a replay to compare with (T17).
+struct LiveHash {
+  std::uint64_t record;  // the state covers the log up to here, and the log on disk has it all
+  Sequence sequence;     // of that record
+  std::uint64_t hash;    // state_hash with no trades: the engine keeps none
+  std::chrono::steady_clock::duration took;  // how long the matching thread did nothing else
+};
+inline constexpr std::chrono::milliseconds kHashTimeout{2000};
+
 class Engine {
 #ifdef LOB_BOOK_B
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
@@ -105,6 +116,11 @@ class Engine {
   // Read it only after stop().
   OrderId last_id() const { return state_.last_id; }
   const Stats& stats() const { return stats_; }
+  // Asks the matching thread for its hash and waits. nullopt if there is none within kHashTimeout:
+  // the thread hangs in a commit, or has ended. One caller at a time. The hash of a book with many
+  // orders takes the thread many milliseconds, in which no command goes on (design-doc/02 7.3), so
+  // the caller must limit how often a client can get here.
+  std::optional<LiveHash> live_hash();
 
  private:
   struct Owner {
@@ -115,6 +131,7 @@ class Engine {
   std::size_t batch();
   void process(const Command& c);
   void report(const Event& e);
+  void answer_hash();
 
   Instrument instrument_;
   gateway::CommandRing& ring_;
@@ -129,6 +146,10 @@ class Engine {
   std::vector<Event> batch_events_;            // of the batch, for event_sink_
   Stats stats_;
   std::atomic<bool> stopping_{false};
+  // live_hash() counts up asked_; the matching thread writes live_ and then sets given_ to the
+  // number that it answered. So nobody writes live_ while the caller of that number reads it.
+  std::atomic<std::uint64_t> asked_{0}, given_{0};
+  LiveHash live_{};
   std::thread thread_;
 
  public:

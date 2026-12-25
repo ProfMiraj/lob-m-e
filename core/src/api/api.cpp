@@ -387,12 +387,14 @@ std::string read_benchmarks(const std::filesystem::path& file) {
 }
 
 Api::Api(Instrument instrument, gateway::CommandRing& ring, ReadModel& model,
-         lob::metrics::Metrics& metrics, const engine::Stats& stats, ApiOptions options)
+         lob::metrics::Metrics& metrics, const engine::Stats& stats, Replays& replays,
+         ApiOptions options)
     : instrument_(std::move(instrument)),
       ring_(ring),
       model_(model),
       metrics_(metrics),
       stats_(stats),
+      replays_(replays),
       options_(std::move(options)),
       gateway_(instrument_, ring, std::move(options_.start)) {}
 
@@ -407,7 +409,8 @@ Response Api::handle(const Request& r) {
       {"GET", "/book/{}", &Api::book},        {"GET", "/trades", &Api::trades},
       {"GET", "/position", &Api::position},   {"GET", "/events", &Api::events},
       {"GET", "/metrics", &Api::metrics},     {"GET", "/health", &Api::health},
-      {"POST", "/replay", &Api::replay},      {"GET", "/benchmarks", &Api::benchmarks},
+      {"POST", "/replay", &Api::replay},      {"GET", "/replay", &Api::replays},
+      {"GET", "/benchmarks", &Api::benchmarks},
   };
   try {
     if (r.body.size() > kMaxBody) throw Error(413, "body_too_large", "the body is over 4096 bytes");
@@ -622,8 +625,15 @@ Response Api::health(const Request& r, std::string_view) {
       Object().str("status", "ok").str("version", kVersion).str("symbol", instrument_.symbol).done());
 }
 
-Response Api::replay(const Request&, std::string_view) {
-  throw Error(501, "not_implemented", "replay arrives with T17 part 2");
+Response Api::replay(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  if (!r.body.empty()) throw Error(400, "invalid_json", "this route takes no body");
+  return reply(200, replays_.run());
+}
+
+Response Api::replays(const Request& r, std::string_view) {
+  parse_query(r.query, {});
+  return reply(200, Object().raw("runs", replays_.list()).done());
 }
 
 Response Api::benchmarks(const Request& r, std::string_view) {
