@@ -111,7 +111,7 @@ def test_closed_when_no_token_is_configured(core, audit):
         api = Client(server)
         assert api("GET", "/ops-api/health", who=None)[0] == 200
         for who in (None, "alice"):
-            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit")):
+            for method, path in (("GET", "/ops-api/proposals"), ("GET", "/ops-api/audit"), ("DELETE", "/ops-api/proposals")):
                 status, answer, _ = api(method, path, who=who)
                 assert (status, answer["error"]) == (503, "auth_not_configured")
         server.shutdown()
@@ -326,6 +326,24 @@ def test_unknown_proposals_routes_and_methods(api):
         status, answer, headers = api(method, path)
         assert (status, answer["error"], headers["Allow"]) == (405, "method_not_allowed", allow)
     assert api("GET", "/ops-api/proposals?limit=1")[0] == 400
+
+
+def test_a_method_that_no_route_takes_does_nothing(api, core, audit):
+    ready, drafted = api.propose(), api.propose()
+    api("POST", f"/ops-api/proposals/{ready['id']}/decision", {"approve": True, "digest": ready["digest"]}, "bob")
+    before, lines = api.queue.list(), audit()
+    for method in ("DELETE", "PUT", "PATCH", "OPTIONS", "TRACE", "post", "get"):
+        for path, body, allow in [
+                ("/health", None, "GET"), ("/audit", None, "GET"), ("/proposals", INCIDENT, "GET, POST"),
+                (f"/proposals/{drafted['id']}/edit", {"action": None}, "POST"),
+                (f"/proposals/{drafted['id']}/decision", {"approve": True, "digest": drafted["digest"]}, "POST"),
+                (f"/proposals/{ready['id']}/execute", None, "POST")]:
+            status, answer, headers = api(method, f"/ops-api{path}", body, "bob")
+            assert (status, answer["error"], headers["Allow"]) == (405, "method_not_allowed", allow), (method, path)
+            if path != "/health":
+                assert api(method, f"/ops-api{path}", body, who=None)[1]["error"] == "unauthorized"
+        assert api(method, "/ops-api/nope")[1]["error"] == "not_found"
+    assert api.queue.list() == before and audit() == lines and core.cancels == []
 
 
 def test_audit_route(api):

@@ -99,8 +99,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """The errors of the base class (a malformed request, another method), in the form of the contract."""
-        if code == 501:
-            self._send_error(ApiError(405, "method_not_allowed", "the service takes GET and POST", Allow="GET, POST"))
+        if code == 501:  # no route takes this method: each one refuses it, after the token
+            self._answer()
         else:
             self._send_error(_invalid("the request is not valid HTTP"))
 
