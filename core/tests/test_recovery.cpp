@@ -330,6 +330,7 @@ void a_failed_snapshot_stops_nothing(const TempDir& tmp) {
     put(other, old, 1);
     fs::create_symlink(other, link);
     hash = trade_to(eng, 20'000);
+    CHECK(eng.stats().batch_receipt_ns == 0);  // the batch ended, also for the metrics
     CHECK(bytes(snap) == old && bytes(other).size() == 1);
   }
   auto rec = recovery::recover(log, snap);
