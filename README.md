@@ -24,16 +24,28 @@ again with the address, undefined-behaviour and thread sanitizers.
 | Best price first, then arrival order; partial fills at the resting price | `core/tests/test_matching.cpp` |
 | Cancel and amend, with the queue-position rule | `core/tests/test_cancel_amend.cpp` |
 | Risk checks before any change to the book; self-trade prevention | `core/tests/test_risk.cpp` |
-| The book's invariants hold after every command of seeded random streams | `core/tests/test_property.cpp` |
+| The book's invariants hold after every command of seeded random streams, on Book A and on Book B | `core/tests/test_property.cpp` |
+| Book A, Book B and an independent reference matcher agree after every command of seeded random streams | `core/tests/test_differential.cpp` |
+| Book B refuses a price outside its band, and finds the next best price when a level empties | `core/tests/test_array_book.cpp` |
 | The gateway refuses bad prices and duplicate ids; a full ring rejects and never drops | `core/tests/test_gateway.cpp`, `test_spsc_ring.cpp` |
 | The event log detects a damaged tail | `core/tests/test_event_log.cpp` |
+| A snapshot plus the later log records gives the same state as a full replay; an invalid snapshot is refused | `core/tests/test_snapshot.cpp` |
+| On seeded runs, a replay of the log gives the same state hash as the live run | `core/tests/test_replay.cpp` |
+| After a kill under load, `lob_core` recovers, and no acknowledged order is lost | [`crash-recovery-drill.sh`](docs/runbooks/crash-recovery-drill.sh), `core/tests/test_recovery.cpp` |
 | One order goes from the gateway to its execution report, and no report leaves before the log commit | `core/tests/test_engine.cpp` |
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
+| The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
 | An action needs a human approval and still meets the risk checks (tested with a stand-in gateway) | `ops/tests/test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
+| Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
 | The Kafka copy catches up from the log after an outage | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
 | The containers start healthy, and a backup restores on an Arm runner | CI workflow `compose` |
+
+**Limits of crash recovery.** The drill kills the process, not the machine, and no
+test cuts the power of a real disk. `lob_core` refuses to start on a damaged log,
+and there is no automatic repair. The killed engine runs in a test program, because
+nothing feeds `lob_core` yet. See the [runbook](docs/runbooks/crash-recovery.md).
 
 **Measured, Book A.** On an Apple M2 in normal use, not idle, `balanced` mix. Each
 value is the median of 10 repetitions, then the lowest and the highest one:
@@ -45,14 +57,28 @@ These are two different paths. The method, the limits, and the reason why no
 single end-to-end p99 is quoted are in the
 [Book A baseline report](docs/benchmarks/2026-12-24-book-a-baseline.md).
 
+**Measured, Book B against Book A.** The core needs less time per command with Book B
+in all three mixes. End to end, through the queue and the event log, no gain shows in
+any mix. So this does not show that Book B makes the system faster, and `lob_core`
+runs Book A.
+
+| Mix | Core, Book A to Book B, ns per command | End to end |
+|---|---|---|
+| `balanced` | 175.2 to 156.0 (-10.9%) | no difference shown |
+| `aggressive` | 166.7 to 147.7 (-11.4%) | no difference shown |
+| `cancel-heavy` | 150.8 to 120.7 (-19.9%) | no difference shown |
+
+The time per command is the time of a whole run divided by its commands, so it is not
+the latency of one command. It comes from the same Mac, in another session than the
+values above. The decision rule and the limits are in the
+[A/B report](docs/benchmarks/2026-12-24-book-a-vs-book-b.md).
+
 ## What is not built yet
 
 | Missing today | Issue |
 |---|---|
 | The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
-| Snapshot, replay to identical state, and restart after a crash. `lob_core` refuses to start on a log that has records | [#10](https://github.com/ProfMiraj/lob-m-e/issues/10), [#11](https://github.com/ProfMiraj/lob-m-e/issues/11), [#12](https://github.com/ProfMiraj/lob-m-e/issues/12) |
-| The comparison with an independent reference matcher | [#8](https://github.com/ProfMiraj/lob-m-e/issues/8) |
-| Book B, and its comparison with Book A | [#20](https://github.com/ProfMiraj/lob-m-e/issues/20), [#21](https://github.com/ProfMiraj/lob-m-e/issues/21) |
+| A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
 | Metrics and structured logs of the core | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
 | The engine and the ops service in their containers: both images are placeholders | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) for the engine |
 | The approval page | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
@@ -119,11 +145,11 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 ```text
 design-doc/   Locked design + project management / ticket breakdown
 core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
-frontend/     React + TypeScript + Vite finance terminal (only /design has content)
+frontend/     React + TypeScript + Vite finance terminal (no live data yet)
 ops/          Python ops layer (retrieval, read-only MCP tools, approval queue, Kafka publisher)
-research/     Python order-flow placeholder
+research/     Result summaries from benchmark and replay files; order-flow placeholder
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Demo script, benchmark reports, runbook placeholders
+docs/         Demo script, benchmark reports, crash recovery runbook and drill
 .github/      CI workflow
 ```
 
@@ -137,7 +163,7 @@ Core (requires CMake ≥ 3.20 and a C++20 compiler):
 cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release
 cmake --build core/build
 ctest --test-dir core/build --output-on-failure
-./core/build/lob_core   # runs until Ctrl-C; writes its log to ./event-log
+./core/build/lob_core   # recovers from ./event-log and ./snapshots, then runs until Ctrl-C
 ```
 
 Frontend (requires Node 20 from 20.19, 22 from 22.13, or ≥ 24; dependencies not vendored):
@@ -150,9 +176,10 @@ npm run build   # typecheck + production build
 npm run dev     # Vite dev server; runs until Ctrl-C
 ```
 
-Ops (requires Python ≥ 3.11 with pytest; the tools use only the standard library):
+Ops and research (requires Python ≥ 3.11 with pytest; the tools use only the standard library):
 
 ```bash
+python3 -m pytest research
 cd ops
 python3 -m pytest
 ```
@@ -166,19 +193,20 @@ docker compose -f deploy/docker-compose.yml config --quiet   # checks the config
 
 ## Frontend routes
 
-This table is the plan. Today only `/design` has content; the other pages show `NO DATA`.
+This table is the plan. Today `/design` has content. `/` and `/book` are built, but they
+show `FEED NOT CONNECTED` until the server exists. The other pages show `NO DATA`.
 
 | Route | Purpose |
 |---|---|
-| `/` | Overview: status, throughput, p50/p99, mid/spread, recent trades |
-| `/book` | Live depth ladder, best bid/ask, queue visualisation |
+| `/` | Overview: core and feed status, best bid/ask, recent trades (latency pending: T28) |
+| `/book` | Depth ladder, best 20 levels per side; recent trades (no queue view: the planned API does not serve it) |
 | `/trade` | Order-entry simulator, fills and reject reasons |
 | `/replay` | Replay/backtest runs, hash comparison |
 | `/benchmarks` | Measured benchmark report with hardware/method |
 | `/ops` | LLM ops: incidents, retrieval, MCP results, HITL approvals |
 | `/design` | Architecture, decision log, failure modes |
 
-Frontend displays backend truth only: formatting ticks to decimals, stale
+Frontend displays backend truth only: prices as the backend sends them, stale
 indicators, sequence-gap resnapshot. No matching or P&L truth maths.
 
 ## Roadmap and cut lines
