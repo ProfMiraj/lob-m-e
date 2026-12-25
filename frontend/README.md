@@ -45,4 +45,10 @@ The login (T37, `src/session.ts` and `src/SignIn.tsx`, contract in `docs/ops-api
 
 `npm ci && npm run dev` · `npm test` (vitest, jsdom) · `npm run build`.
 
-`npm run dev` needs no Docker. It sends `/api` (without this prefix) and `/ws` to a core on `127.0.0.1:8080`, and `/ops-api` to an ops service on `127.0.0.1:8000` (`vite.config.ts`). `LOB_LISTEN` and `LOB_OPS_LISTEN` give other addresses. While one of them does not run, the pages say `NO CONNECTION TO THE SERVER` or `FEED NOT CONNECTED`, and the terminal shows `proxy error` lines. `run.py` in the root starts all parts, with `vite preview` on the production build.
+`npm run dev` needs no Docker. It sends each route to the part that answers it (`vite.config.ts`). `LOB_LISTEN` and `LOB_OPS_LISTEN` give other addresses than these:
+
+- To an ops service on `127.0.0.1:8000`, with the path unchanged: `/ops-api`, `/api/orders`, `/api/orders/{id}` and `/api/position`.
+- To a core on `127.0.0.1:8080`, without `/api`: `/api/health`, `/api/book/{symbol}`, `/api/trades`, `/api/metrics`, `/api/benchmarks` and `/api/replay`. `/ws` goes there too.
+- For each other path under `/api/`, for example `/api/events`, Vite answers with `index.html`. The core has no login, so it gets only this list.
+
+While one of them does not run, the pages say `NO CONNECTION TO THE SERVER` or `FEED NOT CONNECTED`, and the terminal shows `proxy error` lines. `run.py` in the root starts all parts, with `vite preview` on the production build.
