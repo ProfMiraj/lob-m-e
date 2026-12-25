@@ -33,7 +33,14 @@ Its Latency panel (T28, `src/latency.tsx`) shows p50, p99, p99.9, the maximum an
 
 `/benchmarks` (T24) shows `docs/benchmarks/summary.json` through `GET /api/benchmarks`: each run of Book A and Book B, and the report in its own words, with its method, the state of the machine and its limits. It computes no average. `research/benchmark_summary.py` writes that file.
 
-`/ops` (T24, T32) is the approval queue of the ops service. The token is in the memory of the page only, and it is gone when you leave the page. The page reads the queue only when you act, so the action on the screen does not change while you read it. While a step runs the page says `STEP RUNNING`, because one step can take 60 seconds. A decision carries the digest on the screen. If the service changed the title or the summary, the page shows the words of the proposer too. It warns when the events are of another order than the action.
+The login (T37, `src/session.ts` and `src/SignIn.tsx`, contract in `docs/ops-api.md`) is outside the pages, so it stays when the page changes. `/ops` uses it. `/trade` does not use it yet: its orders still go to the core without a login (#84).
+
+- The token is in the memory of the tab only, and it goes out only in the header `Authorization`. It is gone after `Log out` and after a reload.
+- The service says who has the token and which account this person has (`GET /ops-api/me`). The page keeps the token only after a 200.
+- A 401, or a 503 `auth_not_configured`, ends the login and empties `/ops`, as `Log out` does. A late answer to a request with an old token changes nothing for the next person.
+- When the service has no tokens, the page says so and asks for none.
+
+`/ops` (T24, T32) is the approval queue of the ops service. It needs the login. The page reads the queue only when you act, so the action on the screen does not change while you read it. While a step runs the page says `STEP RUNNING`, because one step can take 60 seconds. A decision carries the digest on the screen. If the service changed the title or the summary, the page shows the words of the proposer too. It warns when the events are of another order than the action.
 
 `npm ci && npm run dev` · `npm test` (vitest, jsdom) · `npm run build`.
 
