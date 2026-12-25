@@ -22,12 +22,17 @@ READS = [("GET", "/api/orders", None), ("GET", "/api/position", None)]
 ROUTES = COMMANDS + READS
 
 
-@pytest.fixture
-def api(core, audit):
+def with_an_order_each(core):
     """Order 1 is of account 3, which nobody has. Order 2 is of alice, order 3 of bob."""
     for account in (2, 9):
         core.answer("POST", "/orders", {}, json.dumps({**NEW, "account": account, "client_id": 1}).encode())
-    server = start(core, PEOPLE)
+    return start(core, PEOPLE)
+
+
+@pytest.fixture
+def api(core, audit, monkeypatch):
+    monkeypatch.setattr(service, "MAX_COMMANDS", 10_000)  # these tests send many: the limit has its own ones in test_limit.py
+    server = with_an_order_each(core)
     yield Client(server)
     server.shutdown()
     server.server_close()

@@ -2,7 +2,8 @@
 
 Contract: docs/ops-api.md. Standard library only. A person proves who they are with a token. The token's
 name is the actor, and its account is the only one that an order route uses. Without a configured token,
-every route but health is closed. One request for each connection, with limits on size, time and connections.
+every route but health is closed. One request for each connection, with limits on size, time, connections and the order
+commands of each person.
 
     LOB_OPS_DB=queue.sqlite3 LOB_OPS_TOKENS=alice:<token>:2,bob:<token> python -m lob_ops.service
 """
@@ -24,7 +25,7 @@ import threading
 import time
 import traceback
 import urllib.parse
-from collections import Counter
+from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
@@ -40,6 +41,7 @@ MAX_REQUEST = 128 * 1024  # request line, headers and body
 READ_SECONDS = 10.0  # for the whole request, not for each read
 WRITE_SECONDS = 10.0
 MAX_CONNECTIONS = 32
+MAX_COMMANDS = 10  # order commands of one person in any second: the core takes 50 of all people together
 LOG_SECONDS = 60  # between two lines about what a stranger can cause
 TEXT_LIMITS = {"title": 200, "summary": 4000, "query": 500}  # characters
 AUDIT_LIMIT = 200
@@ -190,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
             self._check(query, "GET")
             return 200, {"actor": actor, "account": self.server.people[actor][1]}
         if path in ("/api/orders", "/api/position") or _ORDER.fullmatch(path):
-            return self._order_route(path, query, self.server.people[actor][1])
+            return self._order_route(path, query, actor)
         if path == "/ops-api/audit":
             self._check("", "GET")
             return 200, {"records": tools.read_audit(self._limit(query))}
@@ -217,8 +219,9 @@ class Handler(BaseHTTPRequestHandler):
             queue.decide(pid, actor, body["approve"], body["digest"])
         return 200, queue.view(pid)
 
-    def _order_route(self, path: str, query: str, account: int | None) -> tuple[int, dict]:
+    def _order_route(self, path: str, query: str, actor: str) -> tuple[int, dict]:
         """The account comes only from the token, so a request that names one is refused."""
+        account = self.server.people[actor][1]
         order = _ORDER.fullmatch(path)
         self._check("", *(("PATCH", "DELETE") if order else ("GET", "POST") if path == "/api/orders" else ("GET",)))
         if account is None:
@@ -239,10 +242,13 @@ class Handler(BaseHTTPRequestHandler):
         core = self.server.core_url
         if self.command == "GET":
             return orders.read(core, path.removeprefix("/api"), account)
+        if order and not re.fullmatch(r"[0-9]{1,20}", order[1]):
+            raise _invalid("the order id must be a whole number")
+        if not self.server.take_command(actor):  # after each refusal that needs no core, and before the owner check
+            raise ApiError(429, "rate_limited", f"more than {MAX_COMMANDS} order commands in one second; nothing was sent; "
+                                                "send it again a second later")
         if self.command == "POST":
             return orders.new(core, account, fields)
-        if not re.fullmatch(r"[0-9]{1,20}", order[1]):
-            raise _invalid("the order id must be a whole number")
         if self.command == "PATCH":
             return orders.amend(core, account, int(order[1]), fields)
         return orders.cancel(core, account, int(order[1]), params[0][1])
@@ -331,6 +337,8 @@ class Server(socketserver.ThreadingTCPServer):
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._counts: Counter[str] = Counter()
         self._counts_lock, self._logged_at = threading.Lock(), time.monotonic()
+        self._commands = {name: deque(maxlen=MAX_COMMANDS) for name in people}  # the times of the last ones that passed
+        self._commands_lock = threading.Lock()
         super().__init__(address, Handler)  # last: it calls server_close if the address is in use
 
     def process_request(self, request: Any, client_address: Any) -> None:
@@ -355,6 +363,15 @@ class Server(socketserver.ThreadingTCPServer):
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         self.count(f"connection(s) that ended with {type(sys.exc_info()[1]).__name__}")
+
+    def take_command(self, actor: str) -> bool:
+        """False: MAX_COMMANDS of this person passed less than a second ago. Then this one does not count, and must not go out."""
+        with self._commands_lock:
+            now, times = time.monotonic(), self._commands[actor]
+            if len(times) == MAX_COMMANDS and now - times[0] < 1:
+                return False
+            times.append(now)  # and the oldest one goes
+            return True
 
     def count(self, what: str) -> None:
         """For what a stranger can cause: a log line for each one would let them fill the disk."""

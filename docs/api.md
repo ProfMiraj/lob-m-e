@@ -48,7 +48,9 @@ microseconds, which are different in each run.
   `PATCH` and `DELETE /orders/{id}`), all clients together, because each one adds to the event log.
   A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is
   used, nothing reaches the core, and the same `client_id` can go again a second later. Reads have no
-  such limit.
+  such limit. The order routes of the ops service have one more limit before this one: 10 order
+  commands in any second for each person (`docs/ops-api.md`). Its 429 has the same code and another
+  message. The pages do not use these routes before #84 (T37).
 - **Limit on open orders.** The whole core holds at most 100,000 open orders, because each one stays in
   memory. Over the limit, a new `gtc` limit order gets 503 `too_many_open_orders`, also one that could
   fill at once. The limit acts before the gateway: no sequence is used, nothing reaches the core, and
@@ -59,7 +61,9 @@ microseconds, which are different in each run.
 - **One client can use up the limits.** The limits on order commands, on open orders and on connections
   (section Server) are for all clients together, because the core has no login that tells the clients
   apart. So one client can take them from all others: the open orders in about 33 minutes, for example.
-  This demo accepts that.
+  On the order routes of the ops service, one person sends at most 10 order commands in any second. So
+  there, it takes five people at full speed to use up the 50, and one person needs about 2.8 hours to fill
+  the list of open orders. This demo accepts that.
 - **Not in core.** `/ops-api/*` belongs to the ops service (`docs/ops-api.md`).
 
 ## Server
@@ -163,7 +167,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 413 | `body_too_large` | The body is over 4096 bytes. The answer does not wait for the body. |
 | 417 | `expectation_failed` | The request has an `Expect` header. |
 | 422 | the core's reason | The core rejected the command: `risk_limit`, `price_collar`, `already_terminal`, `market_halted`, `unsupported_time_in_force`, `invalid_quantity`, `invalid_state`. The command was sequenced and logged. |
-| 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. |
+| 429 | `rate_limited` | More than 50 order commands in this second, all clients together. Nothing reached the gateway or the core. Send the same command again a second later. On the order routes of the ops service, the same code also comes for more than 10 in one second from one person (`docs/ops-api.md`). |
 | 429 | `rate_limited` | On `POST /replay`: the last replay ended too short a time ago. The message says how many seconds are left. |
 | 431 | `headers_too_large` | The request line and the headers are over 8192 bytes, or there are more than 64 headers. |
 | 500 | `internal_error` | A fault in the API. The message is fixed. |
@@ -179,8 +183,8 @@ Rules for every client, the ops service included (from the security review of T3
 
 1. **No admin or override path.** The ops HITL executor submits approved actions as a normal
    client, through these routes and the same gateway and core checks. The order routes of the ops
-   service do the same. They add a login and an owner check, which the core does not have. No route,
-   field or header skips a check.
+   service do the same. They add a login, an owner check and a limit for each person, which the core
+   does not have. No route, field or header skips a check.
 2. **Unknown command keys are refused.** Every order command (`POST /orders`,
    `PATCH /orders/{id}`, `DELETE /orders/{id}`) refuses a field or a query parameter it does not
    list, with `unknown_field`.

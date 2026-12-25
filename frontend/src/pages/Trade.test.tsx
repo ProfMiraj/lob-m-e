@@ -439,6 +439,16 @@ describe('/trade: a command that the core did not take can be sent again', () =>
   });
 });
 
+it('/trade shows the limit for each person in the words of the ops service, and offers Send again', async () => {
+  const message = 'more than 10 order commands in one second; nothing was sent; send it again a second later';
+  await useAccount();
+  backend.routes[NEW] = [429, { error: 'rate_limited', message }];
+  await sendOrder();
+  expect(rows(REJECTS)[0].slice(1, 4)).toEqual(['NOT TAKEN', 'rate_limited', message]);
+  expect(last().textContent).toContain(`NOT TAKEN · rate_limited · ${message}`);
+  expect(screen.getByRole('button', { name: 'Send again' }).getAttribute('aria-disabled')).not.toBe('true');
+});
+
 it('/trade offers no Send again for another 429', async () => {
   await useAccount();
   backend.routes[NEW] = [429, { error: 'maintenance', message: 'later' }];

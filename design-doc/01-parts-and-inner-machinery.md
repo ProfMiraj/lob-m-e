@@ -92,7 +92,7 @@ Acronyms: GTC Good Till Cancelled, IOC Immediate Or Cancel, FOK Fill Or Kill, ST
 
 ### 4.6 Python research/ops layer
 - Feed/order-flow generation, replay/backtest driver, strategy simulation, benchmark harness support, analysis notebooks/scripts.
-- Order routes for people (T36): a token gives the person, the person has one account, and before each cancel and amend the service checks that the order is an open order of this account. The service is an edge: it makes no risk decision and no matching decision, and the core decides those. Contract: `docs/ops-api.md`.
+- Order routes for people (T36): a token gives the person, the person has one account, and before each cancel and amend the service checks that the order is an open order of this account. Each person can send at most 10 order commands in any second (T38). The service is an edge: it makes no risk decision and no matching decision, and the core decides those. Contract: `docs/ops-api.md`.
 - Never in matching path.
 
 ### 4.7 LLM operations layer (edges only)
