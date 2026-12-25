@@ -134,18 +134,17 @@ On the screen: three JSON lines. The first one has `"event":"recovered","records
 Leave it running. In terminal B:
 
 ```bash
-curl -s http://127.0.0.1:8080/metrics -o ../event-log/core.prom
-grep -E '^lob_(ring_depth|receipt_to_report)' ../event-log/core.prom
-python3 -m lob_ops.health --metrics ../event-log/core.prom
+curl -s http://127.0.0.1:8080/metrics | grep -E '^lob_(ring_depth|receipt_to_report)'
+LOB_CORE_URL=http://127.0.0.1:8080 python3 -m lob_ops.health
 ```
 
 On the screen: `lob_ring_depth 0`, the latency quantiles with the value `NaN` and a count of 0. Then one JSON line with `"ok": true`, `"overload": false` and `"stale": false`.
 
-> "The engine gives its metrics as text, and the health check reads them. Nobody sent an order yet, so there is no latency to show, and it says so. It does not show a sample number."
+> "The engine gives its metrics as text, and the health check asks for them over HTTP. Nobody sent an order yet, so there is no latency to show, and it says so. It does not show a sample number."
 
-Go back to terminal A and press Ctrl-C. On the screen: a line with `"event":"stopped"` and `"last_order_id":0`. In terminal B, wait 10 seconds and run only the last command again. Now it says `"stale": true`.
+Go back to terminal A and press Ctrl-C. On the screen: a line with `"event":"stopped"` and `"last_order_id":0`. In terminal B, run only the last command again. Now it says `"ok": false` and `"stale": true`, and the `"error"` ends with `Connection refused`.
 
-> "The process is gone, so its numbers are old, and the check says so."
+> "The process is gone, so the check has nothing to judge. It says so, and it never calls that healthy."
 
 ### 8. Kill the engine and recover (terminal A)
 
