@@ -166,12 +166,19 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 ### 11. Show the human approval rule (terminal B)
 
 ```bash
-python3 -m pytest -v tests/test_hitl.py -k "end_to_end or bypass"
+python3 -m pytest -v tests/test_end_to_end.py
 ```
 
-On the screen: `test_end_to_end_approval PASSED` and `test_approval_cannot_bypass_backend_risk_checks PASSED`.
+On the screen: 7 tests, then `7 passed`. Point at these four:
 
-> "A proposed action runs only after a human approves it. Then it goes in as a normal command, so the risk checks still apply. This test uses a stand-in for the gateway, because the server is not built."
+- `test_unapproved_proposal_cannot_execute`
+- `test_approval_cannot_bypass_backend_risk_checks`
+- `test_audit_shows_actor_proposal_approval_result`
+- `test_a_kill_during_the_send_never_sends_again`
+
+> "Each test starts the real approval service and talks to it over HTTP. A proposed action runs only after a second person approves it. Then it goes in as a normal command, so the risk checks still apply. If the service is killed in the middle of a send, it never sends the action again: it says that the result is not known."
+
+> "The core in these tests is a stand-in, because the server of the real core is not built."
 
 ### 12. Search the documents (terminal B)
 
@@ -197,7 +204,7 @@ docker compose -f deploy/docker-compose.yml down
 
 On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy.
 
-> "This is the shape of the deployment. The core and ops containers are placeholders: the engine does not run in them yet. No cloud machine runs this today."
+> "This is the shape of the deployment. The core container is a placeholder: the engine does not run in it yet. The ops container runs the approval service, and it is closed because no person has a token. No cloud machine runs this today."
 
 ### 14. Close with the numbers and the limits
 
@@ -221,6 +228,7 @@ None of this works on `main` today. The list covers this script and the [README]
 |---|---|
 | PR #62, metrics | Step 7: show the metrics and the health state. |
 | PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Remove "no server" in this script and in the README. |
-| Issues #24 and #32, trade page and approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
+| Issue #24, the trade page, and issue #32, the approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
+| The test of the approval service against the real core | Step 11 and the README: remove "stand-in core". |
 
 The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.

@@ -36,7 +36,8 @@ again with the address, undefined-behaviour and thread sanitizers.
 | A market data client detects a gap, and is correct again after a new snapshot | `core/tests/test_market_data.cpp` |
 | The pages `/` and `/book` mark old data as not live, and `/book` asks for a new snapshot after a gap (tested with a stand-in server) | `frontend/src/pages/Overview.test.tsx`, `Book.test.tsx` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
-| An action needs a human approval and still meets the risk checks (tested with a stand-in gateway) | `ops/tests/test_hitl.py` |
+| Over HTTP, an action runs only after a second person approves it, it still meets the risk checks, and the audit log names the actor, the proposal, the approval and the result (tested with a stand-in core) | `ops/tests/test_end_to_end.py` |
+| The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
 | The Kafka copy catches up from the log after an outage | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
@@ -80,8 +81,9 @@ values above. The decision rule and the limits are in the
 | The HTTP and WebSocket server. So no order can reach a running `lob_core`, and the web pages have no live data | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17), [#23](https://github.com/ProfMiraj/lob-m-e/issues/23), [#24](https://github.com/ProfMiraj/lob-m-e/issues/24) |
 | A gateway that continues after a restart: today it starts at sequence 1 and forgets the earlier client order ids. A lock against a second process on the same log | - |
 | Metrics and structured logs of the core | [#28](https://github.com/ProfMiraj/lob-m-e/issues/28) |
-| The engine and the ops service in their containers: both images are placeholders | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) for the engine |
-| The approval page | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
+| The engine in its container: the image is a placeholder | [#17](https://github.com/ProfMiraj/lob-m-e/issues/17) |
+| The approval page, and a test of the approval service against a running `lob_core` | [#32](https://github.com/ProfMiraj/lob-m-e/issues/32) |
+| A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
 
@@ -146,10 +148,10 @@ with audit identity. Symbol-sharded by design; week one implements one shard.
 design-doc/   Locked design + project management / ticket breakdown
 core/         C++20 matching engine (CMake, headers, tests, benchmark harness)
 frontend/     React + TypeScript + Vite finance terminal (no live data yet)
-ops/          Python ops layer (retrieval, read-only MCP tools, approval queue, Kafka publisher)
+ops/          Python ops layer (retrieval, read-only MCP tools, approval service, Kafka publisher)
 research/     Result summaries from benchmark and replay files; order-flow placeholder
 deploy/       Docker Compose + Caddy + .env.example (Kafka optional profile)
-docs/         Demo script, benchmark reports, crash recovery runbook and drill
+docs/         Demo script, approval service contract, benchmark reports, crash recovery runbook and drill
 .github/      CI workflow
 ```
 
@@ -184,8 +186,8 @@ cd ops
 python3 -m pytest
 ```
 
-Containers (requires Docker Compose ≥ 2.17; the core and ops images are
-placeholders). How to start, stop, back up and add Kafka: [`deploy/README.md`](deploy/README.md).
+Containers (requires Docker Compose ≥ 2.17; the core image is a placeholder). How to
+start, stop, back up, open the approval queue and add Kafka: [`deploy/README.md`](deploy/README.md).
 
 ```bash
 docker compose -f deploy/docker-compose.yml config --quiet   # checks the config only
