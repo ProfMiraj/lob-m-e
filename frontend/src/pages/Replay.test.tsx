@@ -157,12 +157,22 @@ describe('/replay: running', () => {
     expect(verdict().textContent).toBe('RUN 1 · MATCH');
   });
 
-  it('shows a refusal in the words of the core', async () => {
+  it.each([
+    [409, 'replay_running', 'one replay runs at a time'], [503, 'stopping', 'the core stops'],
+  ])('shows a refusal in the words of the core: %s %s', async (status, error, message) => {
     await open([RUN]);
-    backend.routes['POST /api/replay'] = [409, { error: 'replay_running', message: 'one replay runs at a time' }];
+    backend.routes['POST /api/replay'] = [status, { error, message }];
     fireEvent.click(button('Run replay'));
     await wait();
-    expect(screen.getByRole('alert').textContent).toBe('replay_running · one replay runs at a time');
+    expect(screen.getByRole('alert').textContent).toBe(`${error} · ${message}`);
+  });
+
+  it('a 503 from the proxy: the result is not known', async () => {
+    await open([RUN]);
+    backend.routes['POST /api/replay'] = [503, ''];
+    fireEvent.click(button('Run replay'));
+    await wait();
+    expect(screen.getByRole('alert').textContent).toContain('HTTP 503 · RESULT NOT KNOWN');
   });
 
   it('says that the result is not known when no answer comes, and can read the runs again', async () => {

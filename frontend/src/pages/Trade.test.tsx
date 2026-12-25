@@ -13,6 +13,7 @@ const COLLAR = [422, {
 }] as [number, unknown];
 const TICK = [400, { error: 'invalid_tick', message: 'rejected by the gateway; no sequence was used' }] as [number, unknown];
 const OVERLOAD = [503, { error: 'overload', message: 'the ring is full' }] as [number, unknown];
+const FULL = [503, { error: 'too_many_open_orders', message: 'the core holds 100000 open orders' }] as [number, unknown];
 const LIMITED = [429, { error: 'rate_limited', message: 'too many order commands' }] as [number, unknown];
 const TIMEOUT = [504, { error: 'report_timeout', message: 'no report within 2 seconds', sequence: 6 }] as [number, unknown];
 
@@ -222,6 +223,16 @@ describe('/trade: working orders are what GET /orders says', () => {
     expect(rows(WORKING)).toEqual([['NO WORKING ORDERS']]);
   });
 
+  it.each([[true, true], [false, false], [undefined, false]])('more: %s in the answer: says that the list is not complete: %s', async (more, says) => {
+    const NOTE = 'THIS LIST IS NOT COMPLETE. IT HAS ONLY THE NEWEST 2 ORDERS OF THE ACCOUNT.';
+    backend.routes[ORDERS] = [200, { account: 7, orders: [ORDER, { ...ORDER, order_id: 5 }], more }];
+    await useAccount();
+    expect(rows(WORKING).map((r) => r[0])).toEqual([...(says ? [NOTE] : []), '4', '5']);
+    setOrders(ORDER); // the next answer has them all
+    await wait(2000);
+    expect(rows(WORKING).map((r) => r[0])).toEqual(['4']);
+  });
+
   it('drops an answer that was asked for before a command', async () => {
     await useAccount();
     let late = (_: [number, unknown]) => {};
@@ -410,7 +421,10 @@ describe('/trade: one gesture sends at most one command, also when the core answ
 });
 
 describe('/trade: a command that the core did not take can be sent again', () => {
-  it.each([['overload', OVERLOAD], ['rate_limited', LIMITED]])('%s: the same command with the same client id', async (reason, reply) => {
+  it.each([
+    ['overload', OVERLOAD], ['rate_limited', LIMITED], ['too_many_open_orders', FULL],
+    ['a_new_code', [503, { error: 'a_new_code', message: 'later' }] as [number, unknown]],
+  ])('%s: the same command with the same client id', async (reason, reply) => {
     await useAccount();
     backend.routes[NEW] = reply;
     const clientId = field('Client id').value;
@@ -425,12 +439,11 @@ describe('/trade: a command that the core did not take can be sent again', () =>
   });
 });
 
-// Only overload and rate_limited prove that nothing reached the core.
-it.each([[503, 'RESULT NOT KNOWN'], [429, 'REJECTED']])('/trade offers no Send again for another %s', async (status, label) => {
+it('/trade offers no Send again for another 429', async () => {
   await useAccount();
-  backend.routes[NEW] = [status, { error: 'maintenance', message: 'later' }];
+  backend.routes[NEW] = [429, { error: 'maintenance', message: 'later' }];
   await sendOrder();
-  expect(rows(REJECTS)[0].slice(1, 3)).toEqual([label, 'maintenance']);
+  expect(rows(REJECTS)[0].slice(1, 3)).toEqual(['REJECTED', 'maintenance']);
   expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull();
 });
 
@@ -472,7 +485,8 @@ describe('/trade: a result that is not known', () => {
     ['504 report_timeout', TIMEOUT, 'report_timeout'],
     ['500 internal_error', [500, { error: 'internal_error', message: 'internal error' }] as [number, unknown], 'internal_error'],
     ['502 from the proxy', [502, 'bad gateway'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 502'],
-    ['503 that is not overload', [503, 'unavailable'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 503'],
+    ['503 from the proxy', [503, 'unavailable'] as [number, unknown], 'NO CONNECTION TO THE SERVER, HTTP 503'],
+    ['503 without an error code', [503, { message: 'x' }] as [number, unknown], 'UNREADABLE ANSWER, HTTP 503'],
     ['200 without reports', [200, '<!doctype html>'] as [number, unknown], 'UNREADABLE ANSWER, HTTP 200'],
     ['no answer', NEVER, 'NO ANSWER'],
   ])('%s: says so, offers no retry, keeps the client id and reads the orders', async (_, reply, reason) => {

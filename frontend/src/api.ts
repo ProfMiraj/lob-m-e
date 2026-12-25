@@ -24,8 +24,10 @@ export async function request(method: string, path: string, { json, token, timeo
   }
 }
 
-// The backend said no, in the error form of the contract. Any other failure leaves the result of a command open.
-export const refused = ({ status, body }: Answer) => status >= 400 && status < 500 && typeof body?.error === 'string';
+// The backend said no, in the error form of the contract, and did nothing. A 503 without an error code comes from the
+// proxy. That one, and any other failure, leaves the result of a command open.
+export const refused = ({ status, body }: Answer) =>
+  ((status >= 400 && status < 500) || status === 503) && typeof body?.error === 'string';
 
 // Why there is no data: the backend's own words if it gave any.
 export function problem(answer?: Answer): string {

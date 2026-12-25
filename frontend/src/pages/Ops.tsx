@@ -187,15 +187,13 @@ export default function Ops() {
     setStep({ text: 'STEP RUNNING. THIS CAN TAKE 60 SECONDS.', ok: true });
     const answer = await request('POST', `/ops-api${path}`, { token, json, timeout: POST_TIMEOUT_MS });
     const done = (answer.status === 200 || answer.status === 201) && answer.body !== null;
-    // The service gives a 503 with an error code only before it does anything.
-    const notDone = refused(answer) || (answer.status === 503 && typeof answer.body?.error === 'string');
     if (done) {
       const { proposal, result } = answer.body as { proposal?: Proposal; result?: Outcome | null }; // proposal: of execute
       const { id, state } = proposal ?? (answer.body as Proposal);
       setStep({ text: [id, state, words(result)].filter(Boolean).map(cell).join(' · '), ok: !result || ran(result) });
     } else {
       setStep({ text: '', ok: true });
-      setNote(problem(answer) + (notDone ? ''
+      setNote(problem(answer) + (refused(answer) ? ''
         : ' · RESULT NOT KNOWN. THE STEP MAY HAVE RUN: READ THE PROPOSAL AND THE AUDIT LOG BEFORE YOU REPEAT IT.'));
     }
     await load();

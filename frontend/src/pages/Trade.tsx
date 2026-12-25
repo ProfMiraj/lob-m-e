@@ -56,7 +56,7 @@ function rejectRows(r: Result): (string | number | undefined)[][] {
 }
 
 export default function Trade() {
-  const { symbol, account, clientId, orders, current, cause, pending, results } = useSyncExternalStore(desk.subscribe, desk.getView);
+  const { symbol, account, clientId, orders, more, current, cause, pending, results } = useSyncExternalStore(desk.subscribe, desk.getView);
   const [type, setType] = useState('limit');
   const [amending, setAmending] = useState<number>();
   const busy = pending !== undefined;
@@ -178,7 +178,14 @@ export default function Trade() {
           </Panel>
         </form>
         <Panel title="Working orders" wide cols={['Order', 'Client id', 'Side', 'Price', 'Total qty', 'Remaining', 'Actions']} pending={cause}>
-          {orders?.length === 0 ? <tr><td colSpan={7} className="stale">NO WORKING ORDERS</td></tr> : orders?.map(working)}
+          {orders && (
+            <>
+              {more && (
+                <tr><td colSpan={7} className="text warn">{`THIS LIST IS NOT COMPLETE. IT HAS ONLY THE NEWEST ${orders.length} ORDERS OF THE ACCOUNT.`}</td></tr>
+              )}
+              {orders.length === 0 ? <tr><td colSpan={7} className="stale">NO WORKING ORDERS</td></tr> : orders.map(working)}
+            </>
+          )}
         </Panel>
         <Panel title="Fills of this page's commands" wide cols={['Sequence', 'Order', 'Price', 'Qty', 'Remaining']}>
           {fills.length > 0 ? fills : <tr><td colSpan={5} className="stale">NO FILLS</td></tr>}

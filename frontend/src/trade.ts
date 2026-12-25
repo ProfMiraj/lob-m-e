@@ -18,6 +18,7 @@ type View = {
   account?: number;
   clientId: string; // of the next new order
   orders?: Order[];
+  more: boolean; // the account has more orders than the core puts in one answer
   current: boolean; // false: the orders can have changed since they were read
   cause: string; // why there are no current orders
   pending?: Command;
@@ -28,10 +29,10 @@ const READ_MS = 2000;
 const READ_TIMEOUT_MS = 3000;
 const KEPT = 100; // results, and each older one that is not known
 
-function outcome({ status, body }: Answer, reports: Report[]): Outcome {
-  if (status === 200 && reports.length > 0) return 'done';
-  if ((status === 503 && body?.error === 'overload') || (status === 429 && body?.error === 'rate_limited')) return 'retry';
-  return refused({ status, body }) ? 'rejected' : 'unknown';
+function outcome(answer: Answer, reports: Report[]): Outcome {
+  if (answer.status === 200 && reports.length > 0) return 'done';
+  if (!refused(answer)) return 'unknown';
+  return answer.status === 503 || answer.body?.error === 'rate_limited' ? 'retry' : 'rejected';
 }
 
 // The core has the client id of this order now. It keeps the id of an order that it rejects too. A refusal by the
@@ -50,7 +51,7 @@ class Desk {
   private timer?: ReturnType<typeof setTimeout>;
   private lastId = Date.now(); // not read from the form, where any text can stand
   private view: View = {
-    symbol: 'DEMO', clientId: String(this.lastId), current: false, cause: 'SET AN ACCOUNT', results: [],
+    symbol: 'DEMO', clientId: String(this.lastId), more: false, current: false, cause: 'SET AN ACCOUNT', results: [],
   };
 
   // For useSyncExternalStore: the orders are read while the page is open.
@@ -113,7 +114,9 @@ class Desk {
     const answer = await request('GET', `/api/orders?account=${this.view.account}`, { timeout: READ_TIMEOUT_MS });
     if (n !== this.reads) return;
     const orders = answer.status === 200 ? answer.body?.orders : undefined;
-    this.set(Array.isArray(orders) && orders.every(isObject) ? { orders: orders as Order[], current: true } : { current: false, cause: problem(answer) });
+    this.set(Array.isArray(orders) && orders.every(isObject)
+      ? { orders: orders as Order[], more: answer.body?.more === true, current: true }
+      : { current: false, cause: problem(answer) });
     this.timer = setTimeout(() => this.read(), READ_MS);
   }
 
