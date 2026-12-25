@@ -80,7 +80,7 @@ def ask(method: str, base_url: str, path: str, seconds: float, max_bytes: int) -
     """The status and the body. Raises OSError or HTTPException. seconds: for the connection, and again for the answer."""
     url = urllib.parse.urlsplit(base_url)
     kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    conn = kind(url.hostname, url.port, timeout=seconds)
+    conn = kind(url.hostname, url.port or kind.default_port, timeout=seconds)
     conn.response_class = _Answer
     try:
         conn.request(method, url.path.rstrip("/") + path)

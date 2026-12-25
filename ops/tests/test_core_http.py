@@ -77,6 +77,22 @@ def test_a_deep_answer_is_not_used(serve):
     assert tools.HttpBackend(core(20)).events(order_id=1) and CoreGateway(core(20)).submit(CANCEL)["status"] == "accepted"
 
 
+@pytest.mark.parametrize("url, address", [
+    ("http://core", ("core", 80)), ("https://core", ("core", 443)), ("http://core:8080", ("core", 8080)),
+    ("http://[fd00::5:9000]", ("fd00::5:9000", 80)), ("https://[::1]", ("::1", 443)), ("http://[::1]:8080", ("::1", 8080)),
+])
+def test_the_connection_goes_to_the_address_of_the_url(monkeypatch, url, address):
+    """Without a port, http.client takes the last part of an IPv6 address for one."""
+    seen = []
+
+    def connect(where, *args):
+        seen.append(where)
+        raise ConnectionRefusedError
+    monkeypatch.setattr(http.client.socket, "create_connection", connect)
+    assert CoreGateway(url).submit(CANCEL)["reason"] == "ConnectionRefusedError"
+    assert seen == [address]
+
+
 def test_no_proxy_is_used(serve, monkeypatch):
     proxy, got = serve(answer(json.dumps({"events": [], **CANCELLED}).encode()))
     core, _ = serve(answer(b""))
