@@ -59,6 +59,8 @@ AMEND = {"symbol": "DEMO", "account": 3, "price": "1.01", "quantity": 4}
     ("POST", "/orders", {}, ORDER, "duplicate_client_order_id", GATEWAY),
     ("PATCH", "/orders/1", {}, {**AMEND, "side": "buy"}, "unknown_field", "accepted fields: symbol, account, price, quantity"),
     ("PATCH", "/orders/1", {}, {"symbol": "DEMO", "account": 3, "quantity": 4}, "missing_field", "missing field: price"),
+    ("PATCH", "/orders/1", {}, {**AMEND, "quantity": 4.0}, "invalid_number",
+     "numbers must be integers from -9007199254740991 to 9007199254740991"),
     ("PATCH", "/orders/x", {}, AMEND, "invalid_value", "the order id must be an integer from 0 to 9007199254740991"),
     ("GET", "/orders", {}, None, "missing_field", "missing query parameter: account"),
     ("GET", "/position", {"account": "3", "symbol": "DEMO"}, None, "unknown_field", "accepted query parameters: account"),

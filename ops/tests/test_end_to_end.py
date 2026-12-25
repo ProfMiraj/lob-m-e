@@ -30,6 +30,7 @@ OPS = Path(__file__).resolve().parents[1]
 REAL_CORE = os.environ.get("LOB_TEST_CORE_URL")
 TOKENS = {"alice": "alice-" + "7" * 32, "bob": "bob-" + "8" * 32}
 ACCOUNT = 4032
+ACCOUNTS = {"alice": ACCOUNT, "bob": ACCOUNT + 2}
 client_ids = itertools.count(int(time.time() * 1000))  # new ones for each run: a real core remembers them
 
 
@@ -49,7 +50,7 @@ class Service:
         self.audit_file = tmp_path / "audit.log"
         self.env = {"PATH": os.environ["PATH"], "LOB_OPS_LISTEN": "127.0.0.1:0", "LOB_CORE_URL": core_url,
                     "LOB_OPS_DB": str(tmp_path / "queue.sqlite3"), "LOB_OPS_AUDIT_LOG": str(self.audit_file),
-                    "LOB_OPS_TOKENS": ",".join(f"{name}:{token}" for name, token in TOKENS.items())}
+                    "LOB_OPS_TOKENS": ",".join(f"{name}:{token}:{ACCOUNTS[name]}" for name, token in TOKENS.items())}
         self.process = None
 
     def start(self, *command):
@@ -134,7 +135,7 @@ def is_working(core_url, order_id):
 @pytest.mark.skipif(not REAL_CORE, reason="compares the stand-in with a real core")
 def test_the_stand_in_answers_as_the_real_core(core_url):
     body = order(account=ACCOUNT + 1)
-    bad = [order(account=10_000), order(symbol="OTHER"), order(override=1), {"symbol": "DEMO"}, body]
+    bad = [order(account=10_000), order(symbol="OTHER"), order(override=1), {"symbol": "DEMO"}, order(quantity=1.0), body]
 
     def life(url):
         """The answers about one order, from its start to a second cancel. Numbers count from its own first ones."""
@@ -160,7 +161,8 @@ def test_the_stand_in_answers_as_the_real_core(core_url):
                  ("PATCH", amend, {**change, "account": 10_000}), ("PATCH", "/orders/x", change),
                  ("GET", orders), ("GET", f"/position?account={ACCOUNT + 1}"), ("GET", "/position"), ("GET", "/orders"),
                  ("GET", "/orders?account=10000"), ("GET", "/position?account=2&symbol=DEMO"), ("DELETE", cancel + "10000"),
-                 ("DELETE", f"/orders/{order_id}?symbol=DEMO"), ("DELETE", "/orders/x?symbol=DEMO&account=1"),
+                 ("DELETE", f"/orders/{order_id}?symbol=DEMO"), ("DELETE", f"/orders/{order_id}?symbol=&account=1"),
+                 ("DELETE", "/orders/x?symbol=DEMO&account=1"),
                  ("DELETE", cancel + "2"),  # of another account: no report
                  ("DELETE", cancel + str(ACCOUNT + 1)), ("DELETE", f"/orders/{order_id + 1000}?symbol=DEMO&account=1"),
                  ("PATCH", amend, change), ("PATCH", f"/orders/{order_id + 1000}", change),
@@ -177,6 +179,32 @@ def test_the_stand_in_answers_as_the_real_core(core_url):
             assert real == ours
     finally:
         stand_in.close()
+
+
+def test_each_person_can_change_only_their_own_orders(service, core_url):
+    def ask(who, method, path, **fields):
+        return request(method, service.url.replace("/ops-api", "/api") + path, fields or None, TOKENS[who])
+
+    def listed(who):
+        return {o["order_id"]: (o["price"], o["quantity"]) for o in ask(who, "GET", "/orders")[1]["orders"]}
+
+    fields = {k: v for k, v in order().items() if k != "account"}
+    assert ask("alice", "POST", "/orders", **{**fields, "quantity": 1.0})[1]["error"] == "invalid_number"
+    status, answer = ask("alice", "POST", "/orders", **fields)
+    assert status == 200 and answer["reports"][0]["kind"] == "accepted" and answer["reports"][0]["account"] == ACCOUNT
+    order_id = answer["reports"][0]["order_id"]
+    amend, cancel = {"symbol": "DEMO", "price": "1.01", "quantity": 2}, f"/orders/{order_id}?symbol=DEMO"
+    refused = (404, {"error": "unknown_order", "message": "you have no open order with this id"})
+    assert ask("bob", "PATCH", f"/orders/{order_id}", **amend) == ask("bob", "DELETE", cancel) == refused
+    assert order_id not in listed("bob") and listed("alice")[order_id] == ("1.00", 1)
+    assert ask("alice", "PATCH", f"/orders/{order_id}", **amend)[1]["reports"][0]["kind"] == "amended"
+    assert listed("alice")[order_id] == ("1.01", 2)
+    assert ask("alice", "DELETE", cancel)[1]["reports"][0]["kind"] == "cancelled" and order_id not in listed("alice")
+    assert ask("alice", "DELETE", cancel) == refused
+    for who, account in ACCOUNTS.items():
+        assert ask(who, "GET", "/position") == (200, {"account": account, "position": 0})
+        assert service(who, "GET", "/me") == (200, {"actor": who, "account": account})
+    assert service.stop() == 0 and not [t for t in TOKENS.values() if t in service.stderr]
 
 
 def test_unapproved_proposal_cannot_execute(service, core_url):

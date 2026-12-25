@@ -5,6 +5,7 @@ position of an account, and the events of one order. It is not a matching engine
 is 0. `fault` makes the next commands go wrong, and `read_fault` the next reads.
 test_the_stand_in_answers_as_the_real_core (test_end_to_end.py) compares it with a real lob_core.
 """
+import contextlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +32,8 @@ def answer(body, status=200, **headers):
 
 def refusal(what, accepted, given):
     """The answer to a command that never reaches the core, or None."""
+    if any(isinstance(value, float) for value in given.values()):
+        return error("invalid_number", "numbers must be integers from -9007199254740991 to 9007199254740991")
     if set(given) - set(accepted):
         return error("unknown_field", f"accepted {what}s: " + ", ".join(accepted))
     for name in accepted:
@@ -66,11 +69,12 @@ class StandInCore:
                 if isinstance(fault, bytes):
                     self.wfile.write(fault)
                     return
-                status, answer = fault or core.answer(self.command, path, dict(parse_qsl(query)), body)
+                status, answer = fault or core.answer(self.command, path, dict(parse_qsl(query, keep_blank_values=True)), body)
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
-                self.wfile.write(answer)
+                with contextlib.suppress(OSError):  # the client did not wait for it
+                    self.wfile.write(answer)
 
             do_GET = do_POST = do_PATCH = do_DELETE = handle_any
 

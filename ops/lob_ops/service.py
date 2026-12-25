@@ -49,6 +49,7 @@ _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{32,}")
 _ACCOUNT = re.compile(r"0*([0-9]{1,4})")
 _BEARER = re.compile(r"(?i:bearer) +(\S+)")
 _PROPOSAL = re.compile(r"/ops-api/proposals/([^/]+)/(edit|decision|execute)")
+_ORDER = re.compile(r"/api/orders/([^/]+)")
 
 
 def parse_tokens(setting: str) -> dict[str, tuple[bytes, int | None]]:
@@ -115,11 +116,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error(_invalid("the request is not valid HTTP"))
 
     def do_GET(self) -> None:
-        self._unread = (self.headers.get_all("Content-Length") not in (None, ["0"]) or "Transfer-Encoding" in self.headers)
+        self._unread = self.headers.get_all("Content-Length") not in (None, ["0"]) or "Transfer-Encoding" in self.headers
         self._answer()
 
     def do_POST(self) -> None:
         self._answer()
+
+    do_DELETE, do_PATCH = do_GET, do_POST
 
     def _answer(self) -> None:
         try:
@@ -185,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/ops-api/me":
             self._check(query, "GET")
             return 200, {"actor": actor, "account": self.server.people[actor][1]}
-        if path in ("/api/orders", "/api/position"):
+        if path in ("/api/orders", "/api/position") or _ORDER.fullmatch(path):
             return self._order_route(path, query, self.server.people[actor][1])
         if path == "/ops-api/audit":
             self._check("", "GET")
@@ -215,20 +218,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def _order_route(self, path: str, query: str, account: int | None) -> tuple[int, dict]:
         """The account comes only from the token, so a request that names one is refused."""
-        self._check("", *(("GET", "POST") if path == "/api/orders" else ("GET",)))
+        order = _ORDER.fullmatch(path)
+        self._check("", *(("PATCH", "DELETE") if order else ("GET", "POST") if path == "/api/orders" else ("GET",)))
         if account is None:
             raise ApiError(403, "no_account", "this person has no account, so no orders and no position")
-        fields = self._object(orders.MAX_BODY) if self.command == "POST" else {}
+        fields = self._object(orders.MAX_BODY) if self.command in ("POST", "PATCH") else {}
         params = urllib.parse.parse_qsl(query, keep_blank_values=True)
         if "account" in fields or "account" in dict(params):
             raise ApiError(400, "unknown_field", "the account comes from the token, so a request must not name one")
-        if query:
+        if self.command == "DELETE":
+            if self._unread:
+                raise _invalid("a DELETE has no body")
+            if [name for name, _ in params] != ["symbol"] or len(params[0][1]) > 64:
+                raise _invalid("the query must have symbol, one time and with at most 64 characters, and nothing else")
+        elif query:
             raise _invalid("the route takes no query parameter")
         if any(isinstance(value, (dict, list)) for value in fields.values()):
             raise _invalid("a field must be a string or an integer")
+        core = self.server.core_url
         if self.command == "GET":
-            return orders.read(self.server.core_url, path.removeprefix("/api"), account)
-        return orders.new(self.server.core_url, account, fields)
+            return orders.read(core, path.removeprefix("/api"), account)
+        if self.command == "POST":
+            return orders.new(core, account, fields)
+        if not re.fullmatch(r"[0-9]{1,20}", order[1]):
+            raise _invalid("the order id must be a whole number")
+        if self.command == "PATCH":
+            return orders.amend(core, account, int(order[1]), fields)
+        return orders.cancel(core, account, int(order[1]), params[0][1])
 
     def _check(self, query: str, *methods: str) -> None:
         if self.command not in methods:
