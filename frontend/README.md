@@ -22,7 +22,7 @@ Rules for all pages:
 - The form gets a new client id only after the core used the old one: the order was accepted, or a reject has a `sequence`. A refusal by the gateway, for example `invalid_tick` or `duplicate_client_order_id`, keeps the id. `New id` gives another one, for an order that is new on purpose.
 - The results live in the memory of the tab: a change of page keeps them, a reload loses them.
 
-`/replay` (T24) starts a replay and lists the runs since the core started. `MATCH` needs the flag of the core and two equal hashes. Without both hashes the page says `NO HASHES TO COMPARE`.
+`/replay` (T24) starts a replay and lists the runs since the core started. `MATCH` needs the flag of the core and two equal hashes. Without both hashes the page says `NO HASHES TO COMPARE`. A replay that failed, for example because the event log is damaged, shows `REPLAY FAILED` and the message of the core.
 
 `/benchmarks` (T24) shows `docs/benchmarks/summary.json` through `GET /api/benchmarks`: each run of Book A and Book B, and the report in its own words, with its method, the state of the machine and its limits. It computes no average. `research/benchmark_summary.py` writes that file.
 
