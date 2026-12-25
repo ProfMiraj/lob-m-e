@@ -54,7 +54,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
-| The Kafka copy catches up from the log after an outage | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
+| The Kafka copy catches up from the log after an outage (tested with synthetic records) | `ops/tests/test_kafka_publisher.py`, CI workflow `compose` |
 | The containers start healthy, and a backup restores on an Arm runner | CI workflow `compose` |
 
 **Limits of crash recovery.** The drill kills the process, not the machine, and no
@@ -99,6 +99,11 @@ values above. The decision rule and the limits are in the
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but no account exists | - |
 | Fill-or-kill orders, a halt command, and an owner check on cancel and amend | - |
+| A report to the owner of a resting order when it trades. The owner sees the change only in `GET /orders` and `GET /position` ([docs/api.md](docs/api.md)) | - |
+| Spread, mid price and risk usage in the API | - |
+| Instruments and limits from a configuration. `lob_core` has one built-in instrument, `DEMO` | - |
+| A Python backtest or replay driver, a risk dashboard, and any other reader of the Kafka copy. The ops tools ask the core over HTTP | - |
+| Alerts. The health check reports a state, but nothing runs it on a schedule or sends a message | - |
 
 Explicitly out of scope: price prediction/alpha, custody, clearing,
 settlement, smart order routing, multi-venue aggregation, and any

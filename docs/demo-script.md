@@ -184,7 +184,7 @@ The number keys open the pages. They do not work while the cursor is in a field:
 
 3. Change the price to `20000.00` and press **Send order**. On the screen: `REJECTED · price_collar`, also in the last panel.
 
-   > "The risk check stops a price that is far away from the market. The page shows the reason in the words of the engine."
+   > "The risk check stops a price outside the price band of the instrument. The page shows the reason in the words of the engine."
 
 4. Change the price to `99.50` and press **Send order**. The order appears under the working orders, with buttons to amend and to cancel it.
 
@@ -245,7 +245,7 @@ In the browser:
 
    > "Alice proposed it, so she cannot approve it."
 
-4. Press **Forget token** and paste the token of bob. Press `P1` in the queue, tick the box and press **Approve**, then **Execute action**. On the screen: `P1 · executed · accepted`, the answer of the engine, and the audit log with each step and each name.
+4. Press **Forget token**, paste the token of bob and press **Use token**. Press `P1` in the queue, tick the box and press **Approve**, then **Execute action**. On the screen: `P1 · executed · accepted`, the answer of the engine, and the audit log with each step and each name.
 5. Press `2`. The ask side of the book is empty.
 
 > "The approval service has no way of its own into the book. It sent the same cancel that every client can send. If the engine says no, the answer is no."

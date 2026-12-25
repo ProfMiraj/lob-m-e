@@ -75,8 +75,9 @@ void cancel_order(B& book, const CancelOrder& c, OrderId last_id, std::vector<Ev
 }
 
 // Amends price and total quantity under the book's queue-position rule; if the new price crosses,
-// the order trades at once as the aggressor and its remainder rests (it is a GTC limit). Events,
-// all with c's sequence: OrderAmended (or OrderRejected), then one Trade per fill.
+// the order trades at once as the aggressor and its remainder rests (it is a GTC limit), unless
+// STP stops it (execute). Events, all with c's sequence: OrderAmended (or OrderRejected), then
+// one Trade per fill, then OrderCancelled after an STP stop.
 template <OrderBook B>
 void amend_order(B& book, const AmendOrder& c, OrderId last_id, std::vector<Event>& out) {
   if (!detail::target(book, c, last_id, out)) return;

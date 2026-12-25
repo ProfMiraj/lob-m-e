@@ -38,7 +38,7 @@ Core deployable modules, one process initially:
 - `gateway`: ingress validation, conversion, sequencing, ring producer, report routing.
 - `marketdata`: depth/trades publication, snapshot/diff sequencing, throttling/coalescing.
 - `metrics`: latency histograms, throughput counters, reject reasons, queue depth.
-- `config`: instruments/accounts/limits loading, validation, graceful shutdown.
+- `config`: instruments/accounts/limits loading, validation, graceful shutdown. As built, nothing is loaded: `lob_core` has one built-in instrument, `DEMO`, with fixed limits.
 
 Edge services/processes:
 - `frontend`: React/TypeScript static build served via Caddy.
@@ -60,7 +60,7 @@ Week one implements one shard. Interfaces assume partition by symbol:
 
 1. Client sends New/Cancel/Amend via API/WebSocket/simulator.
 2. Gateway authenticates session/account in production-shaped design, validates shape, symbol, side, quantity, decimal price.
-3. Gateway converts price to integer ticks, rejects off-tick/invalid with reason event/response, no ring entry for malformed transport input; business rejects are sequenced events.
+3. Gateway converts price to integer ticks, rejects off-tick/invalid with a reason in the response and no ring entry; rejects by the core are sequenced events.
 4. Gateway checks duplicate client order ID (key: account + client order ID), stamps sequence and ingress timestamp (wall clock, ns since Unix epoch).
 5. Gateway tries push to SPSC ring. Full: overload reject, metric incremented, no silent drop. A sequence and a client order ID are used only when the push succeeds, so gateway rejects (steps 2-5) are responses without a sequence, the ring sees a gap-free sequence, and an overloaded client may retry with the same ID. Reject codes are `lob::RejectReason` (T02); malformed, out-of-range and off-tick prices all return `InvalidTick` (T14, `core/src/gateway/gateway.*`).
 6. Matching thread dequeues in sequence order. This order is the fairness order.
@@ -71,7 +71,7 @@ Week one implements one shard. Interfaces assume partition by symbol:
 11. Events appended to log with sequence; acknowledgement/report semantics tied to flush policy (as built: 6.1, 6.2).
 12. Derived state updated: book, depth, position, risk usage.
 13. Market data diffs and execution reports published. Frontend coalesces/throttles rendering.
-14. Optional downstream publisher copies events to Kafka. Failure here does not block matching; lag metric/alert, catch-up from log.
+14. Optional downstream publisher copies events to Kafka. Failure here does not block matching; lag metric, catch-up from log.
 
 Cancel flow: gateway sequence -> ring -> core lookup order index -> if resting, remove from level queue, emit cancelled; if unknown/terminal, reject event.
 Amend flow: lookup -> validate new price/quantity -> apply queue-position rule -> possible immediate cross if new price crosses -> events for amend and any trades.
@@ -103,7 +103,7 @@ Acknowledgement policy options to lock at implementation:
 
 Code `core/src/log/event_log.{hpp,cpp}` (namespace `lob::eventlog`); tests `core/tests/test_event_log.cpp`.
 
-- **What is logged:** every `lob::Event` the matching thread emits (accepts, core rejects, trades, cancels, amends, expiries), in emission order. Commands are not logged as such: an `OrderAccepted` carries the whole `Order`, so its `NewOrder` can be rebuilt. Gateway rejects never reach the core and are not logged (recommended; pending the decider).
+- **What is logged:** every `lob::Event` the matching thread emits (accepts, core rejects, trades, cancels, amends, expiries), in emission order. Commands are not logged as such: an `OrderAccepted` carries the whole `Order`, so its `NewOrder` can be rebuilt. Gateway rejects never reach the core and are not logged.
 - **Files:** one log file per instrument book. The directory is `eventlog::default_dir()`: `$LOB_LOG_DIR` (compose sets `/data/event-log`), else `./event-log`. A new log, its lock file (6.4) and a new snapshot (6.3) have the mode 0600: only the user of the core reads them. In the compose project that is the user 10001. The backup and the restore run in the image of the core as the same user, and the Kafka publisher runs as root. Any other container that needs these files must run as the user of the core.
 - **Frame:** `u32 payload length | u32 CRC-32 of the payload | payload`. The CRC is CRC-32/IEEE, the one zlib computes. Payload: `u16 format version | u8 event type (index in lob::Event) | u64 record number | 16-byte symbol, NUL-padded | the event struct's bytes`. The event bytes start with `EventHeader` (schema version, gateway sequence, ingress time).
 - **Byte layout:** little-endian host order; the build refuses a big-endian target. Event structs are written as the compiler lays them out, padding included. A log is read by a build with the same struct layout; reading it on another platform is not tested. Compare records by value (`operator==`), never by file bytes.
@@ -176,9 +176,9 @@ HTTP API (edge, not hot path):
 
 WebSocket:
 - Connect: snapshot with sequence.
-- Then diffs: level changes, trades, metrics, each sequenced.
+- Then diffs: level changes and trades, each sequenced. The metrics are not in this stream (`GET /metrics`).
 - Client detects gap: request resnapshot, mark stale until snapshot arrives.
-- Server throttles/coalesces book/metrics updates for rendering; trades tape bounded.
+- Server throttles/coalesces book updates for rendering; trades tape bounded.
 
 As built (T17): the contract, with tested examples, is `docs/api.md`; the handlers are `core/src/api/` and open no socket; the server is `core/src/server/` (7.1). The engine's two sinks hand each committed batch to the feed (section 5). On the feed's thread, the API read model feeds `md::Publisher`, flushes one diff per batch and keeps the last 256 diffs. API threads read a copy of the published state, which takes up the diffs it lacks before each read, so a read shows every command that was answered before it. After a restart the read model starts from the state and the last trades that recovery returns (6.4): the resting orders, the positions, the trade tape, and a market data sequence that starts at the log's last command sequence (`docs/api.md`, "After a restart").
 
@@ -187,7 +187,7 @@ As built (T17): the contract, with tested examples, is `docs/api.md`; the handle
 `GET /benchmarks` gives the bytes of one file, at most 250,000 bytes, which the core reads at its start and keeps in memory (`LOB_BENCHMARKS_FILE`, default `docs/benchmarks/summary.json`). Without a usable file the core still starts, and the route answers 404.
 
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
-Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
+Frontend responsibilities: prices as the core sends them (decimal strings), tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.
 
 ### 7.1 Server decision (T17, decided 2026-12-25)
 
@@ -255,7 +255,7 @@ Order entry needs no login. So one loop on the internet can send orders without 
 Event log / metrics / runbooks / design docs
         -> indexing/retrieval (evaluated, labelled query set)
         -> MCP read tools (allowlisted): get_book, explain_reject, search_events,
-           replay_status, benchmark_summary, incident_context
+           replay_status, benchmark_summary
         -> LLM draft incident/analysis with citations to events/docs
         -> Frontend /ops approval queue (human approves/rejects/edits)
         -> Backend executes approved action via gateway command or ops action
@@ -375,7 +375,7 @@ Cut first if time squeezes: frontend polish, strategy complexity, post-trade LLM
 ## 14. Open implementation spikes (not design locks)
 
 - ~~Event log format/flush/group-commit exact policy.~~ Locked by T09: section 6.1.
-- Binary vs text command protocol for simulator/gateway.
+- Binary vs text command protocol for simulator/gateway. Resolved in T17: JSON over HTTP (`docs/api.md`).
 - Array book band size from measured workloads. Rebasing is no longer open: Book B rejects a price outside its band (decided 2026-12-24; design-doc/01 section 7).
 - Retrieval store choice within £0/resource budget. Resolved in T31: BM25 over markdown sections, standard library only, no separate store; scores in `docs/retrieval/eval-report.md`.
 - Oracle home region capacity at signup.
