@@ -169,6 +169,7 @@ Code `core/src/log/recovery.{hpp,cpp}` (namespace `lob::recovery`, in library `l
 HTTP API (edge, not hot path):
 - `POST /orders`, `DELETE /orders/{id}`, `PATCH /orders/{id}` simulator/order entry, `GET /orders?account=`.
 - `GET /book/{symbol}?depth=`, `GET /trades`, `GET /position`, `GET /metrics`, `GET /health`.
+- `GET /events?order_id=&account=&type=&from_seq=&to_seq=&limit=` for the ops service only (section 8, `search_events`). It names the accounts of all clients, so Caddy does not pass it on.
 - `POST /replay`, `GET /benchmarks`, ops endpoints under `/ops/*` with approval actions audited.
 
 WebSocket:
@@ -178,6 +179,8 @@ WebSocket:
 - Server throttles/coalesces book/metrics updates for rendering; trades tape bounded.
 
 As built (T17): the contract, with tested examples, is `docs/api.md`; the handlers are `core/src/api/` and open no socket; the server is `core/src/server/` (7.1). The engine's two sinks hand each committed batch to the feed (section 5). On the feed's thread, the API read model feeds `md::Publisher`, flushes one diff per batch and keeps the last 256 diffs. API threads read a copy of the published state, which takes up the diffs it lacks before each read, so a read shows every command that was answered before it. After a restart the read model starts from the state and the last trades that recovery returns (6.4): the resting orders, the positions, the trade tape, and a market data sequence that starts at the log's last command sequence (`docs/api.md`, "After a restart").
+
+`GET /events` reads memory, never the log file (`core/src/api/event_tail.*`). The feed's thread adds each committed event to a list of the last 10,000, with its record number and the owner of each order. A request looks through this list under a lock of its own, so it can hold up the feed for one such look, and the matching thread never (section 5). After a restart, recovery fills the list from the log, so the answers are the same as before (`events_route`, `restart_after_any_command`). Each event of the list equals the record of the file (`events_match_the_log`).
 
 Frontend routes: `/` overview, `/book`, `/trade`, `/replay`, `/benchmarks`, `/ops`, `/design`.
 Frontend responsibilities: formatting ticks to decimal using instrument config, tabular numerals, keyboard navigation, approval clicks, stale indicators. No matching, risk or P&L truth calculation.

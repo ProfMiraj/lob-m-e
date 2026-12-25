@@ -3,6 +3,7 @@
 // snapshot and the event log, and checks it. The gateway opens only after recover() returns.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <set>
 #include <string>
 #include <utility>
@@ -31,5 +32,7 @@ struct Recovered {
 // The caller holds the log's eventlog::Lock: the cut must not meet another process's write.
 // shortcut: reads the whole log twice, and the Writer reads it again: start-up grows with the log.
 // Start from the snapshot's byte offset if the measured recovery time gets too long.
-Recovered recover(const std::filesystem::path& log, const std::filesystem::path& snapshot_file);
+// on_record gets each record that the log keeps, from record 1.
+Recovered recover(const std::filesystem::path& log, const std::filesystem::path& snapshot_file,
+                  const std::function<void(const eventlog::Record&)>& on_record = {});
 }  // namespace lob::recovery

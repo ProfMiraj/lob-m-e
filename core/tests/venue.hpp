@@ -39,10 +39,12 @@ inline Instrument demo() {
 struct Venue {
   std::filesystem::path log, snap;
   std::uint64_t open_orders;  // the limit
-  recovery::Recovered recovered = recovery::recover(log, snap);
+  api::EventTail events;
+  recovery::Recovered recovered = recovery::recover(
+      log, snap, [this](const eventlog::Record& r) { events.add(r.event); });
   std::unique_ptr<gateway::CommandRing> ring = std::make_unique<gateway::CommandRing>();
   metrics::Metrics counters;
-  api::ReadModel model{recovered.state, recovered.last_trades};
+  api::ReadModel model{recovered.state, recovered.last_trades, std::move(events)};
   api::Feed feed{[this](const api::Feed::Batch& b) { model.on_batch(b.events, b.reports); }};
   engine::Engine engine{demo(), *ring, log,
                         [this](const engine::ExecutionReport& r) {

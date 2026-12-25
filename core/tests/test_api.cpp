@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -182,7 +183,7 @@ void contract_examples_hold() {
   CHECK(!last);
   for (const std::string_view route :
        {"POST /orders", "GET /orders", "PATCH /orders/", "DELETE /orders/", "GET /book/",
-        "GET /trades", "GET /position", "GET /metrics", "GET /health", "POST /replay",
+        "GET /trades", "GET /position", "GET /events", "GET /metrics", "GET /health", "POST /replay",
         "GET /benchmarks"}) {
     bool seen = false;
     for (const std::string& r : requests) seen = seen || r.starts_with(route);
@@ -486,11 +487,14 @@ void concurrent_clients() {
         for (auto at = r.body.find(R"("account":)"); at != std::string::npos;
              at = r.body.find(R"("account":)", at + 1))
           only_mine = only_mine && r.body.compare(at, mine.size(), mine) == 0;
-        // A client that has its answer finds its own command in the metrics.
+        // A client that has its answer finds its own command in the metrics and in the events.
         const std::uint64_t sequence = std::stoull(r.body.substr(r.body.find(':') + 1));
         const bool counted =
             prom::value(v.scrape(), "lob_last_sequence") >= static_cast<double>(sequence);
-        ok[t] += r.status == 200 && only_mine && counted;
+        const std::string its = "from_seq=" + std::to_string(sequence) +
+                                "&to_seq=" + std::to_string(sequence);
+        const bool logged = v.send("GET", "/events", {}, its).body.find(mine) != std::string::npos;
+        ok[t] += r.status == 200 && only_mine && counted && logged;
       }
     });
   for (std::thread& c : clients) c.join();
@@ -721,14 +725,19 @@ void restart_after_any_command() {
     seen += events.size();
     live.on_batch(events);
     if (resumed) resumed->on_batch(events);
-    const recovery::Recovered r = recovery::recover(log, {});
-    if (i == 300) resumed.emplace(r.state, r.last_trades);
-    const api::ReadModel now(r.state, r.last_trades);
+    api::EventTail tail;
+    const recovery::Recovered r = recovery::recover(
+        log, {}, [&tail](const eventlog::Record& x) { tail.add(x.event); });
+    if (i == 300) resumed.emplace(r.state, r.last_trades, tail);
+    const api::ReadModel now(r.state, r.last_trades, std::move(tail));
     for (const api::ReadModel* m : {&now, resumed ? &*resumed : &now}) {
       CHECK(m->snapshot().state == live.snapshot().state);
       CHECK(m->committed() == live.committed());
       CHECK(m->market_data_sequence() >= live.market_data_sequence());
       for (AccountId a = 1; a <= 3; ++a) CHECK(m->position(a) == live.position(a));
+      const auto newest = m->events({.limit = 20});
+      CHECK(newest.events == live.events({.limit = 20}).events);
+      CHECK(newest.events.back().record == seen && newest.oldest == 1);
     }
     // The open orders of each account are those of the core's own book.
     std::map<AccountId, std::map<OrderId, Order>> book;
@@ -749,6 +758,137 @@ void restart_after_any_command() {
   }
   CHECK(core.kinds.size() == std::variant_size_v<Event>);
   CHECK(core.trades.size() > md::kTapeLength);  // so the tape was full and dropped old trades
+}
+
+// GET /events is a filter over the last kEventsKept records of the log: for each question, the tail
+// finds what a plain search through the whole log finds, with the accounts of orders that were
+// accepted long before, and never more than the limit: the newest, oldest first.
+void events_match_the_log() {
+  const fs::path log = tmp.path / "events.log";
+  test::Engine core(log, 5);
+  core.ins.limits.max_position = test::kNoLimit;
+  std::vector<eventlog::Record> records;
+  while (records.size() < api::kEventsKept + 2000) {
+    for (int i = 0; i < 4000; ++i) core.step();
+    core.log.commit();
+    records.clear();
+    eventlog::scan(log, [&](const eventlog::Record& r) { records.push_back(r); });
+  }
+  CHECK(core.kinds.size() == std::variant_size_v<Event>);
+  api::EventTail tail;
+  std::map<OrderId, Order> orders;
+  for (const eventlog::Record& r : records) {
+    tail.add(r.event);
+    if (const auto* a = std::get_if<OrderAccepted>(&r.event)) orders.emplace(a->order.id, a->order);
+  }
+  // What the event says about itself: the orders it names, as the log has them.
+  const auto facts = [&](const Event& e) {
+    std::vector<OrderId> ids;
+    if (const auto* a = std::get_if<OrderAccepted>(&e)) ids = {a->order.id};
+    if (const auto* x = std::get_if<OrderRejected>(&e)) ids = {x->order_id};
+    if (const auto* t = std::get_if<Trade>(&e)) ids = {t->aggressor_id, t->resting_id};
+    if (const auto* c = std::get_if<OrderCancelled>(&e)) ids = {c->order_id};
+    if (const auto* m = std::get_if<OrderAmended>(&e)) ids = {m->order_id};
+    if (const auto* x = std::get_if<OrderExpired>(&e)) ids = {x->order_id};
+    std::vector<std::pair<AccountId, ClientOrderId>> owners;
+    if (const auto* x = std::get_if<OrderRejected>(&e)) owners = {{x->account, x->client_id}};
+    else
+      for (const OrderId id : ids) owners.push_back({orders.at(id).account, orders.at(id).client_id});
+    return std::pair(ids, owners);
+  };
+  std::mt19937_64 rng(3);
+  std::size_t cut = 0, whole = 0;
+  for (int i = 0; i < 400; ++i) {
+    const auto some = [&](std::uint64_t one_in) { return rng() % one_in == 0; };
+    api::EventQuery q;
+    if (some(3)) q.order_id = 1 + rng() % core.s.last_id;
+    if (some(2)) q.account = rng() % 5;
+    if (some(2)) q.type = rng() % std::variant_size_v<Event>;
+    if (some(3)) q.from = rng() % core.s.sequence;
+    if (some(3)) q.to = rng() % core.s.sequence;
+    q.limit = 1 + rng() % 1000;
+    std::vector<api::LoggedEvent> want;
+    for (std::size_t n = records.size() - api::kEventsKept; n < records.size(); ++n) {
+      const eventlog::Record& r = records[n];
+      const auto [ids, owners] = facts(r.event);
+      const Sequence s = std::visit([](const auto& e) { return e.header.sequence; }, r.event);
+      bool mine = !q.account, named = !q.order_id;
+      for (const auto& o : owners) mine = mine || o.first == q.account;
+      for (const OrderId id : ids) named = named || id == q.order_id;
+      if (mine && named && (!q.type || q.type == r.event.index()) && s >= q.from && s <= q.to)
+        want.push_back({r.number, r.event, owners[0].first, owners[0].second,
+                        owners.size() > 1 ? owners[1].first : 0});
+    }
+    const bool more = want.size() > q.limit;
+    ++(more ? cut : whole);
+    if (more) want.erase(want.begin(), want.end() - static_cast<std::ptrdiff_t>(q.limit));
+    const auto found = tail.find(q);
+    CHECK(found.events == want && found.more == more);
+    CHECK(found.oldest == records.size() - api::kEventsKept + 1);
+  }
+  CHECK(cut > 20 && whole > 20);
+  CHECK(api::EventTail{}.find({}).events.empty() && api::EventTail{}.find({}).oldest == 0);
+}
+
+// The route: each kind of event as JSON, the strict parameters, and the same answer after a
+// restart. The ops service looks for a reject the way that the fourth check does.
+void events_route() {
+  const auto get = [](Venue& v, std::string_view query) {
+    const api::Response r = v.send("GET", "/events", {}, query);
+    CHECK(r.status == 200);
+    return r.body;
+  };
+  std::string before;
+  {
+    Venue v("events");
+    std::string sell = order_body(2, 1, "sell");
+    replace_all(sell, R"("quantity":1)", R"("quantity":5)");
+    std::string ioc = order_body(7, 1);
+    replace_all(ioc, "gtc", "ioc");
+    replace_all(ioc, R"("quantity":1)", R"("quantity":2)");
+    std::string market = order_body(2, 2);  // meets its own account's sell
+    replace_all(market, R"("type":"limit","tif":"gtc","price":"100.00")",
+                R"("type":"market","tif":"ioc")");
+    CHECK(get(v, "") == R"({"events":[],"more":false,"oldest_record":0})");
+    CHECK(v.send("POST", "/orders", sell).status == 200);
+    CHECK(v.send("POST", "/orders", ioc).status == 200);
+    CHECK(v.send("POST", "/orders", market).status == 200);
+    CHECK(v.send("PATCH", "/orders/1", R"({"symbol":"DEMO","account":2,"price":"101.00",)"
+                                       R"("quantity":9})").status == 200);
+    CHECK(v.send("DELETE", "/orders/2", {}, "symbol=DEMO&account=8").status == 422);
+    before = get(v, "");
+    CHECK(before ==
+          R"({"events":[)"
+          R"({"record":1,"sequence":1,"type":"OrderAccepted","order_id":1,"account":2,"client_id":1,)"
+          R"("side":"sell","order_type":"limit","tif":"gtc","price":"100.00","quantity":5},)"
+          R"({"record":2,"sequence":2,"type":"OrderAccepted","order_id":2,"account":7,"client_id":1,)"
+          R"("side":"buy","order_type":"limit","tif":"ioc","price":"100.00","quantity":2},)"
+          R"({"record":3,"sequence":2,"type":"Trade","order_id":2,"account":7,"client_id":1,)"
+          R"("side":"buy","price":"100.00","quantity":2,"remaining":0,"resting_order_id":1,)"
+          R"("resting_account":2,"resting_remaining":3},)"
+          R"({"record":4,"sequence":3,"type":"OrderAccepted","order_id":3,"account":2,"client_id":2,)"
+          R"("side":"buy","order_type":"market","tif":"ioc","quantity":1},)"
+          R"({"record":5,"sequence":3,"type":"OrderCancelled","order_id":3,"account":2,)"
+          R"("client_id":2,"quantity":1,"reason":"self_trade_prevention"},)"
+          R"({"record":6,"sequence":4,"type":"OrderAmended","order_id":1,"account":2,"client_id":1,)"
+          R"("price":"101.00","quantity":9,"remaining":7},)"
+          R"({"record":7,"sequence":5,"type":"OrderRejected","order_id":2,"account":8,)"
+          R"("client_id":0,"reason":"already_terminal"}],"more":false,"oldest_record":1})");
+    CHECK(get(v, "type=OrderRejected&order_id=2&limit=10").find(R"("reason":"already_terminal")") !=
+          std::string::npos);
+    CHECK(get(v, "limit=1").find(R"("record":7)") != std::string::npos);
+    CHECK(get(v, "limit=1").ends_with(R"("more":true,"oldest_record":1})"));
+    CHECK(get(v, "from_seq=6") == R"({"events":[],"more":false,"oldest_record":1})");
+    for (const auto& [query, code] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"limit=0", "invalid_value"}, {"limit=1001", "invalid_value"},
+             {"limit=", "invalid_value"}, {"type=orderrejected", "invalid_value"},
+             {"type=", "invalid_value"}, {"order_id=-1", "invalid_value"},
+             {"account=10000", "invalid_value"}, {"from_seq=x", "invalid_value"},
+             {"to_seq=1&to_seq=2", "invalid_value"}, {"symbol=DEMO", "unknown_field"}})
+      CHECK(is_error(v.send("GET", "/events", {}, query), 400, code));
+  }
+  Venue v("events");
+  CHECK(get(v, "") == before);
 }
 
 // The only client message is a resnapshot request.
@@ -784,6 +924,8 @@ int main() {
   restart_keeps_the_market();
   orders_go_on_after_a_restart();
   restart_after_any_command();
+  events_match_the_log();
+  events_route();
   ws_requests();
   return 0;
 }

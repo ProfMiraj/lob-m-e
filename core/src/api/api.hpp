@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "api/event_tail.hpp"
 #include "api/json.hpp"
 #include "engine/engine.hpp"
 #include "lob/market_data.hpp"
@@ -52,14 +53,16 @@ Response error_response(const Error& e);
 
 // What the API reads, derived from the engine's committed events: never the engine's book.
 // on_batch runs on one thread, the Feed's (feed.hpp); the rest on API threads. The matching thread
-// takes neither of the two locks. mu_ is held only for short steps: what a batch changed, one
+// takes none of its locks. mu_ is held only for short steps: what a batch changed, one
 // account, the diffs a reader has not seen. view_mu_ is for the whole book: a reader can hold it
-// as long as a large book takes, and that holds up other readers of the book, but no report.
+// as long as a large book takes, and that holds up other readers of the book, but no report. The
+// events have a third lock, tail_mu_, held for one look through at most kEventsKept of them.
 class ReadModel {
  public:
   // Starts from what recovery rebuilt (T12, recovery::Recovered); the defaults are a new log's.
-  // Build it before the engine takes the state.
-  explicit ReadModel(const snapshot::State& s = {}, const std::vector<Trade>& last_trades = {});
+  // Build it before the engine takes the state. `events` has seen every record of the log.
+  explicit ReadModel(const snapshot::State& s = {}, const std::vector<Trade>& last_trades = {},
+                     EventTail events = {});
   // One batch of the engine: its events, and the reports that wait() gives out.
   void on_batch(const std::vector<Event>& events,
                 const std::vector<engine::ExecutionReport>& reports = {});
@@ -87,6 +90,7 @@ class ReadModel {
     bool more;
   };
   OpenOrders open_orders(AccountId a, std::size_t most) const;
+  EventTail::Found events(const EventQuery& q) const;
   Quantity position(AccountId a) const;  // signed lots from trades: + long, - short
   Sequence committed() const;            // the last command whose batch is reported
   Sequence market_data_sequence() const;
@@ -117,6 +121,9 @@ class ReadModel {
 
   mutable std::mutex view_mu_;  // before mu_, where both are held
   mutable md::Snapshot view_;   // the publisher's state as of view_sequence_
+
+  mutable std::mutex tail_mu_;  // never held with another one
+  EventTail tail_;
 };
 
 struct ApiOptions {
@@ -145,6 +152,7 @@ class Api {
   Response book(const Request& r, std::string_view symbol);
   Response trades(const Request& r, std::string_view);
   Response position(const Request& r, std::string_view);
+  Response events(const Request& r, std::string_view);
   Response metrics(const Request& r, std::string_view);
   Response health(const Request& r, std::string_view);
   Response replay(const Request& r, std::string_view);

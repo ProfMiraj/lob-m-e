@@ -5,6 +5,7 @@
 #include <exception>
 #include <iterator>
 #include <limits>
+#include <type_traits>
 #include <variant>
 #include "gateway/price_convert.hpp"
 namespace lob::api {
@@ -48,6 +49,19 @@ constexpr std::pair<std::string_view, TimeInForce> kTifs[] = {
     {"gtc", TimeInForce::GoodTillCancelled},
     {"ioc", TimeInForce::ImmediateOrCancel},
     {"fok", TimeInForce::FillOrKill}};
+// In the order of Event's alternatives: the value is Event::index().
+constexpr std::pair<std::string_view, std::size_t> kEventTypes[] = {
+    {"OrderAccepted", 0},  {"OrderRejected", 1}, {"Trade", 2},
+    {"OrderCancelled", 3}, {"OrderAmended", 4},  {"OrderExpired", 5}};
+static_assert(std::size(kEventTypes) == std::variant_size_v<Event> &&
+              std::is_same_v<std::variant_alternative_t<1, Event>, OrderRejected> &&
+              std::is_same_v<std::variant_alternative_t<5, Event>, OrderExpired>);
+template <class E, std::size_t N>
+std::string_view name_of(E value, const std::pair<std::string_view, E> (&names)[N]) {
+  for (const auto& [name, e] : names)
+    if (e == value) return name;
+  return "unknown";
+}
 template <class E, std::size_t N>
 E pick(std::string_view field, std::string_view value,
        const std::pair<std::string_view, E> (&names)[N]) {
@@ -78,6 +92,16 @@ std::uint64_t query_id(const std::map<std::string_view, std::string_view>& q,
     throw Error(400, "invalid_value",
                 std::string(name) + " must be an integer from 0 to 9007199254740991");
   return *v;
+}
+// How many entries the client wants of a list.
+std::size_t query_count(const std::map<std::string_view, std::string_view>& q,
+                        std::string_view name, std::size_t otherwise) {
+  if (!q.contains(name)) return otherwise;
+  const auto n = parse_uint(q.at(name));
+  if (!n || *n < 1 || *n > kMaxList)
+    throw Error(400, "invalid_value",
+                std::string(name) + " must be from 1 to " + std::to_string(kMaxList));
+  return static_cast<std::size_t>(*n);
 }
 AccountId account(std::uint64_t id) {
   if (id > kMaxAccount)
@@ -127,6 +151,48 @@ std::string report(const Instrument& ins, const engine::ExecutionReport& r) {
   if (r.reason != RejectReason{}) o.str("reason", reason_name(r.reason));
   return o.done();
 }
+std::string logged(const Instrument& ins, const LoggedEvent& x) {
+  Object o;
+  const Sequence sequence = std::visit([](const auto& e) { return e.header.sequence; }, x.event);
+  o.num("record", x.record)
+      .num("sequence", sequence)
+      .str("type", name_of(x.event.index(), kEventTypes));
+  const auto order = [&](OrderId id) -> Object& {
+    return o.num("order_id", id).num("account", x.account).num("client_id", x.client_id);
+  };
+  if (const auto* a = std::get_if<OrderAccepted>(&x.event)) {
+    const Order& n = a->order;
+    order(n.id)
+        .str("side", side_name(n.side))
+        .str("order_type", name_of(n.type, kTypes))
+        .str("tif", name_of(n.tif, kTifs));
+    if (n.type == OrderType::Limit) o.raw("price", price(ins, n.price));
+    o.num("quantity", n.quantity);
+  } else if (const auto* r = std::get_if<OrderRejected>(&x.event)) {
+    order(r->order_id).str("reason", reason_name(r->reason));
+  } else if (const auto* t = std::get_if<Trade>(&x.event)) {
+    order(t->aggressor_id)
+        .str("side", side_name(t->aggressor_side))
+        .raw("price", price(ins, t->price))
+        .num("quantity", t->quantity)
+        .num("remaining", t->aggressor_remaining)
+        .num("resting_order_id", t->resting_id)
+        .num("resting_account", x.resting_account)
+        .num("resting_remaining", t->resting_remaining);
+  } else if (const auto* c = std::get_if<OrderCancelled>(&x.event)) {
+    order(c->order_id).num("quantity", c->remaining);
+    if (c->reason != RejectReason{}) o.str("reason", reason_name(c->reason));
+  } else if (const auto* m = std::get_if<OrderAmended>(&x.event)) {
+    order(m->order_id)
+        .raw("price", price(ins, m->price))
+        .num("quantity", m->quantity)
+        .num("remaining", m->remaining);
+  } else {
+    const auto& e = std::get<OrderExpired>(x.event);
+    order(e.order_id).num("quantity", e.remaining);
+  }
+  return o.done();
+}
 }  // namespace
 
 Response error_response(const Error& e) {
@@ -135,8 +201,9 @@ Response error_response(const Error& e) {
 
 // ---- ReadModel
 
-ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_trades)
-    : committed_(s.sequence) {
+ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_trades,
+                     EventTail events)
+    : committed_(s.sequence), tail_(std::move(events)) {
   std::vector<Order> resting = s.book.orders(Side::Buy);
   const std::vector<Order> asks = s.book.orders(Side::Sell);
   resting.insert(resting.end(), asks.begin(), asks.end());
@@ -152,6 +219,10 @@ ReadModel::ReadModel(const snapshot::State& s, const std::vector<Trade>& last_tr
 
 void ReadModel::on_batch(const std::vector<Event>& events,
                          const std::vector<engine::ExecutionReport>& reports) {
+  {  // first: a client that has its answer finds its events
+    const std::lock_guard lock(tail_mu_);
+    for (const Event& e : events) tail_.add(e);
+  }
   for (const Event& e : events) publisher_.apply(e);
   std::optional<md::Diff> diff = publisher_.flush();  // one diff per batch: between commands
   bool view_is_behind = false;
@@ -268,6 +339,11 @@ ReadModel::OpenOrders ReadModel::open_orders(AccountId a, std::size_t most) cons
   return out;
 }
 
+EventTail::Found ReadModel::events(const EventQuery& q) const {
+  const std::lock_guard lock(tail_mu_);
+  return tail_.find(q);
+}
+
 Quantity ReadModel::position(AccountId a) const {
   const std::lock_guard lock(mu_);
   const auto it = positions_.find(a);
@@ -313,9 +389,9 @@ Response Api::handle(const Request& r) {
       {"POST", "/orders", &Api::new_order},   {"GET", "/orders", &Api::orders},
       {"PATCH", "/orders/{}", &Api::amend},   {"DELETE", "/orders/{}", &Api::cancel},
       {"GET", "/book/{}", &Api::book},        {"GET", "/trades", &Api::trades},
-      {"GET", "/position", &Api::position},   {"GET", "/metrics", &Api::metrics},
-      {"GET", "/health", &Api::health},       {"POST", "/replay", &Api::replay},
-      {"GET", "/benchmarks", &Api::benchmarks},
+      {"GET", "/position", &Api::position},   {"GET", "/events", &Api::events},
+      {"GET", "/metrics", &Api::metrics},     {"GET", "/health", &Api::health},
+      {"POST", "/replay", &Api::replay},      {"GET", "/benchmarks", &Api::benchmarks},
   };
   try {
     if (r.body.size() > kMaxBody) throw Error(413, "body_too_large", "the body is over 4096 bytes");
@@ -469,12 +545,7 @@ Response Api::cancel(const Request& r, std::string_view id) {
 Response Api::book(const Request& r, std::string_view symbol) {
   const auto q = parse_query(r.query, {"depth"});
   if (symbol != instrument_.symbol) throw Error(404, "unknown_symbol", "no such symbol");
-  std::uint64_t depth = 10;
-  if (q.contains("depth")) {
-    const auto d = parse_uint(q.at("depth"));
-    if (!d || *d < 1 || *d > 1000) throw Error(400, "invalid_value", "depth must be from 1 to 1000");
-    depth = *d;
-  }
+  const std::size_t depth = query_count(q, "depth", 10);
   return reply(200, model_.read_book([&](const md::Snapshot& s) {
     return Object()
         .str("symbol", symbol)
@@ -499,6 +570,26 @@ Response Api::trades(const Request& r, std::string_view) {
 Response Api::position(const Request& r, std::string_view) {
   const AccountId a = account(query_id(parse_query(r.query, {"account"}), "account"));
   return reply(200, Object().num("account", a).num("position", model_.position(a)).done());
+}
+
+Response Api::events(const Request& r, std::string_view) {
+  const auto q =
+      parse_query(r.query, {"order_id", "account", "type", "from_seq", "to_seq", "limit"});
+  EventQuery want;
+  if (q.contains("order_id")) want.order_id = query_id(q, "order_id");
+  if (q.contains("account")) want.account = account(query_id(q, "account"));
+  if (q.contains("type")) want.type = pick("type", q.at("type"), kEventTypes);
+  if (q.contains("from_seq")) want.from = query_id(q, "from_seq");
+  if (q.contains("to_seq")) want.to = query_id(q, "to_seq");
+  want.limit = query_count(q, "limit", want.limit);
+  const EventTail::Found found = model_.events(want);
+  std::vector<std::string> out;
+  for (const LoggedEvent& x : found.events) out.push_back(logged(instrument_, x));
+  return reply(200, Object()
+                        .raw("events", array(out))
+                        .raw("more", found.more ? "true" : "false")
+                        .num("oldest_record", found.oldest)
+                        .done());
 }
 
 Response Api::metrics(const Request& r, std::string_view) {

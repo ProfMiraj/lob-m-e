@@ -4,6 +4,7 @@
 // (lob/state_hash.hpp) to compare with the live run's.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <span>
 #include <vector>
 #include "lob/state_hash.hpp"
@@ -24,7 +25,9 @@ struct Result {
 // snapshot::Invalid for a bad snapshot, std::runtime_error if the log cannot be read, is not
 // Clean (recovery decides, T12), ends inside a command or before the snapshot's record, or
 // disagrees with the matching code.
-Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot = {});
+// on_record gets each record of the log, from record 1.
+Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot = {},
+           const std::function<void(const eventlog::Record&)>& on_record = {});
 
 inline std::uint64_t hash(const Result& r) {
   return state_hash(r.state.book, r.state.risk, r.state.last_id, std::span<const Trade>(r.trades));

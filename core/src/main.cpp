@@ -108,11 +108,13 @@ int main(int argc, char** argv) {
     const lob::eventlog::Lock lock(log);
     // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
     const auto start = std::chrono::steady_clock::now();
-    auto recovered = lob::recovery::recover(log, snapshot);
+    lob::api::EventTail events;
+    auto recovered = lob::recovery::recover(
+        log, snapshot, [&events](const lob::eventlog::Record& r) { events.add(r.event); });
     // The engine feeds the metrics, and through the feed the API's read model: reports back to the
     // requests, events into market data. Declared before the engine, all three outlive it.
     lob::metrics::Metrics metrics;
-    lob::api::ReadModel model(recovered.state, recovered.last_trades);
+    lob::api::ReadModel model(recovered.state, recovered.last_trades, std::move(events));
     lob::api::Feed feed(
         [&model](const lob::api::Feed::Batch& b) { model.on_batch(b.events, b.reports); });
     lob::engine::Engine engine(

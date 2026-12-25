@@ -41,7 +41,8 @@ void cut(const fs::path& log, std::uint64_t bytes) {
 }
 }  // namespace
 
-Recovered recover(const fs::path& log, const fs::path& snapshot_file) {
+Recovered recover(const fs::path& log, const fs::path& snapshot_file,
+                  const std::function<void(const eventlog::Record&)>& on_record) {
   Recovered out;
   snapshot::State s;
   const bool has_snapshot = fs::exists(snapshot_file);
@@ -100,7 +101,7 @@ Recovered recover(const fs::path& log, const fs::path& snapshot_file) {
       out.cut_bytes = size - end;
     }
     // The replay proven in T11 builds the state from the cut log and checks it once more.
-    r = replay::run(log, out.snapshot_record ? snapshot_file : fs::path{});
+    r = replay::run(log, out.snapshot_record ? snapshot_file : fs::path{}, on_record);
   }
   char hex[17];
   std::snprintf(hex, sizeof hex, "%016" PRIx64, replay::hash(r));

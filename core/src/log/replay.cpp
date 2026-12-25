@@ -5,7 +5,8 @@
 #include <string>
 #include <variant>
 namespace lob::replay {
-Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot) {
+Result run(const std::filesystem::path& log, const std::filesystem::path& snapshot,
+           const std::function<void(const eventlog::Record&)>& on_record) {
   Result out;
   if (!snapshot.empty()) out.state = snapshot::read(snapshot).state;
   out.start = out.state.record;
@@ -15,6 +16,7 @@ Result run(const std::filesystem::path& log, const std::filesystem::path& snapsh
       out.first_sequence = std::visit([](const auto& e) { return e.header.sequence; }, r.event);
     if (const auto* t = std::get_if<Trade>(&r.event)) out.trades.push_back(*t);
     if (r.number > out.state.record) out.state.apply(r);
+    if (on_record) on_record(r);
   });
   const std::string at = log.string() + ": ";
   if (scan.status != eventlog::Status::Clean)

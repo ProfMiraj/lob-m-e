@@ -110,6 +110,8 @@ void a_killed_core_goes_on() {
   Process first;
   CHECK(ask(first.port(), request("POST", "/orders", order_body(1, 1))).status == 200);
   const std::string book = ask(first.port(), request("GET", "/book/DEMO")).body;
+  const std::string events = ask(first.port(), request("GET", "/events")).body;
+  CHECK(events.find("OrderAccepted") != std::string::npos);
   const prom::Text counted = scrape(first.port());
   CHECK(prom::value(counted, "lob_reports_total", accepted) == 1);
   CHECK(prom::value(counted, "lob_last_sequence") == 1);
@@ -118,6 +120,7 @@ void a_killed_core_goes_on() {
   Process second;
   const std::uint16_t port = second.port();
   CHECK(ask(port, request("GET", "/book/DEMO")).body == book);
+  CHECK(ask(port, request("GET", "/events")).body == events);
   CHECK(prom::value(scrape(port), "lob_reports_total", accepted) == 0);
   CHECK(prom::value(scrape(port), "lob_last_sequence") == 1);
   const test::Answer again = ask(port, request("POST", "/orders", order_body(1, 1)));

@@ -560,6 +560,95 @@ DELETE /orders/99?symbol=DEMO&account=7
 
 An id the engine issued that is no longer resting gets 422 `already_terminal`.
 
+## Events
+
+### GET /events?order_id=&account=&type=&from_seq=&to_seq=&limit=
+
+The records of the event log, for the ops service. It names the accounts of all clients, so Caddy
+must answer 404 for `/api/events`: a browser never reaches this route.
+
+The answer has the records that match every parameter given, **oldest first**. With more matches than
+`limit`, it has the **newest** ones, still oldest first, and `more` is `true`. So the last item is
+always the newest match. All parameters are optional:
+
+| Parameter | Matches |
+|---|---|
+| `order_id` | records of this order; a `Trade` is of both of its orders |
+| `account` | records of this account's orders; a `Trade` is of both accounts |
+| `type` | `OrderAccepted`, `OrderRejected`, `Trade`, `OrderCancelled`, `OrderAmended` or `OrderExpired` |
+| `from_seq`, `to_seq` | command sequences from and to these two, both included |
+| `limit` | at most this number of records: 1 to 1000, default 100 |
+
+**The core keeps the last 10,000 records in memory,** and a request looks through these only. It never
+reads the log file, and the matching thread never waits for it. `oldest_record` is the number of the
+first record in memory: 1 means that the answer is about the whole log, 0 that the log is empty. No
+route gives older records; they are in the log file. After a restart the core has the last 10,000
+again. A client that has the answer to its command finds the records of the command here.
+
+Why order 5 was rejected:
+
+```request
+GET /events?type=OrderRejected&order_id=5&limit=10
+```
+
+```response
+200 OK
+{"events": [
+  {"record": 7, "sequence": 5, "type": "OrderRejected", "order_id": 5, "account": 7,
+   "client_id": 4, "reason": "price_collar"}], "more": false, "oldest_record": 1}
+```
+
+The last two records of account 2, whose resting order traded two times:
+
+```request
+GET /events?account=2&limit=2
+```
+
+```response
+200 OK
+{"events": [
+  {"record": 3, "sequence": 2, "type": "Trade", "order_id": 2, "account": 7, "client_id": 1,
+   "side": "buy", "price": "100.05", "quantity": 2, "remaining": 0, "resting_order_id": 1,
+   "resting_account": 2, "resting_remaining": 3},
+  {"record": 5, "sequence": 3, "type": "Trade", "order_id": 3, "account": 7, "client_id": 2,
+   "side": "buy", "price": "100.05", "quantity": 1, "remaining": 0, "resting_order_id": 1,
+   "resting_account": 2, "resting_remaining": 2}], "more": true, "oldest_record": 1}
+```
+
+The life of order 4:
+
+```request
+GET /events?order_id=4
+```
+
+```response
+200 OK
+{"events": [
+  {"record": 6, "sequence": 4, "type": "OrderAccepted", "order_id": 4, "account": 7,
+   "client_id": 3, "side": "buy", "order_type": "limit", "tif": "gtc", "price": "100.00",
+   "quantity": 3},
+  {"record": 8, "sequence": 6, "type": "OrderAmended", "order_id": 4, "account": 7,
+   "client_id": 3, "price": "100.01", "quantity": 4, "remaining": 4},
+  {"record": 9, "sequence": 7, "type": "OrderCancelled", "order_id": 4, "account": 7,
+   "client_id": 3, "quantity": 4}], "more": false, "oldest_record": 1}
+```
+
+Each record has `record` (its number in the log), `sequence` (of its command, the same number as in
+the answer to the command), `type`, `order_id`, `account` and `client_id`. The rest depends on the
+type. In a `Trade`, `order_id`, `account`, `client_id`, `side` and `remaining` are those of the order
+that came in. In an `OrderCancelled` or `OrderExpired`, `quantity` is what was taken off the book. An
+`OrderCancelled` by self-trade prevention has the `reason` `self_trade_prevention`.
+
+```request
+GET /events?type=Fill
+```
+
+```response
+400 Bad Request
+{"error": "invalid_value",
+ "message": "type must be one of: OrderAccepted, OrderRejected, Trade, OrderCancelled, OrderAmended, OrderExpired"}
+```
+
 ## Metrics
 
 `GET /metrics` gives the core's metrics as Prometheus text (format 0.0.4). No query parameters. The
@@ -606,7 +695,7 @@ routes then show the state after the last command in the log. `restart_keeps_the
 
 - **Orders.** An order that rested before the restart keeps its `order_id` and its place in the
   queue. It fills, and a client can amend or cancel it, like any other order.
-- **`GET /book`, `GET /position` and `GET /orders`** give the same levels, positions and open orders as
+- **`GET /book`, `GET /position`, `GET /orders` and `GET /events`** give the same answers as
   without the restart.
 - **`GET /trades`** gives the last trades in the event log (at most 100), so also trades from before
   the restart. The snapshot file holds no trades. Recovery reads the whole log in any case, so the
@@ -740,5 +829,5 @@ The ops service (`ops/lob_ops/tools.py`, T30) has provisional paths. These are t
 |---|---|
 | `GET /api/book?symbol=S&depth=N` | `GET /api/book/S?depth=N` |
 | `GET /api/benchmarks` | `GET /api/benchmarks` (501 until T17 part 2) |
-| `GET /api/events` | not in design-doc/02 section 7: not served |
+| `GET /api/events` | `GET /events`, straight from the core: Caddy answers 404 |
 | `GET /api/replay` (replay status) | not served; `POST /replay` is 501 until T17 part 2 |
