@@ -24,6 +24,7 @@ services:
     volumes:
       - event-log:/data/event-log
       - snapshots:/data/snapshots
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "1.0", memory: 2G }
@@ -40,8 +41,10 @@ services:
       additional_contexts:
         design-doc: ../design-doc  # /design renders the design record (T24); nothing else of the repo
     image: lob-m-e/frontend:local
+    networks: [pages]
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "0.1", memory: 256M }
@@ -77,6 +80,7 @@ services:
       - ../docs:/docs:ro
       - ./README.md:/deploy/README.md:ro
       - ./ORACLE.md:/deploy/ORACLE.md:ro
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "0.2", memory: 1G }
@@ -100,7 +104,9 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+    networks: [default, pages]
     depends_on: [core, frontend, ops]
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "0.2", memory: 256M }
@@ -134,6 +140,7 @@ services:
     volumes:
       - kafka-data:/var/lib/kafka/data
     networks: [kafka]
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "0.4", memory: 1G }  # 0.4 + kafka-publisher 0.1 keeps the stack at 2 OCPU
@@ -158,6 +165,7 @@ services:
       - event-log:/data/event-log:ro
       - kafka-publisher-state:/state
     networks: [kafka]
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "0.1", memory: 128M }
@@ -176,5 +184,7 @@ volumes:
   kafka-data:
   kafka-publisher-state:
 networks:
+  pages:
+    internal: true  # T42: only nginx and Caddy. The core has no login, so a break-in at nginx must not reach it
   kafka:
     internal: true  # T29: no route in or out; only the publisher reaches the broker

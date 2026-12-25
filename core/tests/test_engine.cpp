@@ -132,7 +132,7 @@ void refused_strangers_learn_nothing() {
   send(gw, gateway::CancelRequest{"VOD", 3, 1});                  // seq 2
   send(gw, gateway::AmendRequest{"VOD", 3, 1, "100.01", 8});      // seq 3
   send(gw, gateway::AmendRequest{"VOD", 3, 1, "20000.00", 8});    // seq 4: over the band
-  send(gw, gateway::AmendRequest{"VOD", 1, 1, "20000.00", 8});    // seq 5: the owner sees his lots
+  send(gw, gateway::AmendRequest{"VOD", 1, 1, "20000.00", 8});    // seq 5: the owner sees the open lots
   send(gw, gateway::AmendRequest{"VOD", 1, 1, "100.00", 9});      // seq 6
   while (eng.stats().last_sequence < 6) std::this_thread::yield();
   const auto live = eng.live_hash();

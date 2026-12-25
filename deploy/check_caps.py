@@ -1,8 +1,8 @@
-"""Fail if the Compose resource caps exceed the Oracle Always Free budget.
+"""Fail if the Compose resource caps exceed the Oracle Always Free budget, or if a log has no size limit.
 
 Usage: docker compose --profile kafka config --format json | python3 check_caps.py
 Every service must set deploy.resources.limits cpus and memory; an uncapped
-service counts as over budget.
+service counts as over budget. Every service must also set logging: { driver: local }.
 """
 import json
 import re
@@ -26,6 +26,11 @@ def main():
     cpus = mem = 0.0
     ok = True
     for name in sorted(services):
+        # Docker's default driver keeps a log without an end, so strangers could fill the disk. `local` keeps at most
+        # 100 MB of each container. An option could raise that, so there must be none.
+        if services[name].get("logging") != {"driver": "local"}:
+            print(f"{name:10} LOG WITHOUT A LIMIT: needs logging: {{ driver: local }} and no options")
+            ok = False
         resources = (services[name].get("deploy") or {}).get("resources") or {}
         limits = resources.get("limits") or {}
         if "cpus" not in limits or "memory" not in limits:
@@ -39,7 +44,7 @@ def main():
     over = cpus > BUDGET_CPUS + 1e-9 or mem > BUDGET_BYTES
     print(f"{'total':10} cpus {cpus:5.2f}  memory {mem / 1024**2:7.0f} MiB"
           f"  (budget {BUDGET_CPUS:.2f} OCPU / {BUDGET_BYTES / 1024**2:.0f} MiB)")
-    print("FAIL: over budget or uncapped" if over or not ok else "OK: within budget")
+    print("FAIL: over budget, uncapped, or a log without a limit" if over or not ok else "OK: within budget")
     return 1 if over or not ok else 0
 
 

@@ -6,6 +6,20 @@ services:
     deploy:
       resources:
         limits: { cpus: "0.8" }  # `load` has the other 0.2, so the sum that check_caps.py sees stays the one of production
+  # nginx must not reach the core (T42). A core that is not up yet, or a wget that does not run, would look the same. So this
+  # starts after the core is healthy, and the same wget first gets nginx's own page. The check of Caddy below gets a page
+  # through the network of nginx.
+  frontend:
+    depends_on:
+      core: { condition: service_healthy }
+    healthcheck:
+      timeout: 20s  # the name core does not resolve here, and the lookup can take 5 s before -T counts
+      test:
+        - CMD-SHELL
+        - |
+          gets() { wget -q -T 5 -O /dev/null "http://$$1"; }
+          gets 127.0.0.1/ || { echo "nginx does not answer"; exit 1; }
+          if gets core:8080/health; then echo "nginx reaches the core"; exit 1; fi
   ops:
     environment:
       # Not secrets: they open nothing outside of CI. The first 21 are for `load`: one sends orders, 20 read. The last
@@ -49,6 +63,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 90s  # longer than the run
+    logging: { driver: local }
     deploy:
       resources:
         limits: { cpus: "0.2", memory: 128M }
@@ -57,19 +72,22 @@ services:
       - "8080:80"
       - "8443:443"
     # Healthy in CI means more (T17, T35, T37): with the token, an order goes through Caddy and the ops
-    # service, and rests in the book. The market data comes from the core. And no other spelling of a
-    # path reaches an order route or the event log of the core, which has no login:
+    # service, and rests in the book. The market data comes from the core. A page comes with the three
+    # headers of the Caddyfile, each one time (T42). And no other spelling of a path reaches an order
+    # route or the event log of the core, which has no login:
     # - Only the ops service answers 401. The core never does.
     # - To a GET with the account, those routes of the core answer 200 and never 404.
     # - /apiorders is no path under /api/, so it gives the page.
+    # - The core answers 405 to a GET of /orders/1%2F..%2F..%2Fws%2F, and 400 to one of /ws/ (T42).
     # - Each other path also gets an order with the client_id 2 for the account 9999. An order route of the
     #   core would take it, and then it would stand in the list of the last line.
     # wget sends a path as it is. With the dots taken out, /api/book%2Fx/../orders would get 401, not 404.
     # Only the first run adds an order to the log. Later ones get a 400 for the used client_id, so the
     # answer to it does not count. Caddy's own CA signed the certificate for localhost, so wget does not
-    # check it. This test replaces the one of docker-compose.yml. $$ is a $ for the shell.
+    # check it. This test replaces the one of docker-compose.yml. $$ is a $ for the shell. A wrong status or
+    # header sets `bad`, so that one run names all of them.
     healthcheck:
-      timeout: 20s  # 28 requests, each with a new TLS connection
+      timeout: 20s  # 31 requests, each with a new TLS connection
       test:
         - CMD-SHELL
         - |
@@ -80,14 +98,21 @@ services:
             status=$$1; shift
             for path; do
               ask --post-data "{$$order,\"account\":9999,\"client_id\":2}" "https://localhost$$path" >/dev/null
-              ask "https://localhost$$path?account=9999" | grep -q " $$status " || { echo "$$path: not $$status"; exit 1; }
+              ask "https://localhost$$path?account=9999" | grep -q " $$status " || { echo "$$path: not $$status"; bad=1; }
             done
           }
           as_ci --post-data "{$$order,\"client_id\":1}" https://localhost/api/orders >/dev/null
           refused 401 /api/orders /api/orders/1 /api/position /api//orders /API/orders /api/book/../orders /api/%6Frders
           refused 404 /api/book%2Fx/../orders /api/book%2Fx/../events /api/events /api/unknown
+          refused 400 /orders/1%2F..%2F..%2Fws%2F
+          page=$$(ask -S https://localhost/)
+          for line in "Content-Security-Policy: default-src 'self'; connect-src 'self' wss://localhost; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" \
+              'Referrer-Policy: no-referrer' 'X-Content-Type-Options: nosniff'; do
+            test "$$(echo "$$page" | grep -c "^ *$$line$$")" = 1 || { echo "not one time: $$line"; bad=1; }
+          done
           ask "https://localhost/apiorders?account=9999" | grep '<div id="root">' &&
           ask https://localhost/api/health | grep '"symbol":"DEMO"' &&
           ask https://localhost/api/book/DEMO | grep '"bids":' &&
           ask https://localhost/ops-api/health | grep '"ok"' &&
-          as_ci https://localhost/api/orders | grep '"client_id": 1,' | grep -v '"client_id": 2,'
+          as_ci https://localhost/api/orders | grep '"client_id": 1,' | grep -v '"client_id": 2,' &&
+          test -z "$$bad"
