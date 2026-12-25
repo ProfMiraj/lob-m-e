@@ -703,9 +703,9 @@ lob_rejects_total{source="gateway",reason="Overload"} 0
 lob_rate_limited_total 0
 lob_ring_depth 0
 lob_receipt_to_report_seconds_count 8
-# TYPE lob_start_timestamp_seconds gauge
 lob_last_sequence 8
 lob_resting_orders 1
+# TYPE lob_start_timestamp_seconds gauge
 ```
 
 ## Benchmarks
