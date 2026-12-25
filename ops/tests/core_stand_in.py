@@ -45,6 +45,10 @@ def refusal(what, accepted, given):
         return error("invalid_instrument")
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # as lob_core; the 5 of Python is too few when 32 connections come at the same moment
+
+
 class StandInCore:
     def __init__(self):
         self.requests = []  # (method, path with the query, body, headers) of each request that arrived
@@ -81,7 +85,7 @@ class StandInCore:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
