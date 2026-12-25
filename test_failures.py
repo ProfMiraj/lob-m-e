@@ -140,13 +140,12 @@ def core_stands_still(market):
     offer = ask(market.core, "GET", f"/orders?account={STILL['jon']}")[1]["orders"][0]
     ivys, kims = (market.order(who, "buy", "200.00", 3) for who in ("ivy", "kim"))  # each one trades at once
     with ThreadPoolExecutor(4) as pool:
-        market.signal("core", signal.SIGSTOP)
-        end = time.monotonic() + 5
-        threads = [pool.submit(timed, *call) for call in (
-            (NEW, market.send, "ivy", ivys), (READ, position, "ivy"), (CANCEL, cancel, offer["order_id"]))]
-        threads.append(pool.submit(kim_sends, kims))
         try:
-            time.sleep(end - time.monotonic())
+            market.signal("core", signal.SIGSTOP)
+            threads = [pool.submit(timed, *call) for call in (
+                (NEW, market.send, "ivy", ivys), (READ, position, "ivy"), (CANCEL, cancel, offer["order_id"]))]
+            threads.append(pool.submit(kim_sends, kims))
+            time.sleep(5)
         finally:  # also after Ctrl-C: kim sends her order until the core gives an answer
             market.signal("core", signal.SIGCONT)
         order, read, cancelled, _ = (thread.result() for thread in threads)
