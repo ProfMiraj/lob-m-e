@@ -64,8 +64,9 @@ class TemplateDrafter:
     def write(self, trigger: dict, evidence: dict) -> tuple[str, str]:
         cites = "; ".join(evidence["citations"]) or "none"
         note = " Retrieval below gate: verify by hand." if evidence["low_confidence"] else ""
-        return (trigger["title"], f"{trigger['summary']} Evidence: {len(evidence['events'])} event(s); "
-                                  f"docs: {cites}.{note}")
+        order = evidence["order_id"]
+        events = "no order was looked up" if order is None else f"{len(evidence['events'])} event(s) of order {order}"
+        return trigger["title"], f"{trigger['summary']} Evidence: {events}; docs: {cites}.{note}"
 
 
 class HitlError(Exception):
@@ -226,7 +227,7 @@ class Queue:
             self._audit("drafted", proposer, None, outcome="denied", error=str(e), attempted=action)
             raise
         action = copy.deepcopy(action)  # after the check: a copy of a value that is nested deep can fail
-        evidence: dict = {"citations": [], "low_confidence": True, "events": []}
+        evidence: dict = {"citations": [], "low_confidence": True, "order_id": trigger.get("order_id"), "events": []}
         if self.index and trigger.get("query"):
             res = self.index.search(trigger["query"])
             evidence.update(citations=[h.citation for h in res.hits[:3]], low_confidence=res.low_confidence)

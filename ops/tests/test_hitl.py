@@ -605,6 +605,20 @@ def test_view_is_the_contract_and_its_digest_belongs_to_its_action(audit):
     assert q.view(p.id)["digest"] == p.digest() != view["digest"]
 
 
+def test_the_evidence_names_the_order_that_was_looked_up(audit):
+    q = queue(FakeGateway())
+    looked_up = q.draft(TRIGGER)
+    assert looked_up.evidence["order_id"] == 7 and "Evidence: 1 event(s) of order 7; docs: " in looked_up.summary
+    q.edit(looked_up.id, "bob", {"name": "cancel_order", "args": {"order_id": 8, "account": 3}})
+    view = q.view(looked_up.id)  # the approver sees that the evidence is about another order than the action
+    assert view["evidence"]["order_id"] == 7 != view["action"]["args"]["order_id"]
+    # "0 event(s)" would read as if the order had no events
+    not_looked_up = q.draft({k: v for k, v in TRIGGER.items() if k != "order_id"})
+    assert not_looked_up.evidence["order_id"] is None and not_looked_up.evidence["events"] == []
+    assert "Evidence: no order was looked up; docs: " in not_looked_up.summary
+    assert "of order 0; docs: " in q.draft({**TRIGGER, "order_id": 0}).summary  # 0 is an order id
+
+
 def test_no_proposal_when_the_events_cannot_be_read(audit):
     class Down(FakeBackend):
         def events(self, **f):

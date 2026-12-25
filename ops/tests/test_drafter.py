@@ -8,7 +8,8 @@ from lob_ops import drafter, hitl
 from lob_ops.store import Store
 
 GIVEN = {"title": "Stuck order", "summary": "Order 7 rests."}
-EVIDENCE = {"citations": ["docs/a.md:1-2 (A)"], "low_confidence": False, "events": [{"type": "OrderAccepted", "order_id": 7}]}
+EVIDENCE = {"citations": ["docs/a.md:1-2 (A)"], "low_confidence": False, "order_id": 7,
+            "events": [{"type": "OrderAccepted", "order_id": 7}]}
 
 
 def reply(text, stop_reason="end_turn"):
@@ -39,7 +40,7 @@ def test_model_writes_title_and_summary_only_and_the_evidence_line_stays_ours():
     title, summary = model(client).write(GIVEN, EVIDENCE)
     assert title == "Order 7 rests alone"
     assert summary == ("Order 7 was accepted and still rests. (Written by a model: check it against the evidence.) "
-                       "Evidence: 1 event(s); docs: docs/a.md:1-2 (A).")
+                       "Evidence: 1 event(s) of order 7; docs: docs/a.md:1-2 (A).")
 
 
 def test_the_request_has_the_evidence_as_data_and_no_tool(tmp_path):
