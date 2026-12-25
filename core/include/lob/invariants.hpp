@@ -4,9 +4,9 @@
 // (no over-fill), index and book agreement, FIFO within a level, level totals and price order,
 // and an uncrossed book. It reads the book only through the OrderBook concept, so Book B (T20)
 // is checked the same way.
-// Compile-time switch: LOB_INVARIANTS=1 turns it on; it is off unless a target defines it. CMake
-// defines it for every core test target only, so lob_core and the benchmark build (T18) compile
-// check() to `return nullptr` and keep no state.
+// Compile-time switch: LOB_INVARIANTS=1 turns it on; it is off unless a target defines it.
+// Without it, check() compiles to `return nullptr` and keeps no state. CMake defines it for every
+// core test target only; lob_core and the benchmark (T18) do not include this file.
 #include <cstdint>
 #include <unordered_map>
 #include <utility>

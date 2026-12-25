@@ -4,7 +4,7 @@ import App from '../App';
 import { feed } from '../feed';
 import css from '../styles.css?raw';
 
-// No server yet (T17 part 2): a fake socket plays the contract in docs/api.md.
+// No server in this test: a fake socket plays the contract in docs/api.md.
 class FakeSocket {
   static all: FakeSocket[] = [];
   onmessage: ((e: { data: string }) => void) | null = null;

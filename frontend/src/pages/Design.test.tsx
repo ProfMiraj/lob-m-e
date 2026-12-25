@@ -38,7 +38,7 @@ describe('T24: /design renders the design docs', () => {
   it('failure modes come from design-doc/01 section 9, word for word', () => {
     const modes = failureModes();
     expect(modes).toHaveLength(8);
-    expect(modes[1]).toEqual(['Ring full', 'overload reject, metric/alert.']);
+    expect(modes[1]).toEqual(['Ring full', 'overload reject, metric and log line.']);
     const doc = DOCS.find((d) => d.id.startsWith('01-'))!.text;
     for (const [mode, response] of modes) expect(doc).toContain('- ' + mode + ': ' + response);
     render(<Design />);

@@ -42,7 +42,7 @@ microseconds, which are different in each run.
 - **Accounts.** The request names its account, 0 to 9999: each account that trades costs memory in
   the core, and any client can choose the number. There is no authentication yet: in the
   production-shaped design the session gives the account (design-doc/02 section 4, step 2).
-  Cancel and amend do not yet check that the order belongs to the account (decision pending, T15).
+  Cancel and amend do not yet check that the order belongs to the account (decision pending).
 - **Limit on order commands.** The core takes at most 50 order commands a second (`POST /orders`,
   `PATCH` and `DELETE /orders/{id}`), all clients together, because each one adds to the event log.
   A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is

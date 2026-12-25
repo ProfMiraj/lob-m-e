@@ -7,8 +7,10 @@
 # CTest runs it on core/include: the value types, model, book, matching, risk and state hash.
 # Deliberately not audited, as each is an I/O edge around the core: core/src/gateway (stamps the
 # ingress time from the system clock), core/src/log (event log, snapshot and replay files;
-# $LOB_LOG_DIR, $LOB_SNAPSHOT_DIR), core/src/engine (T15: thread, ring, log), core/src/main.cpp and
-# core/src/replay_main.cpp (CLIs: files, a duration clock), core/tests, core/bench.
+# $LOB_LOG_DIR, $LOB_SNAPSHOT_DIR), core/src/engine (T15: thread, ring, log), core/src/api and
+# core/src/server (T17: threads, timeouts, sockets), core/src/metrics (T28: the clock of the log
+# lines), core/src/main.cpp and core/src/replay_main.cpp (CLIs: files, a duration clock),
+# core/tests, core/bench.
 set -u
 dir=${1:?usage: determinism_audit.sh DIR}
 [ -d "$dir" ] || { echo "no such directory: $dir" >&2; exit 2; }

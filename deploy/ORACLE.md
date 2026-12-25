@@ -156,7 +156,7 @@ Daily at 03:15 UTC (`crontab -e` as `ubuntu`; the VM clock is UTC):
 15 3 * * * cd /opt/lob-m-e/deploy && { ./backup.sh /var/backups/lob-m-e && rclone move /var/backups/lob-m-e offbox:lob-m-e-backups --delete-empty-src-dirs; } >>"$HOME/lob-m-e-backup.log" 2>&1 || echo "$(date -u) BACKUP FAILED" >>"$HOME/lob-m-e-backup.log"
 ```
 
-`rclone move` deletes the local copy only after the upload. The worst case loses the events since the last good backup: up to 24 hours. Check weekly until T28 adds a backup-failure alert:
+`rclone move` deletes the local copy only after the upload. The worst case loses the events since the last good backup: up to 24 hours. Nothing sends an alert when a backup fails, so check weekly:
 
 ```bash
 tail -n 5 ~/lob-m-e-backup.log
@@ -200,7 +200,7 @@ Do the steps in order. The data window lost is from the newest off-box set to th
    cd /opt/lob-m-e && git checkout --detach "$(cat "$HOME/lob-m-e-restore/$latest/COMMIT")"
    cd deploy && diff docker-compose.yml "$HOME/lob-m-e-restore/$latest/docker-compose.yml" && diff Caddyfile "$HOME/lob-m-e-restore/$latest/Caddyfile"
    ```
-8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN` and `LOB_PUBLISH_ADDRESS=0.0.0.0`.
+8. **Re-create `deploy/.env`:** `install -m 600 .env.example .env`, then set `LOB_DOMAIN` and `LOB_PUBLISH_ADDRESS=0.0.0.0`. The approval queue is closed until you set `LOB_OPS_TOKENS` too ([README.md](README.md#people-who-use-the-approval-queue)).
 9. **Get the images:** `docker compose pull --ignore-buildable && docker compose build`
 10. **Restore the data:** `./restore.sh "$HOME/lob-m-e-restore/$latest"`. It must print `restored ...`.
 11. **Point DNS at the new VM:** set the domain's A record to the new public IP. Wait until `dig +short <domain>` prints it.
