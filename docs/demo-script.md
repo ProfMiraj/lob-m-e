@@ -14,7 +14,7 @@ You need these tools:
 | C++ compiler | C++20 | `c++ --version` |
 | Python with pytest | Python 3.11 or later | `python3 -m pytest --version` |
 | Node and npm | Node 20 from 20.19, 22 from 22.13, or 24 and later | `node --version` |
-| Docker Compose (step 11 only) | 2.17 or later | `docker compose version` |
+| Docker Compose (step 13 only) | 2.17 or later | `docker compose version` |
 
 1. Get a clean checkout and go to its root folder.
 
@@ -58,9 +58,9 @@ Show the architecture diagram in [README.md](../README.md#architecture).
 ctest --test-dir core/build --output-on-failure
 ```
 
-On the screen: 18 tests, then `100% tests passed`.
+On the screen: 26 tests, then `100% tests passed`.
 
-> "The matching, risk, gateway and log rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
+> "The matching, risk, gateway, log and recovery rules each have tests. CI runs the same tests again with the address, undefined-behaviour and thread sanitizers."
 
 ### 3. Show that prices are integers (terminal A)
 
@@ -69,7 +69,7 @@ sh core/tests/no_float_audit.sh core/include
 sh core/tests/no_float_audit.sh core/tests/fixtures/float_header
 ```
 
-On the screen: `no floating point in 8 file(s) under core/include`. The second command then lists 6 lines from a file that is wrong on purpose.
+On the screen: `no floating point in 10 file(s) under core/include`. The second command then lists 6 lines from a file that is wrong on purpose.
 
 > "A price in the core is a whole number of ticks. The first command finds no float in the core headers. The second one shows that the check can fail."
 
@@ -81,9 +81,19 @@ Run this command two times:
 core/build/test_property 3000 7
 ```
 
-On the screen, the same line both times. It starts with `seed 7: 3000 commands` and ends with `invariants held after every command`.
+On the screen, the same two lines both times: one for `Book A (MapBook)` and one for `Book B (ArrayBook)`. Both lines have the same counts and end with `invariants held after every command`.
 
-> "This sends 3000 random commands. After each one, a checker compares the book with the events. For example, the book must not be crossed and no quantity may be lost. The same seed gives the same result, so any failure can be repeated."
+> "Book A is a sorted map. Book B is an array with one level for each price tick. This sends the same 3000 random commands to each book. After each one, a checker compares the book with the events. For example, the book must not be crossed and no quantity may be lost. The same seed gives the same result, so any failure can be repeated."
+
+Then compare both books with a second matcher:
+
+```bash
+core/build/test_differential 3000 7
+```
+
+On the screen: a line that ends with `core on Book A, core on Book B and reference agree after every command`. Then a self-test with the word `DIVERGED`. This is correct: the test puts a bug in the reference on purpose. The last lines show a `minimal stream: 5 commands`.
+
+> "The reference is a simple matcher, written from the design document and not from the core. Both books agree with it after every command. The self-test shows that the test finds a real difference and cuts it down to 5 commands."
 
 ### 5. Follow one order from start to finish (terminal A)
 
@@ -98,25 +108,50 @@ On the screen: the 16 execution reports that the test expects, then `PASS`. The 
 
 > "The test also checks that no report leaves before its command is in the log."
 
-### 6. Start and stop the engine (terminal A)
+### 6. Replay a log (terminal A)
+
+```bash
+LOG=$(mktemp -d)
+LOB_LOG_DIR=$LOG LOB_SNAPSHOT_DIR=$LOG core/build/test_recovery load 7 | head -n 20000 > /dev/null
+core/build/lob_replay $LOG/DEMO.log | grep -E 'start_record|replay_hash'
+core/build/lob_replay $LOG/DEMO.log --snapshot $LOG/DEMO.snap | grep -E 'start_record|replay_hash'
+```
+
+On the screen: `"start_record": 0` and a `replay_hash`, then a `start_record` of about 10000 and the same `replay_hash`. Another run can give another hash, because the load can stop at another record. The two hashes of one run are equal.
+
+> "An engine under load wrote this log, and it stopped in the middle. The first replay starts at the first record, the second one at a snapshot. Both end with the same hash of the book, the risk state and the trades. One of the tests in step 2 also compares a replay with the live run."
+
+### 7. Start and stop the engine (terminal A)
 
 ```bash
 core/build/lob_core
 ```
 
-On the screen: `DEMO matching thread running, event log event-log/DEMO.log`. Press Ctrl-C. Then: `ring drained, log committed, matching thread stopped (last order id 0)`.
+On the screen: a line that starts with `{"event":"recovered","records":0`, then `DEMO matching thread running, event log event-log/DEMO.log`. Press Ctrl-C. Then: `ring drained, log committed, matching thread stopped (last order id 0)`.
 
-> "This is the real process. The last order id is 0, because no server sends orders to it yet. That server is the next large piece."
+> "This is the real process. It recovers from its log on every start, and this log is empty. The last order id is 0, because no server sends orders to it yet. That server is the next large piece."
 
-### 7. Show the web terminal (browser)
+### 8. Kill the engine and recover (terminal A)
 
-Open `http://localhost:5173/design`. Then press `2`.
+```bash
+sh docs/runbooks/crash-recovery-drill.sh core/build
+```
 
-On the screen: the design documents and the decision log D1 to D12. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right.
+On the screen, in a few seconds: three cycles. Each one shows `Killed`, a `recovered` line, the number of acknowledgements `all in the recovered log`, and `a full replay from record 1 gives the same state hash`. Then `damaged log: lob_core refused to start and exited with 1` and `DRILL PASSED`.
 
-> "The design page shows the real design documents. The other pages have no data source yet, so they say so. They never show sample numbers."
+> "A test program runs the engine under load, and the drill kills it three times. Each time, `lob_core` recovers from the snapshot and the log, and every order that the client had an answer for is still in the log."
 
-### 8. Call the read-only tools (terminal B)
+> "There are limits. The drill kills the process, not the machine, and no test cuts the power of a real disk. If the log is damaged, the engine refuses to start, and there is no automatic repair."
+
+### 9. Show the web terminal (browser)
+
+Open `http://localhost:5173/design`. Then press `2`, and then `1`.
+
+On the screen: the design documents and the decision log D1 to D12. Then the Book page, with `NO DATA` in each panel and `FEED NOT CONNECTED` at the top right. Then the Overview page, where the core is `UNREACHABLE`.
+
+> "The design page shows the real design documents. The Book and Overview pages are ready for live data, and their tests use a stand-in server. The real server is not built, so they say that they have no connection. They never show sample numbers."
+
+### 10. Call the read-only tools (terminal B)
 
 ```bash
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"explain_reject","arguments":{"reason":"RiskLimit"}}}' | python3 -m lob_ops.mcp_server
@@ -128,7 +163,7 @@ On the screen: an explanation of the reject, then `tool 'cancel_order' is not al
 
 > "A language model can use these tools to investigate. It cannot change the book: no tool can write. A refused call is also in the audit log."
 
-### 9. Show the human approval rule (terminal B)
+### 11. Show the human approval rule (terminal B)
 
 ```bash
 python3 -m pytest -v tests/test_hitl.py -k "end_to_end or bypass"
@@ -138,7 +173,7 @@ On the screen: `test_end_to_end_approval PASSED` and `test_approval_cannot_bypas
 
 > "A proposed action runs only after a human approves it. Then it goes in as a normal command, so the risk checks still apply. This test uses a stand-in for the gateway, because the server is not built."
 
-### 10. Search the documents (terminal B)
+### 12. Search the documents (terminal B)
 
 ```bash
 python3 -m lob_ops.retrieval eval
@@ -150,7 +185,7 @@ On the screen: `Gate: PASS`, then a table with one line for each labelled query.
 
 Do not write one of these queries in a file under `docs/`. The search indexes that folder, so the file would answer its own query and the check can fail.
 
-### 11. Optional: start the deployment (terminal A)
+### 13. Optional: start the deployment (terminal A)
 
 Do this step only if Docker runs on your machine and ports 80 and 443 are free. If not, show the latest `compose` run on the [Actions page](https://github.com/ProfMiraj/lob-m-e/actions/workflows/compose.yml).
 
@@ -164,7 +199,7 @@ On the screen: `caddy`, `frontend`, `core` and `ops`, each healthy.
 
 > "This is the shape of the deployment. The core and ops containers are placeholders: the engine does not run in them yet. No cloud machine runs this today."
 
-### 12. Close with the numbers and the limits
+### 14. Close with the numbers and the limits
 
 Show [the Book A baseline report](benchmarks/2026-12-24-book-a-baseline.md).
 
@@ -172,7 +207,7 @@ Show [the Book A baseline report](benchmarks/2026-12-24-book-a-baseline.md).
 
 > "End to end is a separate number, because it includes the queue and the log write. At 100,000 commands per second, the p50 is 38.9 microseconds, and the repetitions go from 34.2 to 44.2. I do not give an end-to-end p99, and the report explains why."
 
-> "Still to come: the server, replay and recovery, and the second book."
+> "Still to come: the server, the metrics, and the measured comparison of the two books."
 
 ## When a pull request merges, change these places
 
@@ -180,20 +215,9 @@ None of this works on `main` today. The list covers this script and the [README]
 
 | When this is on `main` | Change |
 |---|---|
-| PR #59, reference matcher | Step 4: also run the differential test. |
-| PR #63, Book B | Step 4: the property test runs on both books. |
-| PR #56 and PR #61, snapshot and replay | After step 5: replay a log and show that the two state hashes match. |
-| Issue #12, crash recovery (after PR #56 and PR #61) | After step 6, a new step: `sh docs/runbooks/crash-recovery-drill.sh core/build`. It kills the engine under load, starts it again and checks that no confirmed order is lost. Say the limits from its runbook too: the drill kills the process, not the machine, no test cuts the power of a real disk, and the engine refuses to start on a damaged log. Step 6: the start line changes. |
-| PR #62, metrics | Step 6: show the metrics and the health state. |
-| PR #65 and its part 2, the server | Step 6: send an order with `curl`. Remove "no server" in this script and in the README. |
-| Issue #23, live book page and Overview page | Step 7: the pages connect to a feed. They show live data only with the server. README, "Frontend routes": `/book` shows the live book and trades, and `/` gets the line below this table. |
-| Issues #24 and #32, trade page and approval page | Step 7: enter an order. Step 9: approve on the `/ops` page. |
-| Issue #21, Book A against Book B | Step 12: add the comparison and its link. |
-
-The new README line for the Overview page:
-
-```text
-| `/` | Overview: core and feed status, best bid/ask, recent trades (latency pending: T28) |
-```
+| PR #62, metrics | Step 7: show the metrics and the health state. |
+| PR #65 and its part 2, the server | Step 7: send an order with `curl`. Step 9: the Book and Overview pages show live data. Remove "no server" in this script and in the README. |
+| Issues #24 and #32, trade page and approval page | Step 9: enter an order. Step 11: approve on the `/ops` page. |
+| Issue #21, Book A against Book B | Step 14: add the comparison and its link. |
 
 The number of tests in step 2 and the number of files in step 3 also change. Read them again before each demo.
