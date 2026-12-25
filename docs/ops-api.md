@@ -270,8 +270,8 @@ POST /ops-api/proposals/P1/execute
 | `status` | Meaning | Other fields |
 |---|---|---|
 | `accepted` | The core's report shows the cancel. | `sequence`, `reports` |
-| `rejected` | The core, or its gateway, refused the command. Nothing changed. | `reason` (a code of [api.md](api.md)), `message`, and `sequence`, `reports` if the core logged it |
-| `unknown` | No clear answer: no connection to the core, a timeout, a broken connection, a stop of the service, an answer that is not in the form of [api.md](api.md), or a refusal with a report that shows the cancel. The action may have run. Also: the order belongs to another `account` than the action says. The core has no owner check yet, so it cancels the order, and its answer (`http_200`) has no report. The order routes have an owner check, and this way has none. | `reason`, `message`, sometimes `sequence` |
+| `rejected` | The core, or its gateway, refused the command. Nothing changed. For example `unknown_order`: the order rests, but it is of another `account` than the action says ([example](#an-approved-cancel-with-a-wrong-account)). | `reason` (a code of [api.md](api.md)), `message`, and `sequence`, `reports` if the core logged it |
+| `unknown` | No clear answer: no connection to the core, a timeout, a broken connection, a stop of the service, an answer that is not in the form of [api.md](api.md), or a refusal with a report that shows the cancel. The action may have run. | `reason`, `message`, sometimes `sequence` |
 | `noted` | The proposal has no action. Nothing was sent. | |
 
 ### POST /ops-api/proposals/{id}/edit
@@ -463,11 +463,13 @@ rest: the fields, the price, the risk limits and the trades. So the fields and t
 The core gets a new request that the service builds from these parts. No header of the client goes to the
 core, and no token.
 
-**The owner check.** The core changes an order for every account that names its id. So the service first reads
-the open orders of the account and looks for the id. It sends the command only if the id is in this list, with
-the number from the list. An order can fill between the check and the command. Then the refusal of the core
-passes on (422 `already_terminal`). An id never goes to another account, so the check cannot let a command
-through for an order of another person.
+**The owner check.** Before a cancel and an amend, the service reads the open orders of the account and looks for the
+id. It sends the command only if the id is in this list, with the number from the list. An order can fill between the
+check and the command. Then the refusal of the core passes on (422 `already_terminal`). An id never goes to another
+account, so the check cannot let a command through for an order of another person. The core checks the account of the
+order as well (T40). The service keeps its own check, because the core gives a stranger two answers: `unknown_order`
+for an order that rests, and `already_terminal` for a finished one ([api.md](api.md), section Amend and cancel). Here
+the answer is the same for both.
 
 **The limit for each person.** A person can send at most 10 order commands in any second: `POST /api/orders`,
 `PATCH` and `DELETE /api/orders/{id}`, all together. The next one gets 429 `rate_limited`, and the core gets nothing
@@ -599,6 +601,68 @@ PATCH /api/orders/2
   {"kind": "amended", "account": 2, "client_id": 1, "order_id": 2, "price": "1.01", "quantity": 4, "remaining": 4}]}
 ```
 
+### An approved cancel with a wrong account
+
+A cancel from the approval queue does not take the order routes, so only the core checks its account. Here order 2 is
+of account 2, and carol proposes to cancel it for account 3:
+
+```request as carol
+POST /ops-api/proposals
+{"title": "Stop order 2", "summary": "Account 3 asked for it.",
+ "action": {"name": "cancel_order", "args": {"order_id": 2, "account": 3}}}
+```
+
+```response
+201 Created
+{"id": "P3", "proposer": "carol", "title": "Stop order 2",
+ "summary": "Account 3 asked for it. Evidence: no order was looked up; docs: none. Retrieval below gate: verify by hand.",
+ "given": {"title": "Stop order 2", "summary": "Account 3 asked for it."},
+ "action": {"name": "cancel_order", "args": {"order_id": 2, "account": 3}},
+ "evidence": {"citations": [], "low_confidence": true, "order_id": null, "events": []},
+ "state": "drafted", "approver": null, "editors": [], "result": null,
+ "digest": "5b448f83594dcddb58c0eb324bde8e3215326dc4db67a2043a7f1bc4f6fda2f2"}
+```
+
+```request as bob
+POST /ops-api/proposals/P3/decision
+{"approve": true, "digest": "5b448f83594dcddb58c0eb324bde8e3215326dc4db67a2043a7f1bc4f6fda2f2"}
+```
+
+```response
+200 OK
+{"id": "P3", "proposer": "carol", "title": "Stop order 2",
+ "summary": "Account 3 asked for it. Evidence: no order was looked up; docs: none. Retrieval below gate: verify by hand.",
+ "given": {"title": "Stop order 2", "summary": "Account 3 asked for it."},
+ "action": {"name": "cancel_order", "args": {"order_id": 2, "account": 3}},
+ "evidence": {"citations": [], "low_confidence": true, "order_id": null, "events": []},
+ "state": "approved", "approver": "bob", "editors": [], "result": null,
+ "digest": "5b448f83594dcddb58c0eb324bde8e3215326dc4db67a2043a7f1bc4f6fda2f2"}
+```
+
+The core refuses it. The report shows nothing of the order, and the order of alice still rests:
+
+```request as bob
+POST /ops-api/proposals/P3/execute
+```
+
+```response
+200 OK
+{"proposal": {
+ "id": "P3", "proposer": "carol", "title": "Stop order 2",
+  "summary": "Account 3 asked for it. Evidence: no order was looked up; docs: none. Retrieval below gate: verify by hand.",
+  "given": {"title": "Stop order 2", "summary": "Account 3 asked for it."},
+  "action": {"name": "cancel_order", "args": {"order_id": 2, "account": 3}},
+  "evidence": {"citations": [], "low_confidence": true, "order_id": null, "events": []},
+  "state": "executed", "approver": "bob", "editors": [],
+  "result": {"status": "rejected", "reason": "unknown_order", "message": "rejected by the core; see reports", "sequence": 5,
+             "reports": [{"kind": "rejected", "account": 3, "client_id": 0, "order_id": 2, "quantity": 0, "remaining": 0,
+                          "reason": "unknown_order"}]},
+  "digest": "5b448f83594dcddb58c0eb324bde8e3215326dc4db67a2043a7f1bc4f6fda2f2"},
+ "result": {"status": "rejected", "reason": "unknown_order", "message": "rejected by the core; see reports", "sequence": 5,
+            "reports": [{"kind": "rejected", "account": 3, "client_id": 0, "order_id": 2, "quantity": 0, "remaining": 0,
+                         "reason": "unknown_order"}]}}
+```
+
 ### DELETE /api/orders/{id}?symbol=
 
 `symbol` is required, one time and with at most 64 characters. Another query parameter is refused.
@@ -609,7 +673,7 @@ DELETE /api/orders/2?symbol=DEMO
 
 ```response
 200 OK
-{"sequence": 5, "reports": [
+{"sequence": 6, "reports": [
   {"kind": "cancelled", "account": 2, "client_id": 1, "order_id": 2, "quantity": 4, "remaining": 0}]}
 ```
 
@@ -694,7 +758,8 @@ that it makes, not for files that are already there.
   than one address, the time for a connection counts for each one.
 - An approved cancel can name an order of every account. No person can do that on the order routes. For the core it
   is a normal command, and there is no override. The approval also adds no check: for a cancel, the core checks only
-  that the order exists and still rests. So the two people are the check that the cancel is a good one.
+  that the order still rests and is of the account in the action. So the two people are the check that the cancel is a
+  good one.
 - A reject by the core uses up the approval, also when the core was only busy: `rate_limited` (over 50 order
   commands a second from all clients together), `overload` and `too_many_connections`. Nothing happened. To try
   again, propose the action again and get a new approval. An approved cancel does not count in the 10 of any person,
