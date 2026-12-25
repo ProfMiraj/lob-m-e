@@ -48,11 +48,11 @@ find_package(Threads REQUIRED)
 # Matching thread (T15): ring -> lob::submit -> event log -> execution reports.
 add_library(lob_engine STATIC src/engine/engine.cpp)
 target_link_libraries(lob_engine PUBLIC lob_gateway lob_log Threads::Threads)
-# Observability (T28): metrics text and JSON log lines; fed by the report sink, not the book.
+# Observability (T28): metrics text and JSON log lines; fed by the report sink and engine::Stats.
 add_library(lob_metrics STATIC src/metrics/metrics.cpp src/metrics/log.cpp)
 target_link_libraries(lob_metrics PUBLIC lob_engine)
 add_executable(lob_core src/main.cpp)
-target_link_libraries(lob_core PRIVATE lob_engine lob_metrics)
+target_link_libraries(lob_core PRIVATE lob_metrics)
 # Benchmark harness (T18): lob_bench is never run by ctest; test_bench runs it at a tiny N.
 # The method fields come from here.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
@@ -103,7 +103,7 @@ target_link_libraries(test_engine PRIVATE lob_engine)
 target_link_libraries(test_metrics PRIVATE lob_metrics)
 # The binary itself: metrics scrape, ops health check and log inspection (T28).
 add_test(NAME metrics_scrape COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics_scrape.sh
-         $<TARGET_FILE:lob_core> ${CMAKE_CURRENT_SOURCE_DIR}/../ops)
+         $<TARGET_FILE_DIR:lob_core> ${CMAKE_CURRENT_SOURCE_DIR}/../ops)
 target_link_libraries(test_recovery PRIVATE lob_engine)
 # T12: the runbook's scripted kill and restart, on the binaries of this build.
 add_test(NAME crash_recovery_drill

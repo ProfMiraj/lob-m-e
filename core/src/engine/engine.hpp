@@ -13,6 +13,7 @@
 #include "lob/array_book.hpp"
 #include "log/event_log.hpp"
 #include "log/snapshot.hpp"
+#include "metrics/histogram.hpp"
 namespace lob::engine {
 // The book type, fixed at compile time: Book A. Only the benchmark's Book B targets (T21,
 // CMakeLists.txt) define LOB_BOOK_B.
@@ -52,6 +53,17 @@ struct ExecutionReport {
 // not throw or block for long: it holds up every later command.
 using ReportSink = std::function<void(const ExecutionReport&)>;
 
+// What the matching thread publishes for the metrics (T28), once per batch, after the batch's
+// reports. Any thread reads it, without a lock. The first two start from the recovered state; the
+// histograms start empty. What each latency is and is not: design-doc/02 10.
+struct Stats {
+  std::atomic<Sequence> last_sequence{0};        // of the last command reported
+  std::atomic<std::uint64_t> resting_orders{0};  // in the book
+  std::atomic<TimestampNs> last_report_ns{0};    // wall clock; the engine's start before any report
+  metrics::Histogram receipt_to_report;  // each command: ingress stamp to the end of its commit
+  metrics::Histogram log_commit;         // each batch: log write and fsync
+};
+
 class Engine {
 #ifdef LOB_BOOK_B
   Engine(Instrument instrument, gateway::CommandRing& ring, const std::filesystem::path& log_file,
@@ -82,6 +94,7 @@ class Engine {
   // The last order id issued (ids are 1, 2, 3...: one per NewOrder, rejected ones included).
   // Read it only after stop().
   OrderId last_id() const { return state_.last_id; }
+  const Stats& stats() const { return stats_; }
 
  private:
   struct Owner {
@@ -102,6 +115,7 @@ class Engine {
   std::unordered_map<OrderId, Owner> owners_;  // orders still open: events name only their id
   std::vector<Event> events_;                  // of the command being processed
   std::vector<ExecutionReport> pending_;       // of the batch, released after its commit
+  Stats stats_;
   std::atomic<bool> stopping_{false};
   std::thread thread_;
 

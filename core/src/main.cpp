@@ -21,7 +21,6 @@
 #include "metrics/log.hpp"
 #include "metrics/metrics.hpp"
 namespace {
-using lob::logjson::Field;
 namespace fs = std::filesystem;
 
 // Writes the snapshot every second (tmp file, then rename: a reader never sees half of one) and
@@ -29,8 +28,9 @@ namespace fs = std::filesystem;
 // shortcut: metrics reach ops through this file until T17 serves GET /metrics from render().
 class MetricsWriter {
  public:
-  MetricsWriter(const lob::metrics::Metrics& m, const lob::gateway::CommandRing& ring, fs::path file)
-      : m_(m), ring_(ring), file_(std::move(file)), thread_([this] { run(); }) {}
+  MetricsWriter(const lob::metrics::Metrics& m, const lob::gateway::CommandRing& ring,
+                const lob::engine::Stats& stats, fs::path file)
+      : m_(m), ring_(ring), stats_(stats), file_(std::move(file)), thread_([this] { run(); }) {}
   ~MetricsWriter() {
     {
       const std::lock_guard<std::mutex> lock(mu_);
@@ -53,10 +53,10 @@ class MetricsWriter {
         lob::logjson::write(overloaded ? "warn" : "info", overloaded ? "overload" : "overload_cleared",
                             {{"overload_rejects", static_cast<std::int64_t>(seen)},
                              {"ring_depth", static_cast<std::int64_t>(ring_.size())},
-                             {"last_sequence", static_cast<std::int64_t>(m_.last_sequence())}});
+                             {"last_sequence", static_cast<std::int64_t>(stats_.last_sequence)}});
       }
       overloads = seen;
-      const bool ok = write(m_.render(ring_.size(), ring_.capacity(), now));
+      const bool ok = write(m_.render(ring_.size(), ring_.capacity(), stats_, now));
       if (ok == failing) {
         failing = !ok;
         lob::logjson::write(ok ? "info" : "error", ok ? "metrics_write_ok" : "metrics_write_failed",
@@ -79,6 +79,7 @@ class MetricsWriter {
 
   const lob::metrics::Metrics& m_;
   const lob::gateway::CommandRing& ring_;
+  const lob::engine::Stats& stats_;
   const fs::path file_;
   std::mutex mu_;
   std::condition_variable cv_;
@@ -105,14 +106,11 @@ int main() {
     // Recovery (T12) comes first: if it throws, no engine runs and no gateway opens on the ring.
     const auto start = std::chrono::steady_clock::now();
     auto recovered = lob::recovery::recover(log, snapshot);
-    lob::metrics::Metrics metrics(lob::logjson::now_ns());
+    lob::metrics::Metrics metrics;
     // T17 routes the reports to the requesters, counts gateway rejects in metrics, and starts its
     // gateway at last_sequence + 1.
     lob::engine::Engine engine(
-        ins, *ring, log,
-        [&metrics](const lob::engine::ExecutionReport& r) {
-          metrics.on_report(r, lob::logjson::now_ns());
-        },
+        ins, *ring, log, [&metrics](const lob::engine::ExecutionReport& r) { metrics.on_report(r); },
         std::move(recovered.state), snapshot);
     const auto took = std::chrono::steady_clock::now() - start;
     lob::logjson::write(
@@ -128,7 +126,7 @@ int main() {
     const char* metrics_file = std::getenv("LOB_METRICS_FILE");
     std::unique_ptr<MetricsWriter> writer;
     if (metrics_file && *metrics_file)
-      writer = std::make_unique<MetricsWriter>(metrics, *ring, metrics_file);
+      writer = std::make_unique<MetricsWriter>(metrics, *ring, engine.stats(), metrics_file);
     lob::logjson::write("info", "started",
                         {{"version", lob::kVersion},
                          {"symbol", ins.symbol},
@@ -141,7 +139,7 @@ int main() {
     lob::logjson::write("info", "stopped",
                         {{"signal", sig},
                          {"last_order_id", static_cast<std::int64_t>(engine.last_id())},
-                         {"last_sequence", static_cast<std::int64_t>(metrics.last_sequence())}});
+                         {"last_sequence", static_cast<std::int64_t>(engine.stats().last_sequence)}});
   } catch (const std::exception& e) {
     lob::logjson::write("error", "fatal", {{"what", e.what()}});
     return 1;
