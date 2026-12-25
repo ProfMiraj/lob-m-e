@@ -59,6 +59,7 @@ order. The tests are `core/tests/test_http.cpp` and `core/tests/test_server.cpp`
 | Request line and headers | 8192 bytes, 64 headers | 431 `headers_too_large` |
 | Body | 4096 bytes, and only with a `Content-Length` | 413 `body_too_large`, 411 `length_required` |
 | From the first byte of a request to its last one | 10 seconds | 408 `request_timeout` |
+| From the connection to the first byte | 10 seconds | The connection closes without an answer. |
 | Between two requests | 60 seconds | The connection closes without an answer. |
 | To read one answer | 10 seconds | The connection closes. |
 | Connections | 128 | 503 `too_many_connections` |

@@ -112,9 +112,8 @@ class Connection {
       if (p[1].revents) {
         stop = -1;
         until = std::min(until, Clock::now() + 1s);
-      } else if (!p[0].revents && Clock::now() >= until) {
-        return false;
       }
+      if (Clock::now() >= until) return false;
     }
     return true;
   }

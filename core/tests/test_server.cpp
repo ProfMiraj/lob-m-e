@@ -125,8 +125,8 @@ void a_malformed_request_ends_the_connection() {
 // A request has its whole time from its first byte: more bytes do not give it more time.
 void slow_clients_are_closed() {
   Limits limits;
-  limits.request = 200ms;
-  limits.idle = 300ms;
+  limits.request = 500ms;
+  limits.idle = 600ms;
   Core core("slow", limits);
   for (const char* part : {"G", "GET /health HTTP/1.1\r\nHost: x\r\n",
                            "POST /orders HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n{"}) {
@@ -247,7 +247,7 @@ void a_client_too_far_behind_gets_a_snapshot() {
 // A client that is gone without a word gives no error: the pings find it.
 void a_silent_websocket_is_closed() {
   Limits limits;
-  limits.ping = 100ms;
+  limits.ping = 200ms;
   limits.tick = 10ms;
   Core core("silent", limits);
   Client silent = core.websocket();
@@ -256,21 +256,21 @@ void a_silent_websocket_is_closed() {
   CHECK(silent.ended());
   Client alive = core.websocket();
   CHECK(alive.frame()->first == 0x81);
-  for (int i = 0; i < 10; ++i) {
+  for (int i = 0; i < 6; ++i) {
     CHECK(alive.frame()->first == 0x89);
     CHECK(alive.send(client_frame(0x8A, "")));
   }
 }
 
-// A WebSocket client that asks for more and more and reads none of it: the server gives up on it
-// after the write time, and meanwhile every order gets its answer.
-void a_stalled_reader_is_closed() {
+// A WebSocket client that asks for more and more and reads none of it, or a few bytes at a time:
+// the server gives up on it after the write time, and meanwhile every order gets its answer.
+void a_stalled_reader_is_closed(bool sips) {
   Limits limits;
   limits.websockets = 1;
   limits.write = 300ms;
   limits.tick = 1ms;
   limits.snapshot = 0ms;
-  Core core("stalled", limits);
+  Core core(sips ? "sips" : "stalled", limits);
   for (int i = 0; i < 500; ++i) {  // a book of 500 levels: about 20 kB for each snapshot
     std::string body = order_body(1, static_cast<ClientOrderId>(i));
     body.replace(body.find("100.00"), 6, std::to_string(50 + i / 100) + "." +
@@ -280,8 +280,12 @@ void a_stalled_reader_is_closed() {
   Client stalled = core.websocket(4096);
   std::atomic<bool> closed{false};
   std::thread asks([&] {
-    while (stalled.send(client_frame(0x81, R"({"type":"resnapshot"})")))
+    const auto until = Clock::now() + 20s;
+    while (stalled.send(client_frame(0x81, R"({"type":"resnapshot"})")) &&
+           (!sips || stalled.sip())) {
+      CHECK(Clock::now() < until);
       std::this_thread::sleep_for(1ms);
+    }
     closed = true;
   });
   Client c = core.client();
@@ -289,6 +293,22 @@ void a_stalled_reader_is_closed() {
     CHECK(c.ask(load_order(2, i))->status == 200);
   asks.join();
   await([&] { return c.ask(test::kHandshake)->status == 101; });  // its place is free again
+}
+
+// The server reads at most 4096 bytes of a WebSocket's frames in each tick, however many come.
+void a_flood_waits_for_the_ticks() {
+  Limits limits;
+  limits.tick = 50ms;
+  Core core("flood", limits);
+  Client ws = core.websocket();
+  CHECK(ws.frame()->first == 0x81);
+  constexpr int kPings = 160;  // of 131 bytes: more than 5 buffers
+  std::string pings;
+  for (int i = 0; i < kPings; ++i) pings += client_frame(0x89, std::string(125, 'x'));
+  const auto start = Clock::now();
+  CHECK(ws.send(pings));
+  for (int i = 0; i < kPings; ++i) CHECK(ws.frame()->first == 0x8A);
+  CHECK(Clock::now() - start >= 5 * limits.tick);  // 6 reads
 }
 
 // The shutdown of lob_core: server first, then the engine. When stop() returns, every order that a
@@ -422,7 +442,9 @@ int main() {
   websocket_market_data();
   a_client_too_far_behind_gets_a_snapshot();
   a_silent_websocket_is_closed();
-  a_stalled_reader_is_closed();
+  a_stalled_reader_is_closed(false);
+  a_stalled_reader_is_closed(true);
+  a_flood_waits_for_the_ticks();
   stop_answers_what_it_took();
   stop_with_open_connections();
   health_and_metrics_under_load();

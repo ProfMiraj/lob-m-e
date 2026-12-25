@@ -76,6 +76,11 @@ class Client {
     return true;
   }
 
+  // Reads a few bytes and drops them; false once the server has closed the connection.
+  bool sip() {
+    char buffer[16];
+    return ::recv(fd_, buffer, sizeof buffer, 0) > 0;
+  }
   // Has the server sent something that nobody read yet?
   bool ready() const {
     pollfd p{fd_, POLLIN, 0};
