@@ -185,7 +185,8 @@ class Publisher:
         log.error("%s: %s after record %d; stopped until an operator resets it", name, why, cp["record"])
 
     def step(self) -> None:
-        for path in sorted(p for p in self.log_dir.iterdir() if p.is_file() and not p.name.startswith(".")):
+        for path in sorted(p for p in self.log_dir.iterdir()
+                           if p.is_file() and not p.name.startswith(".") and p.suffix != ".lock"):  # <log>.lock
             name = path.name
             cp = self.checkpoint.get(name, {"offset": 0, "record": 0, "sequence": 0})
             if cp.get("stopped"):
