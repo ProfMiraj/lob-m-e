@@ -4,8 +4,8 @@ Docker Compose + Caddy (T25). The Oracle Always Free VM, backups, restore and VM
 
 | Service | What runs today | Health check |
 |---|---|---|
-| `caddy` | HTTPS reverse proxy: `/api/orders`, `/api/orders/*`, `/api/position` and `/ops-api/*` to ops:8000. `/ws/*` to core:8080, and `/api/health`, `/api/book/*`, `/api/trades`, `/api/metrics`, `/api/benchmarks` and `/api/replay` too, without `/api`. All other paths under `/api/` are 404, also `/api/events`: it names the accounts of all clients. The rest to frontend:80 | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, one order with a token goes through and rests in the book, an order without a token gets 401, and other spellings of the order routes do not reach the core (`docker-compose.ci.yml`) |
-| `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`) | `GET /` on port 80 |
+| `caddy` | HTTPS reverse proxy: `/api/orders`, `/api/orders/*`, `/api/position` and `/ops-api/*` to ops:8000. `/ws/*` to core:8080, always as `/ws/`, and `/api/health`, `/api/book/*`, `/api/trades`, `/api/metrics`, `/api/benchmarks` and `/api/replay` too, without `/api`. All other paths under `/api/` are 404, also `/api/events`: it names the accounts of all clients. The rest to frontend:80. Each answer has `Content-Security-Policy`, `Referrer-Policy` and `X-Content-Type-Options` | Caddy admin API answers inside the container. In CI: the core and the ops service answer through Caddy, one order with a token goes through and rests in the book, an order without a token gets 401, other spellings of the order routes do not reach the core, and a page has the three headers (`docker-compose.ci.yml`) |
+| `frontend` | nginx serving the Vite build of `frontend/` (multi-stage `frontend/Dockerfile`). It reaches no other container but Caddy, and not the internet. It writes no access line | `GET /` on port 80. In CI also: it does not reach the core |
 | `core` | `lob_core` on port 8080 (T17), built in `core/Dockerfile`; event log and snapshots on volumes | `GET /health`, asked by `lob_core --probe` |
 | `ops` | the orders of the pages (T36, T37) and the approval queue (T32) on port 8000; closed until it has tokens; queue and audit log on a volume | `GET /ops-api/health` |
 | `kafka` | off; profile `kafka` only (T29) | none yet |
@@ -22,7 +22,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-`--wait` returns only when every service is healthy. `check_caps.py` fails if the caps of all services, Kafka included, exceed 2 OCPU / 12 GiB, or if a service has no cap.
+`--wait` returns only when every service is healthy. `check_caps.py` fails if the caps of all services, Kafka included, exceed 2 OCPU / 12 GiB, if a service has no cap, or if the log of a service has no size limit.
 
 Caddy serves `https://localhost` with a certificate from its own local CA. To make curl trust it:
 
