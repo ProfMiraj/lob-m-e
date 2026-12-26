@@ -3,6 +3,9 @@
 Book A is the sorted-map order book (`MapBook`). This report gives its first published numbers,
 how they were measured, and what they do not show. The harness is `lob_bench` (`core/bench/README.md`).
 
+The numbers in this report are from before the owner check in the core (T40), which compares the account of each cancel and
+amend with the account of the order: the check came after the runs, and nobody measured what it costs.
+
 It measures two paths, and this report never blends them:
 - **core**: `lob::submit` (risk checks, matching, book update) for one command on one thread. There
   is no ring and no log.

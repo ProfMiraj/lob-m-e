@@ -394,20 +394,24 @@ int load(std::uint64_t seed) {
       std::this_thread::yield();
     }
   };
+  // The account follows from the order id, because an order from before the restart can still rest.
+  // One cancel or amend in 16 names another account than the owner's.
+  const auto account = [](OrderId id) -> AccountId { return 1 + id % 4; };
   for (;;) {
     const std::string price =
         gateway::to_decimal(static_cast<PriceTicks>(9'995 + pick(11)), ins.tick);
     const auto lots = static_cast<Quantity>(1 + pick(9));
     const OrderId id = 1 + ids - pick(std::min<OrderId>(ids, 64) + 1);  // a recent one, or unknown
+    const AccountId sender = account(pick(16) ? id : id + 1);
     const auto roll = pick(10);
     if (roll < 6) {
       ++ids;
-      submit(gateway::NewOrderRequest{ins.symbol, 1 + pick(4), ids, pick(2) ? kBuy : kSell,
+      submit(gateway::NewOrderRequest{ins.symbol, account(ids), ids, pick(2) ? kBuy : kSell,
                                       OrderType::Limit, kGtc, price, lots});
     } else if (roll < 8) {
-      submit(gateway::AmendRequest{ins.symbol, 0, id, price, lots});
+      submit(gateway::AmendRequest{ins.symbol, sender, id, price, lots});
     } else {
-      submit(gateway::CancelRequest{ins.symbol, 0, id});
+      submit(gateway::CancelRequest{ins.symbol, sender, id});
     }
   }
 }
@@ -437,7 +441,9 @@ int check(const fs::path& log, const fs::path& file) {
           } else if constexpr (std::is_same_v<T, OrderExpired>) {
             add(K::Expired, e.order_id, 0);
           } else {
-            add(K::Rejected, e.order_id, open[e.order_id]);
+            // It changed nothing in `open`, and UnknownOrder shows no lots of an order that rests.
+            want.push_back({e.header.sequence, e.order_id, static_cast<int>(K::Rejected),
+                            e.reason == RejectReason::UnknownOrder ? 0 : open[e.order_id]});
           }
         },
         r.event);

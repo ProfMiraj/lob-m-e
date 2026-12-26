@@ -137,13 +137,16 @@ class Reference {
     out.push_back(OrderAccepted{h, o});
     trade(o, h, out);
   }
-  // Cancel and amend act on a resting order only. Another id is AlreadyTerminal if it was issued,
-  // UnknownOrder if not; no order is held, so the reject has no client id.
+  // Cancel and amend act only on a resting order of the account that asks. A resting order of
+  // another account is UnknownOrder, as an id that was never issued. An issued id that does not
+  // rest is AlreadyTerminal for every account. The reject has no client id.
   bool resting(OrderId id, AccountId account, const EventHeader& h, std::vector<Event>& out) const {
-    if (find(id) < book_.size()) return true;
-    out.push_back(OrderRejected{h, id, 0, account,
-                                id >= 1 && id <= last_id_ ? RejectReason::AlreadyTerminal
-                                                          : RejectReason::UnknownOrder});
+    const std::size_t i = find(id);
+    const bool rests = i < book_.size();
+    if (rests && book_[i].o.account == account) return true;
+    const bool finished = !rests && id >= 1 && id <= last_id_;
+    out.push_back(OrderRejected{
+        h, id, 0, account, finished ? RejectReason::AlreadyTerminal : RejectReason::UnknownOrder});
     return false;
   }
   void on(const CancelOrder& c, std::vector<Event>& out) {

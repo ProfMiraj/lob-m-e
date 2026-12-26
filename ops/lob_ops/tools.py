@@ -27,7 +27,7 @@ REJECT_EXPLANATIONS = {
     "InvalidQuantity": "Quantity is zero or negative, or an amend sets a total at or below the lots already filled.",
     "InvalidInstrument": "The symbol is not a configured instrument.",
     "DuplicateClientOrderId": "The account already used this client order ID; the gateway rejects repeats.",
-    "UnknownOrder": "Cancel or amend named an order ID the engine never issued.",
+    "UnknownOrder": "Cancel or amend named an order ID the engine never issued, or a resting order of another account.",
     "AlreadyTerminal": "Cancel or amend targeted an order that is already filled, cancelled, rejected or expired.",
     "RiskLimit": "The order would breach an order size, position, notional or rate limit; checked before any book change.",
     "PriceCollar": "The price is outside the instrument's allowed band (fat-finger check).",

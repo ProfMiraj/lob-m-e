@@ -156,14 +156,14 @@ def test_the_stand_in_answers_as_the_real_core(core_url):
         cancel, amend = f"/orders/{order_id}?symbol=DEMO&account=", f"/orders/{order_id}"
         change = {"symbol": "DEMO", "account": ACCOUNT + 1, "price": "1.01", "quantity": 3}
         steps = [("GET", orders), ("GET", events), ("PATCH", amend, change), ("GET", orders),
-                 ("PATCH", amend, {**change, "account": 2, "quantity": 2}),  # of another account: no report
+                 ("PATCH", amend, {**change, "account": 2, "quantity": 2}),  # of another account: 404 with a report
                  ("PATCH", amend, {**change, "side": "buy"}), ("PATCH", amend, {"symbol": "DEMO", "account": 2}),
                  ("PATCH", amend, {**change, "account": 10_000}), ("PATCH", "/orders/x", change),
                  ("GET", orders), ("GET", f"/position?account={ACCOUNT + 1}"), ("GET", "/position"), ("GET", "/orders"),
                  ("GET", "/orders?account=10000"), ("GET", "/position?account=2&symbol=DEMO"), ("DELETE", cancel + "10000"),
                  ("DELETE", f"/orders/{order_id}?symbol=DEMO"), ("DELETE", f"/orders/{order_id}?symbol=&account=1"),
                  ("DELETE", "/orders/x?symbol=DEMO&account=1"),
-                 ("DELETE", cancel + "2"),  # of another account: no report
+                 ("DELETE", cancel + "2"),  # of another account: 404 with a report
                  ("DELETE", cancel + str(ACCOUNT + 1)), ("DELETE", f"/orders/{order_id + 1000}?symbol=DEMO&account=1"),
                  ("PATCH", amend, change), ("PATCH", f"/orders/{order_id + 1000}", change),
                  ("GET", orders), ("GET", events), ("GET", events + "&limit=2"), ("GET", "/nothing")]
@@ -269,6 +269,19 @@ def test_approval_cannot_bypass_backend_risk_checks(service, core_url):
     assert (answer["result"]["status"], answer["result"]["reason"]) == ("rejected", "already_terminal")
     override = {"name": "cancel_order", "args": {"order_id": order_id, "account": ACCOUNT, "override": 1}}
     assert service("alice", "POST", "/proposals", {"title": "t", "summary": "s", "action": override})[0] == 400
+
+
+def test_an_approved_cancel_with_a_wrong_account_changes_nothing(service, core_url):
+    """T40: two people can approve it, and the core still refuses it. Its answer shows no field of the order."""
+    order_id, wrong = rest_an_order(core_url), ACCOUNT + 2
+    p = service.propose_cancel(order_id, account=wrong)
+    assert service.decide(p)[1]["state"] == "approved"
+    status, answer = service.execute(p)
+    assert status == 200 and answer["proposal"]["state"] == "executed"
+    assert (answer["result"]["status"], answer["result"]["reason"]) == ("rejected", "unknown_order")
+    assert answer["result"]["reports"] == [{"kind": "rejected", "account": wrong, "client_id": 0, "order_id": order_id,
+                                            "quantity": 0, "remaining": 0, "reason": "unknown_order"}]
+    assert is_working(core_url, order_id)
 
 
 def test_audit_shows_actor_proposal_approval_result(service, core_url):

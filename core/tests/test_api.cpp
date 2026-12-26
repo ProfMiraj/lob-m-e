@@ -218,33 +218,51 @@ bool is_error(const api::Response& r, int status, std::string_view code) {
   return r.status == status && r.body.starts_with(R"({"error":")" + std::string(code) + "\"");
 }
 
-// A command that the core rejected never looks like a success, also when the reject's report is for
-// another account: an amend refused by the risk checks or the book is reported to the order's
-// owner. The body still holds the reports of the account that asked, here none.
+// A command that the core rejected never looks like a success, and its report goes to the account
+// that asked. For an order of another account (T40), the answer is the one for an id that was never
+// issued, also when the risk checks or the book would refuse the amend. Nobody else sees it.
 void reject_is_never_a_success() {
   Venue v("reject");
   std::string sell = order_body(2, 1, "sell");
   replace_all(sell, R"("quantity":1)", R"("quantity":5)");
-  CHECK(v.send("POST", "/orders", sell).status == 200);                          // order 1
-  CHECK(v.send("POST", "/orders", order_body(7, 1)).status == 200);              // fills 1 of 5
+  CHECK(v.send("POST", "/orders", sell).status == 200);              // order 1
+  CHECK(v.send("POST", "/orders", order_body(7, 1)).status == 200);  // fills 1 of 5
   const auto amend = [&](AccountId account, std::string_view price, int quantity) {
     return v.send("PATCH", "/orders/1", R"({"symbol":"DEMO","account":)" +
                                             std::to_string(account) + R"(,"price":")" +
                                             std::string(price) + R"(","quantity":)" +
                                             std::to_string(quantity) + "}");
   };
-  const auto refused = [](const api::Response& r, std::string_view reason, Sequence s) {
-    const std::string want = R"({"error":")" + std::string(reason) +
-                             R"(","message":"rejected by the core","sequence":)" +
-                             std::to_string(s) + R"(,"reports":[]})";
-    expect(r.status == 422 && r.body == want, "a reject for another account", want,
+  const auto cancel = [&](AccountId account, OrderId id) {
+    return v.send("DELETE", "/orders/" + std::to_string(id), {},
+                  "symbol=DEMO&account=" + std::to_string(account));
+  };
+  const auto unknown = [](const api::Response& r, OrderId id, Sequence s) {
+    const std::string want =
+        R"({"error":"unknown_order","message":"rejected by the core; see reports","sequence":)" +
+        std::to_string(s) + R"(,"reports":[{"kind":"rejected","account":7,"client_id":0,)" +
+        R"("order_id":)" + std::to_string(id) +
+        R"(,"quantity":0,"remaining":0,"reason":"unknown_order"}]})";
+    expect(r.status == 404 && r.body == want, "a command of account 7", want,
            std::to_string(r.status) + " " + r.body);
   };
-  refused(amend(7, "20000.00", 5), "price_collar", 3);    // the risk checks
-  refused(amend(7, "100.00", 1), "invalid_quantity", 4);  // the book: 1 lot is filled already
+  // What account 2 and the subscribers of the market data can see.
+  const auto seen = [&] {
+    return v.send("GET", "/orders", {}, "account=2").body +
+           v.send("GET", "/events", {}, "account=2").body +
+           api::ws_snapshot(demo(), v.model.snapshot());
+  };
+  const std::string before = seen();
+  unknown(cancel(7, 99), 99, 3);  // never issued
+  unknown(cancel(7, 1), 1, 4);
+  unknown(amend(7, "100.01", 4), 1, 5);
+  unknown(amend(7, "20000.00", 5), 1, 6);  // the risk checks would refuse it
+  unknown(amend(7, "100.00", 1), 1, 7);    // the book would: 1 lot is filled already
+  expect(seen() == before, "what the others see", before, seen());
   const api::Response own = amend(2, "20000.00", 5);
   CHECK(is_error(own, 422, "price_collar"));
-  CHECK(own.body.find(R"("reports":[{"kind":"rejected","account":2,)") != std::string::npos);
+  CHECK(own.body.find(R"("reports":[{"kind":"rejected","account":2,"client_id":1,"order_id":1,)"
+                      R"("quantity":0,"remaining":4,)") != std::string::npos);
 }
 
 // The strict parser: each body is refused with its code before anything reaches the gateway.
@@ -970,10 +988,15 @@ void replays_match_the_live_core() {
   for (int t = 0; t < 4; ++t)
     clients.emplace_back([&, t] {
       for (ClientOrderId c = 1; !done; ++c) {
-        CHECK(v.send("POST", "/orders", order_body(t + 1, c, t % 2 ? "sell" : "buy")).status == 200);
-        if (c % 7 == 0)  // refused or not: some of them take an order off the book
-          (void)v.send("DELETE", "/orders/" + std::to_string(4 * c), {},
-                       "symbol=DEMO&account=" + std::to_string(t + 1));
+        std::string body = order_body(t + 1, c, t % 2 ? "sell" : "buy");
+        const bool rests = c % 7 == 0;  // at a price that nobody takes, and then it is cancelled
+        if (rests) replace_all(body, "100.00", t % 2 ? "101.00" : "99.00");
+        const api::Response r = v.send("POST", "/orders", body);
+        CHECK(r.status == 200);
+        if (!rests) continue;
+        const std::string id = std::to_string(test::field(r.body, "order_id"));
+        CHECK(v.send("DELETE", "/orders/" + id, {}, "symbol=DEMO&account=" + std::to_string(t + 1))
+                  .status == 200);
       }
     });
   std::vector<std::string> runs;

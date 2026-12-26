@@ -43,10 +43,11 @@ microseconds, which are different in each run.
   included. A restart goes on from the last id. The client chooses `client_id`; the pair
   (`account`, `client_id`) must be unique.
 - **Accounts.** The request names its account, 0 to 9999: each account that trades costs memory in
-  the core, and any client can choose the number. The core has no login, and a cancel or an amend
-  does not check that the order belongs to the account. The ops service in front of the core has
-  both, on order routes of its own (`docs/ops-api.md`): there, the token gives the account. The orders
-  of the pages take these routes (T37). An owner check in the core as well is #87 (T40), which is on hold.
+  the core, and any client can choose the number. A cancel or an amend must name the account of the
+  order. With another account it gets `unknown_order`, and the order does not change (section Amend and
+  cancel). But the core has no login: it cannot tell if the client is the owner of the account that it
+  names. The ops service in front of the core has a login, on order routes of its own
+  (`docs/ops-api.md`): there, the token gives the account. The orders of the pages take these routes (T37).
 - **Limit on order commands.** The core takes at most 50 order commands a second (`POST /orders`,
   `PATCH` and `DELETE /orders/{id}`), all clients together, because each one adds to the event log.
   A command over the limit gets 429 `rate_limited`. The limit acts before the gateway: no sequence is
@@ -172,7 +173,7 @@ A rejected order command adds `sequence` and `reports` (see the order routes).
 | 404 | `not_found` | No such route. |
 | 404 | `unknown_symbol` | No such instrument. |
 | 404 | `no_benchmarks` | The core has no benchmark summary (section Benchmarks). |
-| 404 | `unknown_order` | The core rejected a cancel or amend: the order id was never issued. The command was sequenced and logged. |
+| 404 | `unknown_order` | The core rejected a cancel or an amend: the order id was never issued, or the order rests and is of another account than the one in the request. The command was sequenced and logged. |
 | 405 | `method_not_allowed` | The route exists but not with this method. The `Allow` header lists the methods. |
 | 408 | `request_timeout` | The request did not arrive whole within 10 seconds. |
 | 409 | `replay_running` | A replay runs already (section Replay). |
@@ -196,8 +197,8 @@ Rules for every client, the ops service included (from the security review of T3
 
 1. **No admin or override path.** The ops HITL executor submits approved actions as a normal
    client, through these routes and the same gateway and core checks. The order routes of the ops
-   service do the same. They add a login, an owner check and a limit for each person, which the core
-   does not have. No route, field or header skips a check.
+   service do the same. They add a login and a limit for each person, which the core does not have,
+   and an owner check of their own before the one of the core. No route, field or header skips a check.
 2. **Unknown command keys are refused.** Every order command (`POST /orders`,
    `PATCH /orders/{id}`, `DELETE /orders/{id}`) refuses a field or a query parameter it does not
    list, with `unknown_field`.
@@ -232,7 +233,7 @@ report channel for that owner is not built yet.
 | Field | Meaning |
 |---|---|
 | `kind` | `accepted`, `rejected`, `fill`, `cancelled`, `amended` or `expired` |
-| `account`, `client_id`, `order_id` | the order. `client_id` is 0 when a cancel or amend names an order the core no longer holds |
+| `account`, `client_id`, `order_id` | the order. In a `rejected`, `account` is the account that asked. `client_id` is 0 when a cancel or an amend gets `unknown_order` or `already_terminal` |
 | `price` | `fill`: the trade price. `accepted`, `amended`: the order's limit price. Absent otherwise, and for a market order |
 | `quantity` | `fill`: lots traded. `accepted`, `amended`: the order's total. `cancelled`, `expired`: lots taken off the book. `rejected`: 0 |
 | `remaining` | lots the order still has open after the event |
@@ -240,8 +241,7 @@ report channel for that owner is not built yet.
 
 Status: 200 unless the core rejected the command. If it did: 404 for `unknown_order`, 422 for
 any other reason. A 404 or 422 body has `error` (the reason), `message`, `sequence` and
-`reports`. `error` is there also when `reports` is empty: the report of a rejected amend goes to the
-order's owner, who may not be the account that asked.
+`reports`. The report of a reject goes to the account that asked, so it is always in `reports`.
 
 ### POST /orders
 
@@ -550,7 +550,8 @@ GET /orders?account=7
 Amends a resting order's price and total quantity (filled lots included). Fields, all required:
 `symbol` (string), `account` (integer), `price` (decimal string), `quantity` (integer). A lower
 total at the same price keeps the order's place in the queue; any other change moves it to the
-back (design-doc/01 section 6). A new price that crosses trades at once.
+back (design-doc/01 section 6). A new price that crosses trades at once. `account` must be the account of
+the order.
 
 ```request
 PATCH /orders/4
@@ -566,7 +567,8 @@ PATCH /orders/4
 
 ### DELETE /orders/{id}
 
-Cancels a resting order. Query parameters, both required: `symbol`, `account`. No body.
+Cancels a resting order. Query parameters, both required: `symbol`, `account`, which must be the account of
+the order. No body.
 
 ```request
 DELETE /orders/4?symbol=DEMO&account=7
@@ -593,7 +595,45 @@ DELETE /orders/99?symbol=DEMO&account=7
    "remaining": 0, "reason": "unknown_order"}]}
 ```
 
-An id the engine issued that is no longer resting gets 422 `already_terminal`.
+An order of another account. Order 1 rests and is of account 2, so account 7 gets the same answer as for an id
+that was never issued:
+
+```request
+DELETE /orders/1?symbol=DEMO&account=7
+```
+
+```response
+404 Not Found
+{"error": "unknown_order", "message": "rejected by the core; see reports", "sequence": 9,
+ "reports": [
+  {"kind": "rejected", "account": 7, "client_id": 0, "order_id": 1, "quantity": 0,
+   "remaining": 0, "reason": "unknown_order"}]}
+```
+
+An amend gets it too. The owner check comes before the risk checks, so a price outside the band of the
+instrument does not change the answer:
+
+```request
+PATCH /orders/1
+{"symbol": "DEMO", "account": 7, "price": "20000.00", "quantity": 4}
+```
+
+```response
+404 Not Found
+{"error": "unknown_order", "message": "rejected by the core; see reports", "sequence": 10,
+ "reports": [
+  {"kind": "rejected", "account": 7, "client_id": 0, "order_id": 1, "quantity": 0,
+   "remaining": 0, "reason": "unknown_order"}]}
+```
+
+An id the engine issued that is no longer resting gets 422 `already_terminal`, from every account.
+
+**What these answers tell.** Order ids have no gaps, and the core keeps no list of finished orders. So a client that
+gets `unknown_order` for an id that was issued knows that this order rests. The answer shows nothing else of the
+order. This is a limit and not a protection: the core has no login, so a client that reaches its port can also read
+the open orders of every account with `GET /orders`. The order routes of the ops service do not have this limit. They
+give one answer for an order of another person, for a finished order and for an id that was never issued
+(`docs/ops-api.md`).
 
 ## Events
 
@@ -673,7 +713,8 @@ Each record has `record` (its number in the log), `sequence` (of its command, th
 the answer to the command), `type`, `order_id`, `account` and `client_id`. The rest depends on the
 type. In a `Trade`, `order_id`, `account`, `client_id`, `side` and `remaining` are those of the order
 that came in. In an `OrderCancelled` or `OrderExpired`, `quantity` is what was taken off the book. An
-`OrderCancelled` by self-trade prevention has the `reason` `self_trade_prevention`.
+`OrderCancelled` by self-trade prevention has the `reason` `self_trade_prevention`. In an `OrderRejected`,
+`account` is the account that asked, so it can be another one than the owner of the order with this `order_id`.
 
 ```request
 GET /events?type=Fill
@@ -702,7 +743,7 @@ Each of the two latency summaries has the quantiles 0.5, 0.99, 0.999 and 1, whic
 `lob_start_timestamp_seconds` is the time when the process began to count. Another value than before
 means a restart: the counters and the summaries began again at zero.
 
-After the orders, the amend and the cancels above:
+After the orders, the amends and the cancels above:
 
 ```request
 GET /metrics
@@ -713,17 +754,17 @@ GET /metrics
 Content-Type: text/plain; version=0.0.4; charset=utf-8
 # TYPE lob_reports_total counter
 lob_reports_total{kind="accepted"} 4
-lob_reports_total{kind="rejected"} 2
+lob_reports_total{kind="rejected"} 4
 lob_trades_total 2
-lob_rejects_total{source="core",reason="UnknownOrder"} 1
+lob_rejects_total{source="core",reason="UnknownOrder"} 3
 lob_rejects_total{source="core",reason="PriceCollar"} 1
 lob_rejects_total{source="gateway",reason="InvalidTick"} 1
 lob_rejects_total{source="gateway",reason="DuplicateClientOrderId"} 1
 lob_rejects_total{source="gateway",reason="Overload"} 0
 lob_rate_limited_total 0
 lob_ring_depth 0
-lob_receipt_to_report_seconds_count 8
-lob_last_sequence 8
+lob_receipt_to_report_seconds_count 10
+lob_last_sequence 10
 lob_resting_orders 1
 # TYPE lob_start_timestamp_seconds gauge
 ```
@@ -767,7 +808,7 @@ POST /replay
 
 ```response
 200 OK
-{"run": 1, "symbol": "DEMO", "started_at": "{time}", "records": 10, "last_sequence": 8,
+{"run": 1, "symbol": "DEMO", "started_at": "{time}", "records": 12, "last_sequence": 10,
  "live_hash": "{hash}", "replay_hash": "{hash}", "match": true, "pause_us": {number},
  "duration_us": {number}}
 ```
@@ -815,7 +856,7 @@ GET /replay
 ```response
 200 OK
 {"runs": [
-  {"run": 1, "symbol": "DEMO", "started_at": "{time}", "records": 10, "last_sequence": 8,
+  {"run": 1, "symbol": "DEMO", "started_at": "{time}", "records": 12, "last_sequence": 10,
    "live_hash": "{hash}", "replay_hash": "{hash}", "match": true, "pause_us": {number},
    "duration_us": {number}}]}
 ```

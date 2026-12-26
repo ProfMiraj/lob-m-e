@@ -23,6 +23,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | Prices are integer ticks, and no float is in the core headers | `core/tests/no_float_audit.sh`, `test_price_convert.cpp` |
 | Best price first, then arrival order; partial fills at the resting price | `core/tests/test_matching.cpp` |
 | Cancel and amend, with the queue-position rule | `core/tests/test_cancel_amend.cpp` |
+| The core refuses a cancel and an amend of a resting order of another account, on Book A and on Book B. The order does not change, and the answer goes to the account that asked and shows nothing of the order | `core/tests/test_cancel_amend.cpp`, `test_risk.cpp`, `test_engine.cpp`, `test_api.cpp` |
 | Risk checks before any change to the book; self-trade prevention | `core/tests/test_risk.cpp` |
 | The book's invariants hold after every command of seeded random streams, on Book A and on Book B | `core/tests/test_property.cpp` |
 | Book A, Book B and an independent reference matcher agree after every command of seeded random streams | `core/tests/test_differential.cpp` |
@@ -57,7 +58,7 @@ again with the address, undefined-behaviour and thread sanitizers.
 | The page server of `run.py` passes only a fixed list of routes to the core, so no order and no `/api/events` goes there past the login, also with another spelling of the path | `frontend/src/dev-proxy.test.ts`, `test_stack.py` |
 | The real parts work together, without containers: an order, an amend and a cancel of a person with a token show on `/ws/`, another person can neither see nor change this order, a cancel from the approval queue runs only after a second person approves it, and after a stop and a new start the open orders and the approval queue are the same. `python3 test_stack.py` goes through the page server, as a browser does. `ctest` and CI run it without the page server | `test_stack.py` |
 | The ops tools cannot write, and every call is audited | `ops/tests/test_tools.py` |
-| In the approval queue, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order exists and still rests, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
+| In the approval queue, an action runs only after a second person approves it. It goes in as a normal client command with no override, and a reject by the core comes back as a reject. The only action is a cancel: for it, the core checks that the order still rests and is of the account in the action, not the risk limits. The audit log names the actor, the proposal, the approval and the result (tested with a stand-in core; with `LOB_TEST_CORE_URL` the tests that need no fault run against a real `lob_core`) | `ops/tests/test_end_to_end.py` |
 | The approval queue survives a restart, and an action is not sent a second time after a kill in the middle of a send (tested with a stand-in core) | `ops/tests/test_end_to_end.py`, `test_hitl.py` |
 | Document search meets its quality gate | `ops/tests/test_retrieval.py`, [report](docs/retrieval/eval-report.md) |
 | Each number in a generated result summary names its field in the result file | `research/test_narrate.py` |
@@ -69,6 +70,9 @@ test cuts the power of a real disk. `lob_core` refuses to start on a damaged log
 and there is no automatic repair. The engine that the drill kills runs in a test
 program and not in `lob_core`: the server takes at most 50 order commands a second,
 which is no load. See the [runbook](docs/runbooks/crash-recovery.md).
+
+The measured numbers below are from before the owner check in the core (T40): the check came
+after the runs, and nobody measured what it costs.
 
 **Measured, Book A.** On an Apple M2 in normal use, not idle, `balanced` mix. Each
 value is the median of 10 repetitions, then the lowest and the highest one:
@@ -108,8 +112,8 @@ values above. The decision rule and the limits are in the
 | A size limit for the event log and for the list of used client ids. An operator must watch the disk and the memory | - |
 | In CI: a page in a browser, the page server of `run.py`, a WebSocket through Caddy, and a look for the orders after a restore | - |
 | A live call of the optional model that writes the text of a proposal: its tests use a fake client | - |
+| Fill-or-kill orders and a halt command | - |
 | The cloud VM. The [runbook](deploy/ORACLE.md) is written, but nothing runs there yet | - |
-| Fill-or-kill orders, a halt command, and an owner check on cancel and amend in the core | - |
 | A report to the owner of a resting order when it trades. The owner sees the change only in `GET /orders` and `GET /position` ([docs/api.md](docs/api.md)) | - |
 | Spread, mid price and risk usage in the API | - |
 | Instruments and limits from a configuration. `lob_core` has one built-in instrument, `DEMO` | - |

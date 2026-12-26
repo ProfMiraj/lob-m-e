@@ -173,11 +173,12 @@ void Engine::report(const Event& e) {
   } else if (const auto* x = std::get_if<OrderExpired>(&e)) {
     add(ReportKind::Expired, x->order_id, 0, x->remaining, 0);
   } else {
-    // A rejected command changed nothing: an order it names keeps what it had open.
+    // A rejected command changed nothing: an order it names keeps what it had open. UnknownOrder
+    // can name an order of another account: its lots are not for the account that asked (T40).
     const auto& r = std::get<OrderRejected>(e);
     const Order* o = state_.book.find(r.order_id);
     pending_.push_back({ReportKind::Rejected, seq, r.account, r.client_id, r.order_id, 0, 0,
-                        o ? o->remaining : 0, r.reason});
+                        o && r.reason != RejectReason::UnknownOrder ? o->remaining : 0, r.reason});
   }
 }
 }  // namespace lob::engine

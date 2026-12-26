@@ -37,14 +37,16 @@ struct Engine {
     const OrderId id = s.last_id && pick(8) ? 1 + pick(s.last_id) : s.last_id + 1000;
     const PriceTicks p = pick(20) ? 93 + static_cast<PriceTicks>(pick(15)) : 120;  // 120: collar
     const Quantity q = static_cast<Quantity>(pick(24));  // 0, and over 20, are rejected
+    const Order* resting = s.book.find(id);  // a cancel and an amend come from its owner
+    const AccountId owner = resting ? resting->account : 0;
     std::vector<Event> out;
     switch (pick(10)) {
       case 0:
       case 1:
-        lob::submit(s.book, s.risk, ins, AmendOrder{seq, at, 0, id, p, q}, s.last_id, out);
+        lob::submit(s.book, s.risk, ins, AmendOrder{seq, at, owner, id, p, q}, s.last_id, out);
         break;
       case 2:
-        lob::submit(s.book, s.risk, ins, CancelOrder{seq, at, 0, id}, s.last_id, out);
+        lob::submit(s.book, s.risk, ins, CancelOrder{seq, at, owner, id}, s.last_id, out);
         break;
       case 3:
         if (auto o = s.book.remove(id)) {  // an expiry: no command makes one yet

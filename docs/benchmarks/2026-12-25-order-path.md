@@ -3,6 +3,9 @@
 The orders of the pages go through the Python ops service to the C++ core. This report says what this step costs for one
 command, and how the service carries 20 open trade pages and one fast person. It measures no highest number of orders a second.
 
+The numbers in this report are from before the owner check in the core (T40), which compares the account of each cancel and
+amend with the account of the order: the check came after the runs, and nobody measured what it costs.
+
 There are two measurements, on different machines, and this report never blends them:
 - **The cost of one command:** the same new order and the same cancel, by turns direct to the core and through the ops service.
   Without containers, on the Mac.
